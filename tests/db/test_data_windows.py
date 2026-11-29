@@ -35,7 +35,7 @@ def test_annotation_query_returns_the_windows_of_a_range(admin):
 
 
 def test_reader_reads_and_writer_and_reader_cannot_change(reader, writer):
-    assert reader.execute("SELECT count(*) FROM data_windows").fetchone()[0] == 15
+    assert reader.execute("SELECT count(*) FROM data_windows").fetchone()[0] == 19
     with pytest.raises(psycopg.Error):
         reader.execute("DELETE FROM data_windows")
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -82,7 +82,8 @@ def test_plc2_download_window_of_25_november_has_the_exact_boundaries_from_the_d
 
 
 def test_ipc_reboot_window_matches_the_measured_gap(admin):
-    start, end = admin.execute("SELECT start_time, end_time FROM data_windows WHERE kind = 'ipc_reboot'").fetchone()
+    start, end = admin.execute("SELECT start_time, end_time FROM data_windows WHERE kind = 'ipc_reboot' "
+                               "ORDER BY start_time LIMIT 1").fetchone()
     assert start.isoformat().startswith("2026-11-25T12:03:47.557")
     assert end.isoformat().startswith("2026-11-25T12:04:24.705")
 
@@ -94,6 +95,18 @@ def test_cable_move_window_matches_the_measured_gap(admin):
     assert start.isoformat().startswith("2026-11-27T19:49:22.16") and end.isoformat().startswith("2026-11-27T19:49:35.155")
     assert exclude is True
 
+
+def test_k7_windows_match_the_logs(admin):
+    """E3-k7 (014): restart IPC i wdrożenie R-1 wyłączone z analityki; pilotaż i noc wgrywania tylko jako adnotacja (K4-U3)."""
+    rows = admin.execute("SELECT kind, start_time, end_time, exclude_from_analytics FROM data_windows "
+                         "WHERE start_time >= '2026-11-28' AND start_time < '2026-11-29' ORDER BY start_time").fetchall()
+    got = [(k, s.isoformat(), e.isoformat(), x) for k, s, e, x in rows]
+    assert got == [
+        ("ipc_reboot", "2026-11-28T12:13:31.156000+00:00", "2026-11-28T12:14:13.195000+00:00", True),
+        ("deploy", "2026-11-28T12:41:00.159000+00:00", "2026-11-28T12:41:16.358000+00:00", True),
+        ("sim_backfill", "2026-11-28T12:43:32.234000+00:00", "2026-11-28T13:06:42.886000+00:00", False),
+        ("sim_backfill", "2026-11-28T17:11:15.805000+00:00", "2026-11-28T22:30:38.144000+00:00", False),
+    ]
 
 
 @pytest.mark.parametrize("kind, exclude", [("sim_reset", True), ("sim_backfill", False)])
