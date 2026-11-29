@@ -1,6 +1,6 @@
 # Etap 3 – symulator: flota liczników real/sim i pompa P-101 z degradacją łożyska
 
-Stan: **DO AKCEPTACJI (k8c, 29.11.2026)**. Etap zostaje zamknięty po przejściu tej checklisty przez Grzegorza; etap 4 nie rusza wcześniej.
+Stan: **ZAKOŃCZONY 29.11.2026** – checklista zaakceptowana przez Grzegorza. Punkty 1–12 sprawdził Claude Code na produkcji (29.11), widoki Grafany potwierdzone zrzutami Grzegorza; punkt 13 – pełny zestaw testów na `aip-test`. Dokumentacja: `AI_Predykcja_dokumentacja_v3.docx`.
 Plan i przebieg: `docs/handoff/e3-k0-plan.md` … `e3-k8b-report-review.md`. Eksploatacja: [`docs/ops/jumo-ipc-setup.md`](../ops/jumo-ipc-setup.md),
 Grafana: [`docs/grafana.md`](../grafana.md), model danych: [`docs/data-model.md`](../data-model.md).
 
@@ -96,7 +96,7 @@ Polecenia wykonujesz na IPC (`ssh jumo@192.168.0.215`, potem `cd ~/ai-predykcja`
   terminacja, ustawienia RTU w PLC) jako osobny krok **przed etapem 4**, na sprzęcie z Grzegorzem (K7R-D2).
 - **E3-O1 – walidacja sekcji głównej configu** (typy i zakresy, `ConfigError` zamiast `ValueError`): początek etapu 4.
 - **Monitor sieci** (`~/aip-net`, cron, log 14 dni) zostaje na stałe (K7-D1); docelowo metryka w bazie (etap 7).
-  Tymczasowy `~/aip-monitor` (etap 3) do wyłączenia.
+  Tymczasowy `~/aip-monitor` (etap 3) wyłączony 29.11.
 - **Aktualizacje automatyczne:** `unattended-upgrades` włączone, bez restartu komputera; 26.11 restart NetworkManagera
   bez skutku dla danych. Pakiety Dockera trzymane (`apt-mark hold`). Decyzja o ewentualnym wyłączeniu – Grzegorz.
 - **Testy widoku na telefonie** – gdy aplikacja będzie gotowa (decyzja 29.11).
@@ -105,5 +105,6 @@ Polecenia wykonujesz na IPC (`ssh jumo@192.168.0.215`, potem `cd ~/ai-predykcja`
 
 ## Warunek zamknięcia
 
-Grzegorz przechodzi punkty 1–12 (polecenia jak wyżej) i akceptuje wynik punktu 13. Potem: `docs/plan.md` – etap 3
-„Zakończony”, dokumentacja Word v3 (architekt).
+Spełniony 29.11.2026: punkty 1–12 sprawdzone na produkcji (Claude Code; Grafana – zrzuty Grzegorza), punkt 13 – 770 passed,
+0 failed; akceptacja Grzegorza. `docs/plan.md` – etap 3 „Zakończony”; dokumentacja Word v3 (architekt). Tymczasowy monitor
+`~/aip-monitor` wyłączony 29.11 (cron usunięty, logi zostają); monitor sieci `~/aip-net` działa dalej.

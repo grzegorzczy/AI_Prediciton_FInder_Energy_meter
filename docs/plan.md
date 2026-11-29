@@ -30,5 +30,5 @@ przeszedł checklistę `docs/stages/etap-N.md` na sprzęcie.
 | 0 | Zakończony |
 | 1 | Zakończony 23.11.2026 (kryterium: `mbpoll` pokazał 240,4 V) |
 | 2 | Zakończony 26.11.2026 (checklista `docs/stages/etap-2.md` zaakceptowana przez Grzegorza) |
-| 3 | W toku |
+| 3 | Zakończony 29.11.2026 (checklista `docs/stages/etap-3.md` zaakceptowana przez Grzegorza) |
 | 4–7 | Nie rozpoczęte |
