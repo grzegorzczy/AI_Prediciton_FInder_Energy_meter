@@ -440,13 +440,14 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Drgania RMS [mm/s] w kroku wykresu, średnia tylko z minut pracy; postoje i minuty częściowe są puste (przerwa w linii, nie zero). Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; minuty postoju i częściowe (start, koniec zmiany) nie wchodzą do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska.",
+      "description": "Drgania RMS [mm/s] w kroku wykresu, średnia tylko z minut pracy; postoje i minuty częściowe są puste (przerwa w linii, nie zero). Bez minut pracy w zakresie: „Brak minut pracy w zakresie”. Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; minuty postoju i częściowe (start, koniec zmiany) nie wchodzą do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
+            "axisSoftMax": 7.5,
             "barAlignment": 0,
             "drawStyle": "line",
             "fillOpacity": 0,
@@ -456,6 +457,7 @@
           },
           "decimals": 2,
           "min": 0,
+          "noValue": "Brak minut pracy w zakresie",
           "unit": "suffix: mm/s"
         },
         "overrides": []
@@ -488,7 +490,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(vibration_avg) FILTER (WHERE running) AS \"Drgania (praca)\" FROM pump_1m_calc WHERE $__timeFilter(bucket) AND device_id = '$pump' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(vibration_avg) FILTER (WHERE running) AS \"Drgania (praca)\" FROM pump_1m_calc WHERE $__timeFilter(bucket) AND device_id = '$pump' AND EXISTS (SELECT 1 FROM pump_1m_calc r WHERE $__timeFilter(r.bucket) AND r.device_id = '$pump' AND r.running) GROUP BY 1 ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -507,6 +509,7 @@
             "mode": "palette-classic"
           },
           "custom": {
+            "axisSoftMax": 3000,
             "barAlignment": 0,
             "drawStyle": "line",
             "fillOpacity": 0,
@@ -626,6 +629,7 @@
             "mode": "palette-classic"
           },
           "custom": {
+            "axisSoftMax": 25,
             "barAlignment": 0,
             "drawStyle": "line",
             "fillOpacity": 0,
@@ -685,6 +689,7 @@
             "mode": "palette-classic"
           },
           "custom": {
+            "axisSoftMax": 45,
             "barAlignment": 0,
             "drawStyle": "line",
             "fillOpacity": 0,

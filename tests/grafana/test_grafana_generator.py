@@ -435,3 +435,43 @@ def test_k6b_visual_fixes():
     for title in ("Udział w energii zakresu", "Świeżość danych w czasie"):                                  # V3: etykiety osi z odstępem
         sql = next(p for p in fleet["panels"] if p["title"] == title)["targets"][0]["rawSql"]
         assert generator.D_AXIS_LABEL in sql, title
+
+
+# --- E3-k8: W1 (wysokość tabeli floty z configu), W2 (skala pompy przy postoju, tekst bez minut pracy) --------------------------
+
+def test_k8_fleet_table_height_follows_the_meter_count_in_the_config():
+    """W1: nagłówek + jeden wiersz na licznik z config/devices.yaml, bez przewijania (36 px na wiersz, 56 px tytuł i marginesy)."""
+    generator = load_generator()
+    meters = generator.meter_count(generator.load_devices())
+    table = next(p for p in dashboards()["flota"]["panels"] if p["title"] == "Liczniki floty")
+    h = table["gridPos"]["h"]
+    assert meters == 5 and h == generator.table_height(meters)
+    assert h * 30 + (h - 1) * 8 >= (meters + 1) * 36 + 56 > (h - 1) * 30 + (h - 2) * 8      # mieści się i nie jest za wysoka
+    assert generator.table_height(10) > generator.table_height(5)
+
+
+def test_k8_pump_axis_scales_come_from_the_pump_model_in_the_config():
+    """W2: softMax osi z parametrów modelu pompy (zasada 3), zaokrąglony w górę do „ładnej” wartości."""
+    generator = load_generator()
+    assert [generator.nice_ceil(v) for v in (2950, 21, 40, 7.0, 3000)] == [3000, 25, 45, 7.5, 3500]
+    scales = generator.pump_scales(generator.load_devices())
+    assert scales == {"speed": 3000, "current": 25, "flow": 45, "vibration": 7.5}
+    assert generator.pump_scales([{"kind": "pump", "id": "real_pump"}]) == {}               # pompa bez modelu: oś z danych
+    assert generator.pump_scales([{"kind": "pump", "model": {"speed_rpm": 0, "current_a": -1}}]) == {}   # ≤ 0: bez skali, bez błędu
+    two = generator.pump_scales([{"kind": "pump", "model": {"speed_rpm": 1450}}, {"kind": "pump", "model": {"speed_rpm": 2950}}])
+    assert two == {"speed": 3000}                                                           # kilka pomp: największa skala
+    pump = {p["title"]: p for p in dashboards()["pompa"]["panels"]}
+    expected = {"Drgania – minuty pracy": 7.5, "Obroty": 3000, "Prąd silnika": 25, "Przepływ": 45}
+    for title, soft_max in expected.items():
+        assert pump[title]["fieldConfig"]["defaults"]["custom"]["axisSoftMax"] == soft_max, title
+    assert "axisSoftMax" not in pump["Temperatura łożyska"]["fieldConfig"]["defaults"]["custom"]
+
+
+def test_k8_minute_vibration_shows_a_text_instead_of_an_empty_grid_without_running_minutes():
+    """W2: bez minuty pracy w zakresie zapytanie nie zwraca wierszy (EXISTS), panel pokazuje noValue."""
+    generator = load_generator()
+    panel = next(p for p in dashboards()["pompa"]["panels"] if p["title"] == "Drgania – minuty pracy")
+    sql = panel["targets"][0]["rawSql"]
+    assert "AND EXISTS (SELECT 1 FROM pump_1m_calc r WHERE $__timeFilter(r.bucket) AND r.device_id = '$pump' AND r.running)" in sql
+    assert panel["fieldConfig"]["defaults"]["noValue"] == generator.NO_RUN_TEXT == "Brak minut pracy w zakresie"
+    assert generator.NO_RUN_TEXT in panel["description"]

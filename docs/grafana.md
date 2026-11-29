@@ -63,6 +63,9 @@ Progi są zmiennymi u góry dashboardów, więc zmieniasz je bez edycji zapytań
 
 **Zmiany w interfejsie nie są trwałe.** Dashboardy są plikami w repozytorium (`grafana/dashboards/*.json`, generowane przez `grafana/generate.py`). Edycja w interfejsie jest dozwolona do prób,
 ale po restarcie Grafany lub zmianie pliku wraca wersja z repozytorium. Trwałą zmianę wprowadza się w `grafana/generate.py`, uruchamia `python grafana/generate.py` i commituje oba pliki.
+Generator czyta `config/devices.yaml` (liczba liczników – wysokość tabeli „Liczniki floty”; skale osi pompy z modelu – E3-k8), więc
+po zmianie urządzeń w configu dashboardy trzeba przegenerować (test `--check` to wyłapie). Wymaga PyYAML (`pip install pyyaml`);
+bez niego uruchamiaj go w obrazie testów: `docker run --rm -v "$PWD":/repo -w /repo -u "$(id -u):$(id -g)" aip-pytest:local python grafana/generate.py`.
 
 ## Wielkości (definicje)
 

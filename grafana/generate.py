@@ -4,6 +4,9 @@
 Użycie:  python grafana/generate.py            zapisuje pliki
          python grafana/generate.py --check    kończy kodem 1, gdy pliki w repo różnią się od wyniku generatora
 
+Dane urządzeń (liczba liczników, skale osi pompy) czyta z config/devices.yaml (zasada 3, E3-k8); po zmianie configu
+przegeneruj dashboardy – test --check pilnuje zgodności JSON z configiem.
+
 Zasady (docs/handoff/e2-k7-plan.md): źródło danych wyłącznie app_reader; długie zakresy z energy_1m / energy_1h;
 progi jakości jako zmienne dashboardu; brak "przewidywania awarii" w nazwach (zasada 8); wykresy nie łączą punktów
 przez luki dłuższe niż próg (spanNulls jako próg w ms); brak danych nie jest zerem.
@@ -11,9 +14,12 @@ przez luki dłuższe niż próg (spanNulls jako próg w ms); brak danych nie jes
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
@@ -38,6 +44,52 @@ SIM_MARK = "SYMULACJA"
 SIM_LABEL = f"name || CASE WHEN source = 'sim' THEN ' ({SIM_MARK})' ELSE '' END"
 SIM_BANNER = (f"**„{SIM_MARK}” = dane z symulatora**, nie pomiar z maszyny (`source = sim`). "
               "Urządzenia bez dopisku to pomiary prawdziwe.")          # 1 linia bez przewijania (K6R-V4)
+
+# --- dane urządzeń z config/devices.yaml (zasada 3; E3-k8 W1, W2) ---------------------------------------------------------
+
+CONFIG = REPO / "config" / "devices.yaml"
+# Klucz modelu pompy w configu -> skala osi panelu (softMax). Parametry modelu to parametry SYMULACJI (komentarz w configu);
+# pompa bez modelu (prawdziwa, etap 4+) nie daje skali – oś wtedy z danych.
+PUMP_SCALE_KEYS = {"speed": "speed_rpm", "current": "current_a", "flow": "flow_m3_h", "vibration": "vibration_end_mm_s"}
+
+
+def load_devices(path: Path = CONFIG) -> list[dict]:
+    """Wszystkie urządzenia z configu: sekcja `devices` (prawdziwe) i `simulator.devices`."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return list(raw.get("devices") or []) + list((raw.get("simulator") or {}).get("devices") or [])
+
+
+def nice_ceil(value: float) -> float | int:
+    """Najbliższa „ładna” wartość powyżej (> 0): krok = połowa rzędu wielkości (2950 -> 3000, 21 -> 25, 40 -> 45, 7 -> 7,5)."""
+    step = 10 ** math.floor(math.log10(value)) / 2
+    result = round((math.floor(value / step) + 1) * step, 6)
+    return int(result) if result == int(result) else result
+
+
+def meter_count(devices: list[dict]) -> int:
+    return sum(1 for dev in devices if dev.get("kind") == "energy_meter")
+
+
+def pump_scales(devices: list[dict]) -> dict[str, float]:
+    """Skala osi pompy przy postoju (W2): największa „ładna” wartość powyżej parametru modelu wśród pomp z modelem."""
+    scales: dict[str, float] = {}
+    for dev in devices:
+        model = dev.get("model") or {}
+        if dev.get("kind") != "pump":
+            continue
+        for name, key in PUMP_SCALE_KEYS.items():
+            if float(model.get(key) or 0) > 0:          # brak albo ≤ 0: bez skali, oś z danych
+                scales[name] = max(scales.get(name, 0), nice_ceil(float(model[key])))
+    return scales
+
+
+def table_height(rows: int) -> int:
+    """Wysokość tabeli w jednostkach siatki (30 px + 8 px odstępu): nagłówek i `rows` wierszy po 36 px plus tytuł 56 px."""
+    needed_px = (rows + 1) * 36 + 56
+    return max(3, math.ceil((needed_px + 8) / 38))
+
+
+DEVICES = load_devices()
 
 ANNOTATION_SQL = (
     'SELECT start_time AS time, end_time AS "timeEnd", kind AS tags, description AS text FROM data_windows '
@@ -143,7 +195,7 @@ def _panel(kind: str, title: str, description: str, targets: list[dict], unit: s
            custom: dict | None = None, mappings: list | None = None, thresholds: list | None = None,
            overrides: list | None = None, decimals: int | None = None, min_: float | None = None,
            max_: float | None = None, transformations: list | None = None, time_from: str | None = None,
-           no_value: str | None = None) -> dict:
+           no_value: str | None = None, soft_max: float | None = None) -> dict:
     defaults: dict = {"unit": unit, "color": {"mode": "palette-classic"}}
     if mappings:
         defaults["mappings"] = mappings
@@ -157,6 +209,8 @@ def _panel(kind: str, title: str, description: str, targets: list[dict], unit: s
         defaults["max"] = max_
     if custom:
         defaults["custom"] = custom
+    if soft_max is not None:             # skala robocza przy samych zerach (postój); wyższe dane nadal rozszerzają oś (W2)
+        defaults.setdefault("custom", {})["axisSoftMax"] = soft_max
     panel = {"type": kind, "title": title, "description": description, "datasource": DS, "targets": targets,
              "fieldConfig": {"defaults": defaults, "overrides": overrides or []}, "options": options or {}}
     if transformations:
@@ -827,7 +881,7 @@ def fleet() -> Dash:
                     {"matcher": {"id": "byName", "options": "Wiek odczytu"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 0}]},
                     {"matcher": {"id": "byName", "options": "Moc teraz"}, "properties": [{"id": "unit", "value": "watt"}]},
                     {"matcher": {"id": "byName", "options": "Energia od północy"}, "properties": [{"id": "unit", "value": KWH}, {"id": "decimals", "value": 3}]},
-                ]), 24, 7, new_row=True)
+                ]), 24, table_height(meter_count(DEVICES)), new_row=True)       # W1: wszystkie liczniki bez przewijania
     d.add(timeseries("Moc czynna – flota",
                      "Średnia moc czynna [W] każdego licznika w kroku wykresu, z agregatu minutowego. Luki dłuższe niż 2,5 min przerywają linię "
                      "(brak danych, nie zero).",
@@ -868,7 +922,11 @@ RUN_NOTE = ("Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; min
             "do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska.")
 
 
+NO_RUN_TEXT = "Brak minut pracy w zakresie"
+
+
 def pump() -> Dash:
+    scale = pump_scales(DEVICES)
     d = Dash("aip-pompa", "Pompa",
              "Stan pompy z agregatu minutowego pump_1m: drgania, temperatura łożyska, prąd, przepływ, obroty. Trend drgań liczony tylko "
              "z minut pracy. Bez prognozy – szacowanie dni do przekroczenia progu to etap 5.", "1m", "now-7d")
@@ -910,25 +968,32 @@ def pump() -> Dash:
     # gdy Grafana pomija `timeFrom`; wtedy oś jest zakresem pulpitu).
     trend["timeFrom"], trend["hideTimeOverride"] = f"{TREND_DAYS}d", False
     d.add(trend, 24, 9, new_row=True)
+    # W2: bez żadnej minuty pracy w zakresie zapytanie nie zwraca wierszy -> tekst zamiast pustej siatki z samych NULL-i.
     d.add(timeseries("Drgania – minuty pracy",
                      "Drgania RMS [mm/s] w kroku wykresu, średnia tylko z minut pracy; postoje i minuty częściowe są puste (przerwa w linii, nie zero). "
-                     + RUN_NOTE,
+                     f"Bez minut pracy w zakresie: „{NO_RUN_TEXT}”. " + RUN_NOTE,
                      [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg(vibration_avg) FILTER (WHERE running) AS \"Drgania (praca)\" "
-                             f"FROM pump_1m_calc WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1")],
-                     unit="suffix: mm/s", span_ms=150000, decimals=2, min_=0), 12, 8, new_row=True)
+                             f"FROM pump_1m_calc WHERE $__timeFilter(bucket) AND {PUMP} "
+                             f"AND EXISTS (SELECT 1 FROM pump_1m_calc r WHERE $__timeFilter(r.bucket) AND r.{PUMP} AND r.running) "
+                             "GROUP BY 1 ORDER BY 1")],
+                     unit="suffix: mm/s", span_ms=150000, decimals=2, min_=0, no_value=NO_RUN_TEXT,
+                     soft_max=scale.get("vibration")), 12, 8, new_row=True)
     d.add(timeseries("Obroty",
                      "Obroty [obr/min] w kroku wykresu, wszystkie minuty: 0 = postój. Pokazuje, kiedy pompa pracowała.",
                      [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg(speed_avg) AS \"Obroty\" "
                              f"FROM pump_1m_calc WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1")],
-                     unit=RPM_UNIT, span_ms=150000, decimals=0, min_=0), 12, 8)
-    for title, column, unit, desc in (
-            ("Temperatura łożyska", "bearing_temperature_avg", "celsius", "Temperatura łożyska [°C], średnia w kroku wykresu, wszystkie minuty."),
-            ("Prąd silnika", "motor_current_avg", "amp", "Prąd silnika [A], średnia w kroku wykresu, wszystkie minuty (0 = postój)."),
-            ("Przepływ", "flow_avg", "suffix: m³/h", "Przepływ [m³/h], średnia w kroku wykresu, wszystkie minuty (0 = postój).")):
+                     unit=RPM_UNIT, span_ms=150000, decimals=0, min_=0, soft_max=scale.get("speed")), 12, 8)
+    for title, column, unit, desc, soft_max in (
+            ("Temperatura łożyska", "bearing_temperature_avg", "celsius", "Temperatura łożyska [°C], średnia w kroku wykresu, wszystkie minuty.", None),
+            ("Prąd silnika", "motor_current_avg", "amp", "Prąd silnika [A], średnia w kroku wykresu, wszystkie minuty (0 = postój).",
+             scale.get("current")),
+            ("Przepływ", "flow_avg", "suffix: m³/h", "Przepływ [m³/h], średnia w kroku wykresu, wszystkie minuty (0 = postój).",
+             scale.get("flow"))):
         d.add(timeseries(title, desc + " Luki dłuższe niż 2,5 min przerywają linię (brak danych, nie zero).",
                          [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg({column}) AS \"{title}\" "
                                  f"FROM pump_1m_calc WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1")],
-                         unit=unit, span_ms=150000, decimals=1), 8, 7, new_row=(column == "bearing_temperature_avg"))
+                         unit=unit, span_ms=150000, decimals=1, soft_max=soft_max), 8, 7,
+              new_row=(column == "bearing_temperature_avg"))
     share = timeseries("Udział minut pracy na godzinę",
                        "Część minut każdej godziny, które były minutami pracy (0–100%). " + RUN_NOTE,
                        [target(f"SELECT time_bucket('1 hour', bucket) AS time, avg(running::int) AS \"Udział minut pracy\" "

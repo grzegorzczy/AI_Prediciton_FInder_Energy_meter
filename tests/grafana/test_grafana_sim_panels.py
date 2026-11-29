@@ -21,7 +21,9 @@ SIM_METERS = {"sim_pasteryzator", "sim_chlodnia", "sim_mieszalnik", "sim_pakowac
 ALL_RANGES = {**RANGES, "90d": 90 * 86400}
 MAX_QUERY_S = 3.0
 # Kafelki „teraz” (ostatnie 10 min): w teście nie ma danych na żywo, tylko historia kończąca się przy ładowaniu.
-MAY_BE_EMPTY = {"Temperatura łożyska teraz", "Obroty teraz"}
+# „Drgania – minuty pracy” (W2): bez minuty pracy w zakresie 0 wierszy (noValue); historia kończy się przy ładowaniu, więc od
+# niedzieli 14:00 do poniedziałku 06:00 (kalendarz S2) ostatnie 24 h to sam postój. Dane z pracą sprawdza test postoju k8.
+MAY_BE_EMPTY = {"Temperatura łożyska teraz", "Obroty teraz", "Drgania – minuty pracy"}
 TIMES: dict[tuple[str, str], float] = {}
 
 
@@ -167,3 +169,24 @@ def test_fleet_freshness_axis_is_empty_before_the_first_reading(sim_history):
         after = [v for t, v in zip(times, values) if sim_history["anchor"] + 120 <= t / 1000 < end - 120]
         assert before and set(before) == {None}, label
         assert after and set(after) == {2}, label
+
+
+def test_k8_minute_vibration_returns_no_rows_over_a_standstill(sim_history):
+    """W2: zakres samego postoju (najdłuższa seria obrotów = 0 w ostatnich 2 dobach historii) – brak wierszy, więc Grafana pokazuje
+    noValue „Brak minut pracy w zakresie” zamiast pustej siatki; poza postojem dane są."""
+    end = sim_history["end"]
+    speed = series(query("pompa", "Obroty", end - 2 * 86400, end))
+    times, values = next(iter(speed.values()))
+    best, run = (0, 0), None
+    for t, v in zip(times, values):
+        if v == 0:
+            run = run or t
+            if t - run > best[1] - best[0]:
+                best = (run, t)
+        else:
+            run = None
+    start_s, end_s = best[0] / 1000 + 300, best[1] / 1000 - 300                       # margines od minut częściowych
+    assert end_s - start_s >= 3600, best
+    standstill = query("pompa", "Drgania – minuty pracy", start_s, end_s)
+    assert all(not v for f in standstill["frames"] for v in f["data"]["values"]), describe(standstill)
+    assert series(query("pompa", "Drgania – minuty pracy", end - 2 * 86400, end)), "z minutami pracy dane muszą być"
