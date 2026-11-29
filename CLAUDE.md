@@ -8,7 +8,9 @@ Wszystko działa lokalnie, bez internetu. Chmura jest opcją, domyślnie wyłąc
 
 ## Sprzęt
 - Komputer przemysłowy: i5-10210U, 16 GB RAM (2x8 GB DDR4), dysk NVMe 1 TB, Ubuntu, bez GPU.
-  Host `jumo-ipc`, adres 192.168.0.215 (port sieciowy `enp2s0`, łącze 100 Mb/s – znana cecha, od 27.11.2026).
+  Host `jumo-ipc`: dostęp podstawowy przez Tailscale – `ssh jumo@jumo-ipc` (100.102.169.119, od 30.11.2026);
+  192.168.0.215 tylko w sieci stanowiska (port `enp2s0`, łącze 100 Mb/s – znana cecha, od 27.11.2026).
+  Na laptopie „Use Tailscale subnets” wyłączone (ruch do 192.168.0.x nie idzie przez inny komputer w zakładzie).
 - PLC: JUMO variTRON 300 (CODESYS), serwer Modbus TCP na porcie 502, adres 192.168.0.246.
 - Licznik Finder 7M.24.8.230.0210, Modbus RTU po RS485, podpięty do PLC.
   Komputer nie rozmawia z licznikiem bezpośrednio.

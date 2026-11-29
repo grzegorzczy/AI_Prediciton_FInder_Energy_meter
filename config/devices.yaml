@@ -68,12 +68,17 @@ devices:
     block_base: 10             # rejestry 10–59 (blok 50), czytamy całość (v2 zajmuje offsety 34–49)
     serial: F0183363           # niezgodność = błąd konfiguracji tego licznika
     phases: 1                  # licznik jednofazowy (U1, I1); liczniki symulatora są trójfazowe (E3-k1, U-1)
+    # Etap 4 (D5): progi stanów ze średniej mocy minuty; Finder mierzy zasilanie sterownika (ok. 7 W, stale włączony) – bez pasma
+    # idle (decyzja Grzegorza 29.11). Przy prawdziwej maszynie wpisujemy jej progi; zmiana = restart analytics + recompute.
+    analytics: { calendar: always, off_below_w: 3, run_above_w: 3 }
 
 # Urządzenia symulatora (etap 3, E3-k1): dane `source: sim` publikowane prosto do MQTT (bez PLC), tylko w swojej linii.
 # Collector tej sekcji nie czyta; ingest rejestruje urządzenia i przyjmuje ich dane wyłącznie z tematów simulator.site/line.
 # Liczniki wirtualne są TRÓJFAZOWE (phases: 3): `voltage` = napięcie fazowe, `current` = prąd jednej fazy przy obciążeniu
 # symetrycznym, moce i energia = sumy trzech faz. Finder (wyżej) jest jednofazowy (phases: 1) – etap 4 nie może ich mieszać.
 # rated_kw: moc znamionowa maszyny (liczniki) lub moc silnika (pompa; pompa nie publikuje active_power, K0-D9).
+# analytics (etap 4, D5): progi stanów = środek między poziomami mocy modelu (off < off_below_w <= idle < run_above_w <= run);
+# calendar: shifts – bieg jałowy w czasie pracy dłuższy niż idle_waste_after_min = strata (D7); always – praca ciągła.
 # Parametry modeli (E3-k2) to parametry SYMULACJI, nie dane maszyn; progi alarmowe ustala etap 5 (docs/decisions.md).
 simulator:
   site: zaklad1
@@ -90,7 +95,11 @@ simulator:
       - { start: "10:00", minutes: 15 }
       - { start: "13:30", minutes: 30 }
       - { start: "18:00", minutes: 15 }
-    holidays: []               # daty YYYY-MM-DD bez pracy
+    # Daty YYYY-MM-DD bez pracy (D6, etap 4): dni ustawowo wolne z config/site.yaml, ale DOPIERO od 24.12.2026 – wcześniejsze
+    # (np. 11.11.2026 w historii pompy) zmieniłyby wgraną historię. Test pilnuje zgodności z site.yaml od tej daty.
+    holidays: ["2026-12-24", "2026-12-25", "2026-12-26",
+               "2027-01-01", "2027-01-06", "2027-03-28", "2027-03-29", "2027-05-01", "2027-05-03", "2027-05-16",
+               "2027-05-27", "2027-08-15", "2027-11-01", "2027-11-11", "2027-12-24", "2027-12-25", "2027-12-26"]
   ambient: { mean_c: 20, swing_c: 3, warmest_hour: 15 }      # temperatura otoczenia (chłodnia, łożysko pompy)
   electrical: { voltage_v: 230, voltage_slow_v: 2.0, voltage_noise_v: 0.3 }
   history: { meter_days: 14, pump_step_s: 60 }               # K0-D1: liczniki 1 s × 14 dni, pompa co 1 min (k5)
@@ -107,6 +116,7 @@ simulator:
       energy_start_wh: 1250000     # stan licznika w chwili meter_anchor
       model: { type: thermostat, schedule: shifts, cycle_s: 60, on_fraction: 0.65, p_on_kw: 18, p_idle_kw: 2.5,
                p_off_kw: 0.15, pf_run: 0.98, pf_idle: 0.90, pf_off: 0.90 }
+      analytics: { calendar: shifts, off_below_w: 1300, run_above_w: 7500, idle_waste_after_min: 5 }   # praca ≈ 0,65×18 + 0,35×2,5 = 12,6 kW
     - id: sim_chlodnia
       name: "Agregat chłodniczy"
       kind: energy_meter
@@ -117,6 +127,7 @@ simulator:
       energy_start_wh: 2480000
       model: { type: compressor, schedule: always, on_min: 14, off_min: 9, ambient_gain: 0.3, p_on_kw: 9.5,
                p_off_kw: 0.4, pf_run: 0.84, pf_off: 0.60 }
+      analytics: { calendar: always, off_below_w: 200, run_above_w: 5000 }   # sprężarka stoi 0,4 kW (= idle); off tylko bez zasilania
     - id: sim_mieszalnik
       name: "Mieszalnik"
       kind: energy_meter
@@ -127,6 +138,7 @@ simulator:
       energy_start_wh: 610000
       model: { type: batch, schedule: shifts, batch_min: 8, mix_min: 6, ramp_s: 20, p_mix_kw: 5.8, p_pause_kw: 0.3,
                p_off_kw: 0.05, pf_run: 0.80, pf_idle: 0.45, pf_off: 0.45 }
+      analytics: { calendar: shifts, off_below_w: 180, run_above_w: 3000, idle_waste_after_min: 5 }
     - id: sim_pakowaczka
       name: "Pakowaczka"
       kind: energy_meter
@@ -137,6 +149,7 @@ simulator:
       energy_start_wh: 390000
       model: { type: continuous, schedule: shifts, p_run_kw: 3.2, swing: 0.15, p_idle_kw: 0.9, p_off_kw: 0.12,
                pf_run: 0.78, pf_idle: 0.50, pf_off: 0.50 }
+      analytics: { calendar: shifts, off_below_w: 500, run_above_w: 1800, idle_waste_after_min: 5 }   # praca min. 3,2 × 0,85 = 2,72 kW
     # pompa pracuje przez całą zmianę (także w przerwach), stoi poza zmianami (K2-U4); current_a = 11 kW / (√3·400 V·0,86·0,9)
     - id: sim_pump_p101
       name: "Pompa P-101"

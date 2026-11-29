@@ -1,7 +1,7 @@
 # Przygotowanie komputera `jumo-ipc` (jednorazowo)
 
 Instrukcja z kroku e2-k1 (23.11.2026). Polecenia są podane w postaci do uruchomienia **na komputerze**
-(bash). Z laptopa przez `ssh jumo@192.168.0.215 "<polecenie>"` wymagają cytowania dla cmd
+(bash). Z laptopa przez `ssh jumo@jumo-ipc "<polecenie>"` (Tailscale) wymagają cytowania dla cmd
 (patrz „Uruchamianie z laptopa”). Dokument służy też jako baza instalatora (etap 7).
 
 Komputer: Ubuntu 22.04 („jammy”), użytkownik `jumo`, 16 GB RAM, NVMe 1 TB. Na tym samym
@@ -12,15 +12,25 @@ demona Dockera, strefy czasowej (Europe/Berlin) ani konfiguracji NTP.**
 
 | Element | Wartość |
 | --- | --- |
-| IPC `jumo-ipc` | **192.168.0.215**, port `enp2s0` (profil NM „Wired connection 2”), MAC `04:2b:58:12:f7:a2`, adres z DHCP |
+| IPC `jumo-ipc` – dostęp podstawowy | **Tailscale: `ssh jumo@jumo-ipc`** (100.102.169.119, od 30.11.2026); odcisk klucza hosta ED25519 `SHA256:m0b891WXTDOqIl2Y8EYeZF2xzyVIuYKFELdqj9fK+ec` |
+| IPC w sieci stanowiska | **192.168.0.215**, port `enp2s0` (profil NM „Wired connection 2”), MAC `04:2b:58:12:f7:a2`, adres z DHCP – tylko z laptopa podłączonego do tej sieci |
 | PLC | **192.168.0.246** (Modbus TCP 502) |
 | Brama | 192.168.0.1 |
 | Łącze | **100 Mb/s (znana cecha, zaakceptowana)**: karta jest gigabitowa, kabla i portu switcha nie testujemy; dla 20 wierszy/s i Grafany wystarcza z dużym zapasem |
 | Drugi port `enp1s0` | nieużywany (do 27.11 20:49 tam był kabel i adres .213) |
 
-Dostęp z laptopa spoza sieci zakładu: przez Tailscale i komputer w zakładzie udostępniający podsieć 192.168.0.0/24
-(nie przez IPC – IPC nie ma Tailscale ani dostępu z internetu). Przerwa po tej drodze **nie oznacza** przerwy sieci IPC:
-o stanie IPC świadczą dane real w bazie i monitor poniżej.
+**Dostęp z laptopa (od 30.11.2026): Tailscale na IPC**, host `jumo-ipc`. Tailscale 1.104.7 uruchomiony z
+`--accept-routes=false --accept-dns=false`: IPC nie przyjmuje tras ani DNS z tailnetu, trasa domyślna dalej przez `enp2s0`
+(`ip route show default` → `via 192.168.0.1 dev enp2s0`). `tailscaled` ok. 20 MiB (`systemctl show tailscaled -p MemoryCurrent`).
+
+Skutki: (1) porty wystawione na wszystkich interfejsach – Grafana `3000` – są osiągalne także z tailnetu (o dostępie decydują
+ACL tailnetu); (2) IPC łączy się z internetem tylko na potrzeby koordynacji Tailscale (dostęp serwisowy) – aplikacja nadal
+działa bez internetu i nic nie wysyła na zewnątrz.
+
+**Zasada: na laptopie „Use Tailscale subnets” wyłączone.** Wcześniej laptop kierował ruch do 192.168.0.x przez komputer
+w zakładzie (`desktop-buej0av`, udostępniał podsieć); gdy ten przeszedł offline (29.11 ok. 23:20), IPC był nieosiągalny,
+choć działał bez przerwy. Przerwa w dostępie **nie oznacza** przerwy sieci IPC: o stanie IPC świadczą dane real w bazie
+i monitor poniżej.
 
 **Monitor sieci** (`docs/ops/net-monitor.sh`, K7-D1): cron co minutę, bez `sudo`, ping do bramy i PLC (bez połączeń do Modbus,
 K7-D2), stan i prędkość łącza, adres, MAC bramy, zdarzenia „Link is Down/Up”. Log `~/aip-net/net-YYYYMMDD.log` (ok. 0,3 MB/dobę,
@@ -153,10 +163,11 @@ apt-mark showhold
 
 ## Uruchamianie z laptopa (cmd lub Git Bash)
 
-- cmd: `ssh jumo@192.168.0.215 "<polecenie>"`; wewnątrz bez podwójnych cudzysłowów
-  (`--format 'table {{.Names}}\t…'`); z sudo `ssh -t jumo@192.168.0.215 "sudo …"`.
+- cmd: `ssh jumo@jumo-ipc "<polecenie>"`; wewnątrz bez podwójnych cudzysłowów
+  (`--format 'table {{.Names}}\t…'`); z sudo `ssh -t jumo@jumo-ipc "sudo …"`. W sieci stanowiska zamiast `jumo-ipc`
+  można podać 192.168.0.215.
 - PowerShell 5.1 zniekształca cudzysłowy przy przekazaniu do `ssh`; wolisz Git Bash z heredoc:
-  `ssh jumo@192.168.0.215 bash -s <<'EOF' … EOF`.
+  `ssh jumo@jumo-ipc bash -s <<'EOF' … EOF`.
 - W skrypcie `bash -s` **nie wywołuj `ssh` bez `-n`**: zagnieżdżony `ssh` czyta resztę skryptu ze
   standardowego wejścia i przerywa wykonanie.
 

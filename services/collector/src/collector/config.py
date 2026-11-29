@@ -1,6 +1,7 @@
 """Wczytanie i walidacja config/devices.yaml. Wszystkie adresy, rejestry i nazwy metryk pochodzą stąd (reguła 3)."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,6 +98,20 @@ def _require(mapping: dict, key: str, where: str) -> Any:
     return mapping[key]
 
 
+def _int(value: Any, where: str, lo: int = 0, hi: int = 0xFFFF) -> int:
+    """E3-O1: liczba całkowita w zakresie (nie bool, nie tekst, nie 2.5); inaczej ConfigError z miejscem."""
+    if type(value) is not int or not lo <= value <= hi:
+        raise ConfigError(f"{where}: {value!r}, wymagana liczba całkowita {lo}–{hi}")
+    return value
+
+
+def _seconds(value: Any, where: str) -> float:
+    """E3-O1: dodatnia, skończona liczba sekund (int albo float, nie bool)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ConfigError(f"{where}: {value!r}, wymagana dodatnia liczba sekund")
+    return float(value)
+
+
 def _since(raw: dict, where: str) -> int:
     since = raw.get("since", 1)
     if isinstance(since, bool) or not isinstance(since, int) or since < 1:
@@ -119,12 +134,15 @@ def _field(raw: dict, where: str, with_unit: bool = False) -> FieldSpec:
                 or valid_range[0] > valid_range[1]):
             raise ConfigError(f"{where}: valid_range musi być parą [min, max] liczb, min <= max")
         valid_range = (float(valid_range[0]), float(valid_range[1]))
+    omit_value = raw.get("omit_value")
+    if omit_value is not None:
+        omit_value = _int(omit_value, f"{where}.omit_value", 0, 0xFFFFFFFF)
     return FieldSpec(
-        offset=int(_require(raw, "offset", where)),
+        offset=_int(_require(raw, "offset", where), f"{where}.offset"),
         type=kind,
         unit=str(raw.get("unit", "")),
         metric=metric,
-        omit_value=raw.get("omit_value"),
+        omit_value=omit_value,
         since=since,
         valid_range=valid_range,
     )
@@ -144,8 +162,8 @@ def _profile(name: str, raw: dict) -> Profile:
             raise ConfigError(f"{where}: niedozwolona nazwa metryki '{metric}'")
         energy[metric] = EnergySpec(
             metric=metric,
-            mantissa=int(_require(spec, "mantissa", f"{where}.energy.{metric}")),
-            exponent=int(_require(spec, "exponent", f"{where}.energy.{metric}")),
+            mantissa=_int(_require(spec, "mantissa", f"{where}.energy.{metric}"), f"{where}.energy.{metric}.mantissa"),
+            exponent=_int(_require(spec, "exponent", f"{where}.energy.{metric}"), f"{where}.energy.{metric}.exponent"),
             unit=str(spec.get("unit", "")),
             since=_since(spec, f"{where}.energy.{metric}"),
         )
@@ -154,15 +172,15 @@ def _profile(name: str, raw: dict) -> Profile:
     if status.metric is None:
         raise ConfigError(f"{where}.status: wymagane pole 'metric' (nazwa metryki statusu licznika)")
     return Profile(
-        block_size=int(_require(raw, "block_size", where)),
+        block_size=_int(_require(raw, "block_size", where), f"{where}.block_size", 1),
         status=status,
         error_code=_field(diag["error_code"], f"{where}.diagnostics.error_code") if "error_code" in diag else None,
         error_count=_field(diag["error_count"], f"{where}.diagnostics.error_count") if "error_count" in diag else None,
         data_age=_field(diag["data_age_ms"], f"{where}.diagnostics.data_age_ms") if "data_age_ms" in diag else None,
         metrics=metrics,
         energy=energy,
-        serial_offset=int(_require(serial, "offset", f"{where}.serial")),
-        serial_registers=int(_require(serial, "registers", f"{where}.serial")),
+        serial_offset=_int(_require(serial, "offset", f"{where}.serial"), f"{where}.serial.offset"),
+        serial_registers=_int(_require(serial, "registers", f"{where}.serial"), f"{where}.serial.registers", 1, 125),
     )
 
 
@@ -197,6 +215,14 @@ def _map_versions(raw: Any) -> tuple[int, ...]:
 
 
 def load_config_dict(raw: dict) -> Config:
+    """E3-O1: każdy błąd configu (także zła struktura: lista zamiast słownika, tekst zamiast liczby) = ConfigError."""
+    try:
+        return _load(raw)
+    except (TypeError, AttributeError, KeyError, ValueError) as exc:
+        raise ConfigError(f"nieprawidłowa struktura configu: {exc!r}") from exc
+
+
+def _load(raw: dict) -> Config:
     site = str(_require(raw, "site", "główna"))
     line = str(_require(raw, "line", "główna"))
     for label, value in (("site", site), ("line", line)):
@@ -215,18 +241,19 @@ def load_config_dict(raw: dict) -> Config:
         name=str(p.get("name", plc_id)),
         source=str(p.get("source", "real")),
         host=str(_require(p, "host", "plc")),
-        port=int(_require(p, "port", "plc")),
-        unit_id=int(_require(p, "unit_id", "plc")),
-        read_start=int(_require(read, "start", "plc.read")),
-        read_count=int(_require(read, "count", "plc.read")),
-        poll_interval_s=float(_require(p, "poll_interval_s", "plc")),
-        timeout_s=float(_require(p, "timeout_s", "plc")),
-        reconnect_initial_s=float(_require(reconnect, "initial_s", "plc.reconnect")),
-        reconnect_max_s=float(_require(reconnect, "max_s", "plc.reconnect")),
+        port=_int(_require(p, "port", "plc"), "plc.port", 1, 65535),
+        unit_id=_int(_require(p, "unit_id", "plc"), "plc.unit_id", 0, 255),
+        read_start=_int(_require(read, "start", "plc.read"), "plc.read.start"),
+        read_count=_int(_require(read, "count", "plc.read"), "plc.read.count", 1, 125),     # FC04: najwyżej 125 rejestrów
+        poll_interval_s=_seconds(_require(p, "poll_interval_s", "plc"), "plc.poll_interval_s"),
+        timeout_s=_seconds(_require(p, "timeout_s", "plc"), "plc.timeout_s"),
+        reconnect_initial_s=_seconds(_require(reconnect, "initial_s", "plc.reconnect"), "plc.reconnect.initial_s"),
+        reconnect_max_s=_seconds(_require(reconnect, "max_s", "plc.reconnect"), "plc.reconnect.max_s"),
         map_versions=_map_versions(_require(p, "map_versions", "plc")),
-        map_version_offset=int(_require(_require(p, "map_version_register", "plc"), "offset", "plc.map_version_register")),
-        heartbeat_offset=int(_require(_require(p, "heartbeat", "plc"), "offset", "plc.heartbeat")),
-        heartbeat_timeout_s=float(_require(p, "heartbeat_timeout_s", "plc")),
+        map_version_offset=_int(_require(_require(p, "map_version_register", "plc"), "offset", "plc.map_version_register"),
+                                "plc.map_version_register.offset"),
+        heartbeat_offset=_int(_require(_require(p, "heartbeat", "plc"), "offset", "plc.heartbeat"), "plc.heartbeat.offset"),
+        heartbeat_timeout_s=_seconds(_require(p, "heartbeat_timeout_s", "plc"), "plc.heartbeat_timeout_s"),
         link_metric=str(_require(p, "link_metric", "plc")),
     )
     if plc.source not in SOURCES:
@@ -235,8 +262,10 @@ def load_config_dict(raw: dict) -> Config:
         raise ConfigError(f"plc.source='{plc.source}': sekcja główna configu to prawdziwy sprzęt: dozwolone tylko source: real; urządzenia sim tylko w sekcji simulator")
     if not SEGMENT.match(plc.device_id) or not METRIC.match(plc.link_metric):
         raise ConfigError("plc.id lub plc.link_metric zawiera niedozwolone znaki")
-    if plc.poll_interval_s <= 0 or plc.timeout_s <= 0:
-        raise ConfigError("poll_interval_s i timeout_s muszą być dodatnie")
+    if plc.reconnect_max_s < plc.reconnect_initial_s:
+        raise ConfigError("plc.reconnect: max_s musi być >= initial_s")
+    if not isinstance(raw.get("profiles"), dict) or not isinstance(raw.get("devices"), list):
+        raise ConfigError("główna: profiles musi być słownikiem, devices listą")
 
     profiles = {name: _profile(name, spec) for name, spec in _require(raw, "profiles", "główna").items()}
 
@@ -271,7 +300,7 @@ def load_config_dict(raw: dict) -> Config:
         for label, since in _since_by_field(profile):
             if since > newest:
                 raise ConfigError(f"{profile_name}.{label}: since={since} nie występuje w plc.map_versions {list(plc.map_versions)}")
-        base = int(_require(dev, "block_base", f"devices.{dev_id}"))
+        base = _int(_require(dev, "block_base", f"devices.{dev_id}"), f"devices.{dev_id}.block_base")
         for label, offset, length in _spans(profile):
             if offset + length > profile.block_size:
                 raise ConfigError(f"{dev_id}.{label}: poza blokiem ({profile.block_size} rejestrów)")

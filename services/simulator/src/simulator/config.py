@@ -282,8 +282,9 @@ def _device(dev: Any, poll: float) -> SimDevice:
         raise ConfigError(f"{where}.model: vibration_end_mm_s musi być większe niż vibration_good_mm_s")
     if model_type == "pump" and params["bearing_end_c"] <= params["bearing_good_c"]:
         raise ConfigError(f"{where}.model: bearing_end_c musi być większe niż bearing_good_c")
+    # `analytics` – progi stanów dla usługi analytics (etap 4, D5); symulator ich nie używa
     _no_unknown(dev, {"id", "name", "kind", "source", "phases", "rated_kw", "energy_resolution_wh", "energy_start_wh", "model",
-                      "bearing_installed_at"}, where)
+                      "bearing_installed_at", "analytics"}, where)
     energy_start = resolution = phases = bearing = None
     if kind == "pump":
         bearing = _moment(_need(dev, "bearing_installed_at", where), f"{where}.bearing_installed_at")

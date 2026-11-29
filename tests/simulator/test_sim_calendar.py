@@ -62,7 +62,8 @@ def test_daylight_saving_days_have_25_and_23_hours_and_shifts_follow_local_time(
     assert cal.plan(epoch(2026, 10, 24, 12)).shift[0] == epoch(2026, 10, 24, 4)      # sobota, UTC+2
     assert cal.plan(epoch(2026, 10, 26, 12)).shift[0] == epoch(2026, 10, 26, 5)      # poniedziałek, UTC+1
     assert cal.plan(epoch(2027, 3, 27, 12)).shift[0] == epoch(2027, 3, 27, 5)        # sobota, UTC+1
-    assert cal.plan(epoch(2027, 3, 29, 12)).shift[0] == epoch(2027, 3, 29, 4)        # poniedziałek, UTC+2
+    assert cal.plan(epoch(2027, 3, 29, 12)).shift is None                             # Poniedziałek Wielkanocny (E4-k1)
+    assert cal.plan(epoch(2027, 3, 30, 12)).shift[0] == epoch(2027, 3, 30, 4)        # wtorek, UTC+2
     assert cal.state(epoch(2026, 10, 26, 4, 59, 59)) == OFF and cal.state(epoch(2026, 10, 26, 5)) == WORK
 
 

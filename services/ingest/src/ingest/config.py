@@ -56,7 +56,7 @@ def _energy_resolution(profile: Any, where: str, key: str = "resolution_wh") -> 
     rodzaju muszą ją podawać identycznie albo wcale."""
     if not isinstance(profile, dict):
         return None
-    values = {float(item[key]) for item in (profile.get("energy") or {}).values()
+    values = {_positive(item[key], where, key) for item in (profile.get("energy") or {}).values()
               if isinstance(item, dict) and key in item}
     if len(values) > 1:
         raise ConfigError(f"{where}: różne {key} dla liczników energii: {sorted(values)}")
@@ -73,6 +73,20 @@ def _site_line(mapping: Any, where: str) -> tuple[str, str]:
 
 
 def load_config_dict(raw: dict) -> IngestConfig:
+    """E3-O1: każdy błąd configu (także zła struktura: lista zamiast słownika, tekst zamiast liczby) = ConfigError."""
+    try:
+        return _load(raw)
+    except (TypeError, AttributeError, KeyError, ValueError) as exc:
+        raise ConfigError(f"nieprawidłowa struktura configu: {exc!r}") from exc
+
+
+def _int(value: Any, where: str, lo: int, hi: int) -> int:
+    if type(value) is not int or not lo <= value <= hi:
+        raise ConfigError(f"{where}: {value!r}, wymagana liczba całkowita {lo}–{hi}")
+    return value
+
+
+def _load(raw: dict) -> IngestConfig:
     site, line = _site_line(raw, "główna")
 
     devices: dict[str, DeviceSpec] = {}
@@ -93,22 +107,29 @@ def load_config_dict(raw: dict) -> IngestConfig:
     _real_only(plc.get("source", "real"), "plc")
     add(DeviceSpec(
         device_id=plc_id, name=str(plc.get("name", plc_id)), kind="plc", source=str(plc.get("source", "real")),
-        meta={"map_versions": [int(v) for v in _need(plc, "map_versions", "plc")]},        # bez adresu IP
+        meta={"map_versions": _map_versions(_need(plc, "map_versions", "plc"))},        # bez adresu IP
         site=site, line=line,
     ))
     poll_interval = plc.get("poll_interval_s")
+    if poll_interval is not None:
+        poll_interval = _positive(poll_interval, "plc", "poll_interval_s")
     profiles = raw.get("profiles") or {}
-    for dev in _need(raw, "devices", "główna"):
+    if not isinstance(profiles, dict):
+        raise ConfigError("profiles: oczekiwano słownika")
+    devices_raw = _need(raw, "devices", "główna")
+    if not isinstance(devices_raw, list):
+        raise ConfigError("devices: oczekiwano listy urządzeń")
+    for dev in devices_raw:
         dev_id = str(_need(dev, "id", "devices"))
         _real_only(_need(dev, "source", f"devices.{dev_id}"), f"devices.{dev_id}")
         profile_name = str(_need(dev, "profile", f"devices.{dev_id}"))
         meta = {"profile": profile_name,
-                "block_base": int(_need(dev, "block_base", f"devices.{dev_id}")),
+                "block_base": _int(_need(dev, "block_base", f"devices.{dev_id}"), f"devices.{dev_id}.block_base", 0, 0xFFFF),
                 "serial": str(_need(dev, "serial", f"devices.{dev_id}"))}
         # K6-d: okres próbkowania i rozdzielczość licznika dla widoków energii (reguła 3: nie jako stałe w SQL).
         # Brak wartości = brak klucza w meta (widoki dają NULL, nie domysł).
         if poll_interval is not None:
-            meta["poll_interval_s"] = float(poll_interval)
+            meta["poll_interval_s"] = poll_interval
         resolution = _energy_resolution(profiles.get(profile_name), f"profiles.{profile_name}")
         if resolution is not None:
             meta["energy_resolution_wh"] = resolution
@@ -123,6 +144,12 @@ def load_config_dict(raw: dict) -> IngestConfig:
         ))
     _add_simulator(raw.get("simulator"), add, (site, line))
     return IngestConfig(site=site, line=line, devices=devices)
+
+
+def _map_versions(raw: Any) -> list[int]:
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError("plc.map_versions: oczekiwana niepusta lista liczb całkowitych 1-65535")
+    return [_int(v, "plc.map_versions", 1, 0xFFFF) for v in raw]
 
 
 def _real_only(source: Any, where: str) -> None:
@@ -140,12 +167,9 @@ def _phases(value: Any, where: str) -> int:
 
 def _positive(value: Any, where: str, key: str) -> float:
     """Dodatnia, skończona liczba z configu; zły typ lub zakres = ConfigError (ingest kończy się czytelnym komunikatem)."""
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):     # E3-O1: tekst "1" to nie liczba (jak w collectorze)
         raise ConfigError(f"{where}: {key}={value!r} nie jest liczbą")
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ConfigError(f"{where}: {key}={value!r} nie jest liczbą") from None
+    number = float(value)
     if not math.isfinite(number) or number <= 0:
         raise ConfigError(f"{where}: {key}={value!r}, wymagana liczba dodatnia")
     return number

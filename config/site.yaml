@@ -1,0 +1,108 @@
+# Dane zakładu (etap 4, D6, D8, D10, D16): kalendarz pracy, dni wolne i taryfa. Urządzenia i progi – config/devices.yaml.
+# Czytają: usługa analytics (stany, kategorie czasu, koszty) i testy. Walidacja: python -m analytics.config --check
+# Czas lokalny Europe/Warsaw z czasem letnim; minuta należy do zmiany i strefy wg lokalnego czasu swojego początku (D12).
+# Zmiana stawek: DOPISUJEMY nową wersję (valid_from), starych nie edytujemy; po zmianie – restart analytics i recompute (D3, D16).
+# Coroczna aktualizacja (grudzień): nowe stawki dystrybucji, jakościowej, OZE, kogeneracyjnej, mocowej i lista dni wolnych.
+
+site: zaklad1
+timezone: Europe/Warsaw
+
+calendar:
+  shifts:                        # dni ISO: 1 = poniedziałek … 7 = niedziela; koniec zmiany nie należy do zmiany
+    - { name: "I", days: [1, 2, 3, 4, 5, 6], start: "06:00", end: "14:00" }
+    - { name: "II", days: [1, 2, 3, 4, 5], start: "14:00", end: "22:00" }
+  breaks:                        # przerwy planowe w czasie zmian (poza zmianą przerwa nie obowiązuje, np. 18:00 w sobotę)
+    - { start: "10:00", minutes: 15 }
+    - { start: "13:30", minutes: 30 }
+    - { start: "18:00", minutes: 15 }
+  # Dni ustawowo wolne od pracy (ustawa z 18.01.1951 r. z późn. zm.; 24.12 wolna od 2025 r.) – poza pracą także w dzień roboczy.
+  # Lista pełna do holidays_until; 30 dni wcześniej ostrzeżenie w logu i w Grafanie (K0-U5).
+  holidays_until: "2027-12-31"
+  holidays:
+    - "2026-01-01"   # Nowy Rok
+    - "2026-01-06"   # Trzech Króli
+    - "2026-04-05"   # Wielkanoc
+    - "2026-04-06"   # Poniedziałek Wielkanocny
+    - "2026-05-01"   # Święto Pracy
+    - "2026-05-03"   # Święto Konstytucji 3 Maja
+    - "2026-05-24"   # Zielone Świątki
+    - "2026-06-04"   # Boże Ciało
+    - "2026-08-15"   # Wniebowzięcie NMP
+    - "2026-11-01"   # Wszystkich Świętych
+    - "2026-11-11"   # Święto Niepodległości
+    - "2026-12-24"   # Wigilia
+    - "2026-12-25"   # Boże Narodzenie
+    - "2026-12-26"   # drugi dzień Bożego Narodzenia
+    - "2027-01-01"
+    - "2027-01-06"
+    - "2027-03-28"   # Wielkanoc
+    - "2027-03-29"
+    - "2027-05-01"
+    - "2027-05-03"
+    - "2027-05-16"   # Zielone Świątki
+    - "2027-05-27"   # Boże Ciało
+    - "2027-08-15"
+    - "2027-11-01"
+    - "2027-11-11"
+    - "2027-12-24"
+    - "2027-12-25"
+    - "2027-12-26"
+
+# Taryfa (D8–D10): koszt ZMIENNY energii NETTO = suma składników × kWh (bez VAT i opłat stałych: handlowej, składnika stałego
+# stawki sieciowej, abonamentowej, przejściowej). Typ dnia: workday (pn–pt bez świąt), saturday, sunday_holiday.
+# Godziny stref – pełne godziny lokalne [od, do). Klucze składników po angielsku (K0-U3), etykiety po polsku (Grafana).
+tariff:
+  name: "C22a – TAURON Dystrybucja (Wrocław) + TAURON Sprzedaż"
+  zones:                         # strefy C22a – każdy dzień tygodnia jednakowo (TD 2026, str. 12)
+    labels: { peak: "szczyt", offpeak: "pozaszczyt" }
+    default: offpeak
+    rules:
+      - { months: [1, 2, 11, 12], hours: [[8, 11], [16, 21]], zone: peak }
+      - { months: [3, 10], hours: [[8, 11], [18, 21]], zone: peak }
+      - { months: [4, 9], hours: [[8, 11], [19, 21]], zone: peak }
+      - { months: [5, 6, 7, 8], hours: [[8, 11], [20, 21]], zone: peak }
+  components:
+    - key: energy
+      label: "Energia (sprzedawca)"
+      schedule: zones
+      rates:
+        - { valid_from: "2025-07-01", valid_to: "2029-09-30", peak: 0.6935, offpeak: 0.6268,
+            source: "TAURON Sprzedaż, cennik „Bezpieczny Powrót – Eko Prąd plus GSC – 4 lata – dla Firm” (EE_MSPc GSC B Eko TS_O4), ceny stałe 01.07.2025–30.09.2029; strefa 1 = szczyt" }
+    - key: distribution
+      label: "Dystrybucja – składnik zmienny"
+      schedule: zones
+      rates:
+        - { valid_from: "2026-01-01", valid_to: "2026-12-31", peak: 0.2758, offpeak: 0.1968,
+            source: "Taryfa TAURON Dystrybucja 2026 (decyzja URE DRE.WRE.4211.54.8.2025.ASa1 z 17.12.2025), str. 43: C22a szczytowy / pozaszczytowy" }
+    - key: quality
+      label: "Opłata jakościowa"
+      schedule: flat
+      rates:
+        - { valid_from: "2026-01-01", valid_to: "2026-01-31", all: 0.0331,
+            source: "Taryfa TAURON Dystrybucja 2026, pkt 7.4 (str. 44): grupy C21…C22a…O12" }
+        - { valid_from: "2026-02-01", valid_to: "2026-12-31", all: 0.0332,
+            source: "TAURON Dystrybucja: „Nowa stawka opłaty jakościowej od 1 lutego 2026 r.” (nN; decyzja URE DRE.WPR.4211.1.4.2026.BTS z 16.01.2026)" }
+    - key: res
+      label: "Opłata OZE"
+      schedule: flat
+      rates:
+        - { valid_from: "2026-01-01", valid_to: "2026-12-31", all: 0.0073, source: "Taryfa TAURON Dystrybucja 2026, pkt 7.5 (7,30 zł/MWh)" }
+        - { valid_from: "2027-01-01", valid_to: "2027-12-31", all: 0.0064, source: "Prezes URE, opłata OZE na 2027 r. (6,40 zł/MWh)" }
+    - key: chp
+      label: "Opłata kogeneracyjna"
+      schedule: flat
+      rates:
+        - { valid_from: "2026-01-01", valid_to: "2026-12-31", all: 0.0030, source: "Taryfa TAURON Dystrybucja 2026, pkt 7.6 (3,00 zł/MWh)" }
+        - { valid_from: "2027-01-01", valid_to: "2027-12-31", all: 0.00383, provisional: true,
+            source: "projekt rozporządzenia na 2027 r. (3,83 zł/MWh) – do potwierdzenia" }
+    - key: capacity
+      label: "Opłata mocowa"
+      schedule:                    # tylko dni robocze 7:00–21:59 (Informacja Prezesa URE nr 57/2025; 2027 bez zmian godzin)
+        rules:
+          - { day_types: [workday], hours: [[7, 22]], zone: all }
+      rates:
+        - { valid_from: "2026-01-01", valid_to: "2026-12-31", all: 0.2194, source: "Taryfa TAURON Dystrybucja 2026, pkt 7.7.1" }
+        - { valid_from: "2027-01-01", valid_to: "2027-03-31", all: 0.1925, source: "Informacje Prezesa URE nr 50/2026 i 51/2026 (I kw. 2027)" }
+        - { valid_from: "2027-04-01", valid_to: "2027-06-30", all: 0.2141, source: "Informacje Prezesa URE nr 50/2026 i 51/2026 (II kw. 2027)" }
+        - { valid_from: "2027-07-01", valid_to: "2027-09-30", all: 0.1984, source: "Informacje Prezesa URE nr 50/2026 i 51/2026 (III kw. 2027)" }
+        - { valid_from: "2027-10-01", valid_to: "2027-12-31", all: 0.1950, source: "Informacje Prezesa URE nr 50/2026 i 51/2026 (IV kw. 2027)" }

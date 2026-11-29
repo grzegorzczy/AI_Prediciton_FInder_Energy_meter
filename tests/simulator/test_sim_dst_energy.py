@@ -39,7 +39,8 @@ def test_local_day_energy_is_the_sum_of_its_seconds(make_sim, sim_config, day, s
 
 @pytest.mark.parametrize("monday, normal_monday, shift_start_utc", [
     ((2026, 10, 26), (2026, 10, 19), (2026, 10, 26, 5)),          # po zmianie na czas zimowy: 06:00 = 05:00 UTC
-    ((2027, 3, 29), (2027, 3, 22), (2027, 3, 29, 4)),             # po zmianie na czas letni: 06:00 = 04:00 UTC
+    # po zmianie na czas letni: 06:00 = 04:00 UTC; wtorek, bo poniedziałek 29.03.2027 to Poniedziałek Wielkanocny (wolne od E4-k1)
+    ((2027, 3, 30), (2027, 3, 23), (2027, 3, 30, 4)),
 ])
 def test_monday_after_dst_change_has_the_usual_energy(make_sim, sim_config, monday, normal_monday, shift_start_utc):
     sim = sim_anchored(make_sim, sim_config, local(*normal_monday) - 3600)
