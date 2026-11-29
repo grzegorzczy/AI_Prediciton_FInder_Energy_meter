@@ -23,7 +23,7 @@
       }
     ]
   },
-  "description": "Stan łącza z PLC i licznika, kody błędów komunikacji, liczniki błędów, wiek danych i luki. Zmiany stanów są liczone dla zakresów do 7 dni. Brak pokrycia z powodu awarii PLC nie jest błędem licznika.",
+  "description": "Stan łącza z PLC i licznika, kody błędów komunikacji, liczniki błędów, wiek danych i luki. Zmiany stanów są liczone dla zakresów do 7 dni. Brak pokrycia z powodu awarii PLC nie jest błędem licznika. Tylko liczniki prawdziwe (symulator nie ma PLC ani rejestrów statusu).",
   "editable": true,
   "graphTooltip": 1,
   "links": [
@@ -837,18 +837,19 @@
   "templating": {
     "list": [
       {
+        "allowCustomValue": false,
         "current": {},
         "datasource": {
           "type": "grafana-postgresql-datasource",
           "uid": "aip-timescaledb"
         },
-        "definition": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled ORDER BY 1",
+        "definition": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled AND source = 'real' ORDER BY 1",
         "hide": 0,
         "includeAll": false,
         "label": "Licznik",
         "multi": false,
         "name": "device",
-        "query": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled ORDER BY 1",
+        "query": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled AND source = 'real' ORDER BY 1",
         "refresh": 1,
         "sort": 1,
         "type": "query"

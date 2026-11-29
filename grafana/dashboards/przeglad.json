@@ -104,7 +104,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Stan licznika uwzględniający łącze z PLC (K3-U3): „Brak danych z PLC”, gdy link_status ≠ 0 albo ostatni wpis link_status jest starszy niż próg ze zmiennej „Dane uznane za stare po”; „Brak danych z licznika”, gdy ostatni meter_status jest starszy niż ten próg; w pozostałych przypadkach nazwa stanu z docs/status-codes.md.",
+      "description": "Stan licznika uwzględniający łącze z PLC (K3-U3): „Brak danych z PLC”, gdy link_status ≠ 0 albo ostatni wpis link_status jest starszy niż próg ze zmiennej „Dane uznane za stare po”; „Brak danych z licznika”, gdy ostatni meter_status jest starszy niż ten próg; w pozostałych przypadkach nazwa stanu z docs/status-codes.md. Licznik symulatora (bez PLC i statusu): „Aktualne (SYMULACJA)”, gdy ostatnia próbka jest młodsza niż próg, inaczej „Brak danych (SYMULACJA)”.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -137,6 +137,16 @@
                   "color": "orange",
                   "index": 5,
                   "text": "Brak danych z licznika"
+                },
+                "102": {
+                  "color": "green",
+                  "index": 6,
+                  "text": "Aktualne (SYMULACJA)"
+                },
+                "103": {
+                  "color": "red",
+                  "index": 7,
+                  "text": "Brak danych (SYMULACJA)"
                 },
                 "2": {
                   "color": "orange",
@@ -190,7 +200,7 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "WITH l AS (SELECT time, value FROM measurements WHERE device_id = (SELECT device_id FROM devices WHERE kind = 'plc' ORDER BY device_id LIMIT 1) AND metric = 'link_status' AND time > now() - interval '1 hour' ORDER BY time DESC LIMIT 1), m AS (SELECT time, value FROM measurements WHERE device_id = '$device' AND metric = 'meter_status' AND time > now() - interval '1 hour' ORDER BY time DESC LIMIT 1) SELECT now() AS time, CASE WHEN l.time IS NULL OR now() - l.time > make_interval(secs => $stale_s) OR l.value <> 0 THEN 100 WHEN m.time IS NULL OR now() - m.time > make_interval(secs => $stale_s) THEN 101 ELSE m.value END AS \"Stan licznika\" FROM (SELECT 1) x LEFT JOIN l ON true LEFT JOIN m ON true",
+          "rawSql": "SELECT * FROM (WITH l AS (SELECT time, value FROM measurements WHERE device_id = (SELECT device_id FROM devices WHERE kind = 'plc' ORDER BY device_id LIMIT 1) AND metric = 'link_status' AND time > now() - interval '1 hour' ORDER BY time DESC LIMIT 1), m AS (SELECT time, value FROM measurements WHERE device_id = '$device' AND metric = 'meter_status' AND time > now() - interval '1 hour' ORDER BY time DESC LIMIT 1) SELECT now() AS time, CASE WHEN l.time IS NULL OR now() - l.time > make_interval(secs => $stale_s) OR l.value <> 0 THEN 100 WHEN m.time IS NULL OR now() - m.time > make_interval(secs => $stale_s) THEN 101 ELSE m.value END AS \"Stan licznika\" FROM (SELECT 1) x LEFT JOIN l ON true LEFT JOIN m ON true) r WHERE NOT EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') UNION ALL SELECT now() AS time, CASE WHEN max(time) > now() - make_interval(secs => $stale_s) THEN 102 ELSE 103 END FROM measurements WHERE device_id = '$device' AND time > now() - interval '1 hour' HAVING EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim')",
           "refId": "A"
         }
       ],
@@ -202,7 +212,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Stan łącza z PLC (link_status). „Brak danych”: ostatni wpis starszy niż próg ze zmiennej „Dane uznane za stare po”.",
+      "description": "Stan łącza z PLC (link_status). „Brak danych”: ostatni wpis starszy niż próg ze zmiennej „Dane uznane za stare po”. Licznik symulatora nie ma PLC: „nie dotyczy (SYMULACJA)”.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -225,6 +235,11 @@
                   "color": "text",
                   "index": 4,
                   "text": "Brak danych"
+                },
+                "104": {
+                  "color": "text",
+                  "index": 5,
+                  "text": "nie dotyczy (SYMULACJA)"
                 },
                 "2": {
                   "color": "orange",
@@ -283,7 +298,7 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "WITH l AS (SELECT time, value FROM measurements WHERE device_id = (SELECT device_id FROM devices WHERE kind = 'plc' ORDER BY device_id LIMIT 1) AND metric = 'link_status' AND time > now() - interval '1 hour' ORDER BY time DESC LIMIT 1) SELECT now() AS time, CASE WHEN l.time IS NULL OR now() - l.time > make_interval(secs => $stale_s) THEN 100 ELSE l.value END AS \"Stan PLC\" FROM (SELECT 1) x LEFT JOIN l ON true",
+          "rawSql": "SELECT * FROM (WITH l AS (SELECT time, value FROM measurements WHERE device_id = (SELECT device_id FROM devices WHERE kind = 'plc' ORDER BY device_id LIMIT 1) AND metric = 'link_status' AND time > now() - interval '1 hour' ORDER BY time DESC LIMIT 1) SELECT now() AS time, CASE WHEN l.time IS NULL OR now() - l.time > make_interval(secs => $stale_s) THEN 100 ELSE l.value END AS \"Stan PLC\" FROM (SELECT 1) x LEFT JOIN l ON true) r WHERE NOT EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') UNION ALL SELECT now() AS time, 104 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim')",
           "refId": "A"
         }
       ],
@@ -755,13 +770,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Liczba przejść meter_status z 0 na wartość ≠ 0 w bazie od północy (czas lokalny), także sprzed zaniku zasilania lub restartu PLC. Licznik meter_error_count z PLC zeruje się przy restarcie PLC, więc nie musi się z tą liczbą zgadzać (w „Stanie i diagnostyce” widać jego przebieg). Brak pokrycia z powodu awarii PLC nie jest błędem licznika.",
+      "description": "Liczba przejść meter_status z 0 na wartość ≠ 0 w bazie od północy (czas lokalny), także sprzed zaniku zasilania lub restartu PLC. Licznik meter_error_count z PLC zeruje się przy restarcie PLC, więc nie musi się z tą liczbą zgadzać (w „Stanie i diagnostyce” widać jego przebieg). Brak pokrycia z powodu awarii PLC nie jest błędem licznika. Licznik symulatora nie ma statusu: „nie dotyczy (SYMULACJA)”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 0,
+          "mappings": [
+            {
+              "options": {
+                "-1": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "nie dotyczy (SYMULACJA)"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -809,7 +836,7 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT now() AS time, count(*) AS \"Epizody\" FROM (SELECT value, lag(value) OVER (ORDER BY time) AS prev FROM measurements WHERE device_id = '$device' AND metric = 'meter_status' AND time >= (date_trunc('day', now() AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'Europe/Warsaw')) s WHERE value <> 0 AND prev = 0",
+          "rawSql": "SELECT * FROM (SELECT now() AS time, count(*) AS \"Epizody\" FROM (SELECT value, lag(value) OVER (ORDER BY time) AS prev FROM measurements WHERE device_id = '$device' AND metric = 'meter_status' AND time >= (date_trunc('day', now() AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'Europe/Warsaw')) s WHERE value <> 0 AND prev = 0) r WHERE NOT EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') UNION ALL SELECT now() AS time, -1 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim')",
           "refId": "A"
         }
       ],

@@ -190,3 +190,35 @@ def test_k8_minute_vibration_returns_no_rows_over_a_standstill(sim_history):
     standstill = query("pompa", "Drgania – minuty pracy", start_s, end_s)
     assert all(not v for f in standstill["frames"] for v in f["data"]["values"]), describe(standstill)
     assert series(query("pompa", "Drgania – minuty pracy", end - 2 * 86400, end)), "z minutami pracy dane muszą być"
+
+
+SIM_METER = "sim_pasteryzator"      # licznik symulatora z config/devices.yaml (dane testowe)
+
+
+def test_k8_w3_stage2_tiles_for_a_simulated_meter(sim_history):
+    """W3: licznik sim w „Przeglądzie” i „Liczniku na żywo”: stan ze świeżości, PLC i epizody „nie dotyczy”, wielkości spoza
+    modelu (S, f, THD, kąt, temperatura) jako wartownik „Nie symulowane”, wielkości z modelu – liczby."""
+    generator = load_generator()
+    end = sim_history["end"]
+    start = end - 15 * 60
+
+    def run(name, title, panel_type="stat", overrides=None):
+        panel = next(p for p in DASHES[name]["panels"] if p["title"] == title and p["type"] == panel_type)
+        target = panel["targets"][0]
+        result = ds_query(expand_vars(target["rawSql"], SIM_METER, overrides), target["format"], start, end, target["refId"])
+        assert not result["error"], f"{name}/{title}: {result['error']}"
+        return [[v for f, v in zip(fr["schema"]["fields"], fr["data"]["values"]) if f.get("type") != "time"] for fr in result["frames"]]
+
+    state = run("przeglad", "Stan licznika", overrides={"stale_s": "100000"})[0][0][0]
+    assert state in (generator.SIM_FRESH_CODE, generator.SIM_STALE_CODE), state           # 102, gdy historia młodsza niż 1 h
+    assert run("przeglad", "Stan PLC")[0][0] == [generator.SIM_NA_CODE]
+    assert run("przeglad", "Epizody błędu licznika dziś")[0][0] == [generator.SIM_NA_COUNT]
+    sentinel = float(generator.NOT_SIMULATED)
+    for title in ("Moc pozorna S", "Częstotliwość f", "THD napięcia", "THD prądu", "Kąt U–I", "Temperatura licznika"):
+        assert run("na-zywo", title) == [[[sentinel]]], title
+    for title in ("Napięcie U", "Prąd I", "Moc czynna P", "Moc bierna Q", "Współczynnik mocy PF"):
+        values = [v for fr in run("na-zywo", title) for col in fr for v in col]
+        assert values and sentinel not in values and all(v is not None for v in values), title
+    table = run("na-zywo", "Wartości w oknie", "table")[0]
+    rows = list(zip(*table))
+    assert len(rows) == 11 and sum(1 for r in rows if r[1:] == (sentinel,) * 4) == 6, rows

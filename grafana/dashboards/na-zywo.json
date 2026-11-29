@@ -104,13 +104,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Napięcie U: ostatnia wartość w oknie. Napięcie fazowe [V].",
+      "description": "Napięcie U: ostatnia wartość w oknie. Napięcie fazowe [V]. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "unit": "volt"
         },
         "overrides": []
@@ -145,7 +157,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Napięcie U\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'voltage' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Napięcie U\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'voltage' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'voltage' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -157,13 +169,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Prąd I: ostatnia wartość w oknie. Prąd [A].",
+      "description": "Prąd I: ostatnia wartość w oknie. Prąd [A]. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "unit": "amp"
         },
         "overrides": []
@@ -198,7 +222,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Prąd I\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'current' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Prąd I\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'current' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'current' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -210,13 +234,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Moc czynna P: ostatnia wartość w oknie. Moc czynna P [W]: faktycznie pobierana energia.",
+      "description": "Moc czynna P: ostatnia wartość w oknie. Moc czynna P [W]: faktycznie pobierana energia. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "unit": "watt"
         },
         "overrides": []
@@ -251,7 +287,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc czynna P\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'active_power' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc czynna P\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'active_power' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'active_power' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -263,13 +299,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Moc bierna Q: ostatnia wartość w oknie. Moc bierna Q [var].",
+      "description": "Moc bierna Q: ostatnia wartość w oknie. Moc bierna Q [var]. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "unit": "suffix: var"
         },
         "overrides": []
@@ -304,7 +352,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc bierna Q\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'reactive_power' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc bierna Q\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'reactive_power' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'reactive_power' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -316,13 +364,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Moc pozorna S: ostatnia wartość w oknie. Moc pozorna S [VA] = U × I.",
+      "description": "Moc pozorna S: ostatnia wartość w oknie. Moc pozorna S [VA] = U × I. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "unit": "voltamp"
         },
         "overrides": []
@@ -357,7 +417,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc pozorna S\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'apparent_power' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc pozorna S\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'apparent_power' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'apparent_power' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -369,13 +429,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Współczynnik mocy PF: ostatnia wartość w oknie. PF = P / S (cos φ przy przebiegach sinusoidalnych), bez jednostki.",
+      "description": "Współczynnik mocy PF: ostatnia wartość w oknie. PF = P / S (cos φ przy przebiegach sinusoidalnych), bez jednostki. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "unit": ""
         },
         "overrides": []
@@ -410,7 +482,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Współczynnik mocy PF\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'power_factor' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Współczynnik mocy PF\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'power_factor' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'power_factor' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -422,13 +494,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Częstotliwość f: ostatnia wartość w oknie. Częstotliwość sieci [Hz].",
+      "description": "Częstotliwość f: ostatnia wartość w oknie. Częstotliwość sieci [Hz]. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "unit": "hertz"
         },
         "overrides": []
@@ -463,7 +547,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Częstotliwość f\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'frequency' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Częstotliwość f\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'frequency' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'frequency' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -475,13 +559,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "THD napięcia (THD U): ostatnia wartość w oknie. Zawartość harmonicznych napięcia U1 [%] (mapa v2).",
+      "description": "THD napięcia (THD U): ostatnia wartość w oknie. Zawartość harmonicznych napięcia U1 [%] (mapa v2). Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "noValue": "Brak danych (mapa v1)",
           "unit": "percent"
         },
@@ -517,7 +613,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"THD napięcia (THD U)\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'thd_voltage' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"THD napięcia (THD U)\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'thd_voltage' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'thd_voltage' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -529,13 +625,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "THD prądu (THD I): ostatnia wartość w oknie. Zawartość harmonicznych prądu I1 [%] (mapa v2). Zasilacze impulsowe dają wartości rzędu 100–150%. Przy małym prądzie względem zakresu licznika (80 mA wobec 40 A) wartość może być niepewna.",
+      "description": "THD prądu (THD I): ostatnia wartość w oknie. Zawartość harmonicznych prądu I1 [%] (mapa v2). Zasilacze impulsowe dają wartości rzędu 100–150%. Przy małym prądzie względem zakresu licznika (80 mA wobec 40 A) wartość może być niepewna. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "noValue": "Brak danych (mapa v1)",
           "unit": "percent"
         },
@@ -571,7 +679,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"THD prądu (THD I)\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'thd_current' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"THD prądu (THD I)\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'thd_current' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'thd_current' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -583,13 +691,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Kąt U–I: ostatnia wartość w oknie. Kąt między napięciem a prądem [°] (mapa v2). U nas kąt jest ujemny przy mocy biernej Q < 0 (zmierzone 25.11.2026: −50,6° przy Q ≈ −9 var); konwencja znaku Findera nie jest potwierdzona w dokumentacji.",
+      "description": "Kąt U–I: ostatnia wartość w oknie. Kąt między napięciem a prądem [°] (mapa v2). U nas kąt jest ujemny przy mocy biernej Q < 0 (zmierzone 25.11.2026: −50,6° przy Q ≈ −9 var); konwencja znaku Findera nie jest potwierdzona w dokumentacji. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "noValue": "Brak danych (mapa v1)",
           "unit": "degree"
         },
@@ -625,7 +745,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Kąt U–I\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'phase_angle' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Kąt U–I\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'phase_angle' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'phase_angle' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -637,13 +757,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Temperatura licznika: ostatnia wartość w oknie. Temperatura wewnętrzna licznika [°C] (mapa v2), odświeżana w PLC co 10 s.",
+      "description": "Temperatura licznika: ostatnia wartość w oknie. Temperatura wewnętrzna licznika [°C] (mapa v2), odświeżana w PLC co 10 s. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "noValue": "Brak danych (mapa v1)",
           "unit": "celsius"
         },
@@ -679,7 +811,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Temperatura licznika\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'meter_temperature' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Temperatura licznika\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'meter_temperature' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'meter_temperature' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -691,13 +823,25 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Ostatnia, minimalna, maksymalna i średnia wartość każdej wielkości w wybranym oknie czasu.",
+      "description": "Ostatnia, minimalna, maksymalna i średnia wartość każdej wielkości w wybranym oknie czasu. Licznik symulatora: wielkości spoza modelu jako „Nie symulowane”.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "noValue": "Brak danych (mapa v1)",
           "unit": ""
         },
@@ -724,7 +868,7 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT CASE metric WHEN 'voltage' THEN 'Napięcie U [V]' WHEN 'current' THEN 'Prąd I [A]' WHEN 'active_power' THEN 'Moc czynna P [W]' WHEN 'reactive_power' THEN 'Moc bierna Q [var]' WHEN 'apparent_power' THEN 'Moc pozorna S [VA]' WHEN 'power_factor' THEN 'PF' WHEN 'frequency' THEN 'Częstotliwość f [Hz]' WHEN 'thd_voltage' THEN 'THD U [%]' WHEN 'thd_current' THEN 'THD I [%]' WHEN 'phase_angle' THEN 'Kąt U–I [°]' ELSE 'Temperatura [°C]' END AS \"Wielkość\", last(value, time) AS \"Ostatnia\", min(value) AS \"Min\", max(value) AS \"Maks\", avg(value) AS \"Średnia\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric IN ('voltage','current','active_power','reactive_power','apparent_power','power_factor','frequency','thd_voltage','thd_current','phase_angle','meter_temperature') GROUP BY metric ORDER BY 1",
+          "rawSql": "SELECT CASE metric WHEN 'voltage' THEN 'Napięcie U [V]' WHEN 'current' THEN 'Prąd I [A]' WHEN 'active_power' THEN 'Moc czynna P [W]' WHEN 'reactive_power' THEN 'Moc bierna Q [var]' WHEN 'apparent_power' THEN 'Moc pozorna S [VA]' WHEN 'power_factor' THEN 'PF' WHEN 'frequency' THEN 'Częstotliwość f [Hz]' WHEN 'thd_voltage' THEN 'THD U [%]' WHEN 'thd_current' THEN 'THD I [%]' WHEN 'phase_angle' THEN 'Kąt U–I [°]' ELSE 'Temperatura [°C]' END AS \"Wielkość\", last(value, time) AS \"Ostatnia\", min(value) AS \"Min\", max(value) AS \"Maks\", avg(value) AS \"Średnia\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric IN ('voltage','current','active_power','reactive_power','apparent_power','power_factor','frequency','thd_voltage','thd_current','phase_angle','meter_temperature') GROUP BY metric UNION ALL SELECT CASE metric WHEN 'voltage' THEN 'Napięcie U [V]' WHEN 'current' THEN 'Prąd I [A]' WHEN 'active_power' THEN 'Moc czynna P [W]' WHEN 'reactive_power' THEN 'Moc bierna Q [var]' WHEN 'apparent_power' THEN 'Moc pozorna S [VA]' WHEN 'power_factor' THEN 'PF' WHEN 'frequency' THEN 'Częstotliwość f [Hz]' WHEN 'thd_voltage' THEN 'THD U [%]' WHEN 'thd_current' THEN 'THD I [%]' WHEN 'phase_angle' THEN 'Kąt U–I [°]' ELSE 'Temperatura [°C]' END, -999999::float8, -999999::float8, -999999::float8, -999999::float8 FROM unnest(ARRAY['voltage','current','active_power','reactive_power','apparent_power','power_factor','frequency','thd_voltage','thd_current','phase_angle','meter_temperature']) AS v(metric) WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = v.metric AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -751,7 +895,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "volt"
         },
         "overrides": []
@@ -811,7 +955,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "amp"
         },
         "overrides": []
@@ -871,7 +1015,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "watt"
         },
         "overrides": []
@@ -931,7 +1075,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "suffix: var"
         },
         "overrides": []
@@ -991,7 +1135,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "voltamp"
         },
         "overrides": []
@@ -1053,7 +1197,7 @@
           "decimals": 2,
           "max": 1,
           "min": 0,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": ""
         },
         "overrides": []
@@ -1113,7 +1257,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "hertz"
         },
         "overrides": []
@@ -1173,7 +1317,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "percent"
         },
         "overrides": []
@@ -1233,7 +1377,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "percent"
         },
         "overrides": []
@@ -1293,7 +1437,7 @@
             "spanNulls": 5000
           },
           "decimals": 2,
-          "noValue": "Brak danych (mapa v1)",
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
           "unit": "degree"
         },
         "overrides": []

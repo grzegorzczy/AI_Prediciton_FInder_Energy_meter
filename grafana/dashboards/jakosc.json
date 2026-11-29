@@ -23,7 +23,7 @@
       }
     ]
   },
-  "description": "Napięcie, częstotliwość i współczynnik mocy z agregatu minutowego. Pasma (±% napięcia, ±Hz częstotliwości) są wartościami orientacyjnymi ze zmiennych dashboardu, nie oceną zgodności z normą.",
+  "description": "Napięcie, częstotliwość i współczynnik mocy z agregatu minutowego. Pasma (±% napięcia, ±Hz częstotliwości) są wartościami orientacyjnymi ze zmiennych dashboardu, nie oceną zgodności z normą. Tylko liczniki prawdziwe (symulator nie ma częstotliwości, THD i kąta).",
   "editable": true,
   "graphTooltip": 1,
   "links": [
@@ -819,18 +819,19 @@
   "templating": {
     "list": [
       {
+        "allowCustomValue": false,
         "current": {},
         "datasource": {
           "type": "grafana-postgresql-datasource",
           "uid": "aip-timescaledb"
         },
-        "definition": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled ORDER BY 1",
+        "definition": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled AND source = 'real' ORDER BY 1",
         "hide": 0,
         "includeAll": false,
         "label": "Licznik",
         "multi": false,
         "name": "device",
-        "query": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled ORDER BY 1",
+        "query": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled AND source = 'real' ORDER BY 1",
         "refresh": 1,
         "sort": 1,
         "type": "query"

@@ -250,3 +250,33 @@ def test_reactive_daily_labels_are_not_numbers_and_base_power_has_nights_for_a_s
     names = result["frames"][0]["data"]["values"][0]
     values = result["frames"][0]["data"]["values"][1]
     assert 10 <= len(names) <= 15 and all(v is not None and v > 0 for v in values), (len(names), values)
+
+
+def _values(result):
+    """Wartości bez pól czasu (kafelki „teraz” mają now() w kolumnie czasu); liczby zaokrąglone do 9 cyfr znaczących – średnia
+    w PostgreSQL (agregacja równoległa) zależy od kolejności sumowania w ostatnich bitach."""
+    def norm(v):
+        return float(f"{v:.9g}") if isinstance(v, float) else v
+    return [[[norm(x) for x in v] for f, v in zip(fr["schema"]["fields"], fr["data"]["values"]) if f.get("type") != "time"]
+            for fr in result["frames"]]
+
+
+@pytest.mark.parametrize("range_name", ["15m", "6h"])
+def test_k8_w3_finder_results_are_unchanged_by_the_simulator_branches(grafana_data, range_name):
+    """W3: dla liczników prawdziwych zmienione zapytania „Przeglądu” i „Licznika na żywo” dają to samo co dawne (część „real”)."""
+    generator = load_generator()
+    generator.overview(), generator.live()
+    by_uid = {"aip-przeglad": "przeglad", "aip-na-zywo": "na-zywo"}
+    end = time.time()
+    start = end - RANGES[range_name]
+    checked = 0
+    for (uid, title), real in generator.SIM_AWARE.items():
+        panel = next(p for p in DASHES[by_uid[uid]]["panels"] if p["title"] == title and p["type"] != "timeseries")
+        target = panel["targets"][0]
+        for device in (M1, M2):
+            new = ds_query(expand_vars(target["rawSql"], device), target["format"], start, end)
+            old = ds_query(expand_vars(real, device), target["format"], start, end)
+            assert not new["error"] and not old["error"], (title, new["error"], old["error"])
+            assert _values(new) == _values(old), f"{title} {device} {range_name}"
+            checked += 1
+    assert checked == 2 * 15

@@ -242,7 +242,9 @@ def test_v2_panels_exist_and_show_no_data_before_v2_instead_of_zero():
     panels = _panels()
     for key in V2_PANELS:
         panel = panels[key]
-        assert panel["fieldConfig"]["defaults"].get("noValue") == "Brak danych (mapa v1)", key
+        expected = "Brak danych (mapa v1) albo wielkość nie symulowana" if panel["type"] == "timeseries" and key[0] == "na-zywo" \
+            else "Brak danych (mapa v1)"                                     # E3-k8 W3: wykresy „Licznika na żywo” – oba powody
+        assert panel["fieldConfig"]["defaults"].get("noValue") == expected, key
         for target in panel["targets"]:
             assert "COALESCE" not in target["rawSql"].upper(), key
     for key in (("jakosc", "THD napięcia (THD U)"), ("jakosc", "THD prądu (THD I)"), ("jakosc", "Kąt U–I"), ("diagnostyka", "Temperatura licznika [°C]")):
@@ -354,8 +356,12 @@ def test_profile_table_fits_all_seven_days_without_horizontal_scrolling():
 
 # Odcisk paneli, zmiennych (bez $device) i adnotacji dashboardów etapu 2 przed k6 (8228332): k6 zmienia w nich tylko etykietę
 # listy $device i linki nawigacji (K6-U2), więc zapytania i wyniki dla Findera i PLC są bez zmian.
+# E3-k8 W3: „Przegląd” i „Licznik na żywo” zmienione celowo (gałęzie dla liczników sim; wyniki Findera bez zmian – test paneli
+# test_k8_w3_finder_results_are_unchanged_by_the_simulator_branches). Pozostałe trzy bez zmian od etapu 2.
+# Odcisk zapytań „Przeglądu” i „Licznika na żywo” sprzed W3 (rawSql paneli z 169bee7, 15 zapytań): część „real” po W3 musi się z nim zgadzać.
+PRE_W3_REAL_SQL = "eed24a0999c8dcf4"
 STAGE2_FINGERPRINTS = {"diagnostyka": "59a7368a9320a257", "energia": "6ac7c100119b5267", "jakosc": "da5fcdfc957c9cf5",
-                       "na-zywo": "61940a61fe0b3388", "przeglad": "6f944b96e088e60e"}
+                       "na-zywo": "cec92a8ddff8bb1d", "przeglad": "6e6a44fe63b6eb5f"}
 
 
 def test_stage2_dashboards_change_only_the_device_label_and_links():
@@ -475,3 +481,40 @@ def test_k8_minute_vibration_shows_a_text_instead_of_an_empty_grid_without_runni
     assert "AND EXISTS (SELECT 1 FROM pump_1m_calc r WHERE $__timeFilter(r.bucket) AND r.device_id = '$pump' AND r.running)" in sql
     assert panel["fieldConfig"]["defaults"]["noValue"] == generator.NO_RUN_TEXT == "Brak minut pracy w zakresie"
     assert generator.NO_RUN_TEXT in panel["description"]
+
+
+# --- E3-k8 W3: dashboardy etapu 2 dla urządzeń symulatora ------------------------------------------------------------------------
+
+def test_k8_w3_real_only_lists_and_sim_states_in_overview_and_live():
+    generator = load_generator()
+    dashes = dashboards()
+    for name in ("jakosc", "diagnostyka"):                                         # tylko pomiary prawdziwe
+        assert dashes[name]["templating"]["list"][0]["query"].endswith("AND enabled AND source = 'real' ORDER BY 1"), name
+    for name in ("przeglad", "na-zywo", "energia"):
+        assert "source = 'real'" not in dashes[name]["templating"]["list"][0]["query"], name
+    overview = {p["title"]: p for p in dashes["przeglad"]["panels"]}
+    tile = overview["Stan licznika"]["fieldConfig"]["defaults"]["mappings"][0]["options"]
+    assert tile["102"]["text"] == "Aktualne (SYMULACJA)" and tile["103"]["text"] == "Brak danych (SYMULACJA)"
+    assert overview["Stan PLC"]["fieldConfig"]["defaults"]["mappings"][0]["options"]["104"]["text"] == "nie dotyczy (SYMULACJA)"
+    episodes = overview["Epizody błędu licznika dziś"]["fieldConfig"]["defaults"]["mappings"][0]["options"]
+    assert list(episodes) == ["-1"]                                    # liczba epizodów >= 0: wartownik bez kolizji z Finderem
+    for name in ("jakosc", "diagnostyka"):
+        assert dashes[name]["templating"]["list"][0]["allowCustomValue"] is False, name
+    assert "104" not in json.dumps(dashes["diagnostyka"]["panels"][0]["fieldConfig"])            # LINK_MAP etapu 2 bez zmian
+    live = {p["title"]: p for p in dashes["na-zywo"]["panels"] if p["type"] in ("stat", "table")}      # kafelki i tabela
+    for title in ("Moc pozorna S", "Częstotliwość f", "THD napięcia", "Kąt U–I", "Temperatura licznika", "Wartości w oknie"):
+        assert live[title]["fieldConfig"]["defaults"]["mappings"] == generator.NOT_SIMULATED_MAP, title
+        assert "Nie symulowane" in live[title]["description"], title
+    charts = [p for p in dashes["na-zywo"]["panels"] if p["type"] == "timeseries"]
+    assert charts and all(p["fieldConfig"]["defaults"]["noValue"] == generator.CHART_NO_DATA for p in charts)
+    # każde zmienione zapytanie zawiera dawne zapytanie (część „real”) bez zmian
+    generator.overview(), generator.live()
+    by_uid = {"aip-przeglad": "przeglad", "aip-na-zywo": "na-zywo"}
+    assert len(generator.SIM_AWARE) == 3 + 11 + 1
+    # część „real” = zapytania sprzed W3 (odcisk rawSql z e8508b8, przed zmianą); dowód, że Finder dostaje dawne zapytania
+    import hashlib
+    reals = json.dumps(sorted((k[0], k[1], " ".join(v.split())) for k, v in generator.SIM_AWARE.items()), ensure_ascii=False)
+    assert hashlib.sha256(reals.encode()).hexdigest()[:16] == PRE_W3_REAL_SQL
+    for (uid, title), real in generator.SIM_AWARE.items():
+        sql = next(p for p in dashes[by_uid[uid]]["panels"] if p["title"] == title and p["type"] != "timeseries")["targets"][0]["rawSql"]
+        assert " ".join(real.removesuffix(" ORDER BY 1").split()) in sql, (uid, title)

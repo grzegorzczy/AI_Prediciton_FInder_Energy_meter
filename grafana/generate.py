@@ -144,6 +144,37 @@ ERROR_MAP = mapping({c: f"{c} {n}" for c, n in CODES["errors"].items()}, {0: ("B
 for _code, _color in ERROR_COLORS.items():
     ERROR_MAP[0]["options"][str(_code)]["color"] = _color
 
+# --- urządzenia symulatora na dashboardach etapu 2 (E3-k8 W3) ----------------------------------------------------------------
+# Symulator nie ma PLC ani rejestrów statusu i publikuje skrócony zestaw metryk (S3). Dla `source = 'sim'` kafelki „Przeglądu”
+# i „Licznika na żywo” pokazują stan ze świeżości danych, „nie dotyczy” zamiast stanu PLC i „Nie symulowane” zamiast braku danych.
+# Zapytania prawdziwych liczników zostają bez zmian (część „real” każdego zapytania = dawne zapytanie; test porównuje wyniki).
+SIM_DEV = "EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim')"
+SIM_FRESH_CODE, SIM_STALE_CODE, SIM_NA_CODE = 102, 103, 104      # poza kodami meter_status i link_status (docs/status-codes.md)
+SIM_NA_COUNT = -1                  # „nie dotyczy” dla liczników zdarzeń (liczba >= 0, więc bez kolizji z wartością Findera)
+NOT_SIMULATED = -999999            # wartownik „wielkość nie symulowana” (mapowany na tekst; poza zakresem każdej wielkości)
+NOT_SIMULATED_TEXT = "Nie symulowane"
+SIM_NA_TEXT = f"nie dotyczy ({SIM_MARK})"
+NOT_SIMULATED_MAP = [{"type": "value", "options": {str(NOT_SIMULATED): {"text": NOT_SIMULATED_TEXT, "color": "text", "index": 0}}}]
+for _code, _text, _color in ((SIM_FRESH_CODE, f"Aktualne ({SIM_MARK})", "green"), (SIM_STALE_CODE, f"Brak danych ({SIM_MARK})", "red")):
+    TILE_MAP[0]["options"][str(_code)] = {"text": _text, "color": _color, "index": len(TILE_MAP[0]["options"])}
+PLC_TILE_MAP = json.loads(json.dumps(LINK_MAP))          # kopia: „Stan i diagnostyka” zostaje z LINK_MAP bez zmian
+PLC_TILE_MAP[0]["options"][str(SIM_NA_CODE)] = {"text": SIM_NA_TEXT, "color": "text", "index": len(PLC_TILE_MAP[0]["options"])}
+SIM_AWARE: dict[tuple[str, str], str] = {}               # (uid, tytuł) -> dawne zapytanie (część „real”), do testu Findera
+
+
+def with_simulator_branch(uid: str, title: str, real_sql: str, branch_sql: str) -> str:
+    """Zapytanie = dawne zapytanie (dla urządzenia sim odcięte) UNION ALL wiersz dla urządzenia sim."""
+    SIM_AWARE[(uid, title)] = real_sql
+    return f"SELECT * FROM ({real_sql}) r WHERE NOT {SIM_DEV} UNION ALL {branch_sql}"
+
+
+def not_simulated(metric_sql: str) -> str:
+    """Urządzenie sim nadaje (jakakolwiek próbka w ostatniej dobie), a tej metryki w dobie nie ma: wielkości nie ma w modelu (S3).
+    Zatrzymany symulator daje zwykły brak danych, nie „Nie symulowane”."""
+    return (f"{SIM_DEV} AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = {metric_sql} "
+            "AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' "
+            "AND a.time > now() - interval '1 day')")
+
 
 # --- budowanie paneli -------------------------------------------------------------------------------------------------------
 
@@ -256,23 +287,28 @@ def barchart(title, description, targets, unit="", **kw):
     return _panel("barchart", title, description, targets, unit, options=options, custom={"fillOpacity": 80}, **kw)
 
 
-def variables(*names: str) -> list[dict]:
+def variables(*names: str, real_only: bool = False) -> list[dict]:
     labels = {
         "u_nom": "Napięcie znamionowe [V]", "u_band_pct": "Pasmo napięcia [± %] (orientacyjne)",
         "f_nom": "Częstotliwość znamionowa [Hz]", "f_band_hz": "Pasmo częstotliwości [± Hz]",
         "stale_s": "Dane uznane za stare po [s]",
     }
-    out = [device_variable("device", "Licznik", "energy_meter")]
+    out = [device_variable("device", "Licznik", "energy_meter", real_only)]
     for name in names:
         out.append(textbox(name, labels[name]))
     return out
 
 
-def device_variable(name: str, label: str, kind: str) -> dict:
-    """Lista urządzeń danego rodzaju; etykieta z dopiskiem SYMULACJA z devices.source (S10, K6-U2: wartość = device_id bez zmian)."""
-    sql = f"SELECT device_id AS __value, {SIM_LABEL} AS __text FROM devices WHERE kind = '{kind}' AND enabled ORDER BY 1"
-    return {"type": "query", "name": name, "label": label, "datasource": DS, "refresh": 1, "sort": 1,
-            "multi": False, "includeAll": False, "hide": 0, "query": sql, "definition": sql, "current": {}}
+def device_variable(name: str, label: str, kind: str, real_only: bool = False) -> dict:
+    """Lista urządzeń danego rodzaju; etykieta z dopiskiem SYMULACJA z devices.source (S10, K6-U2: wartość = device_id bez zmian).
+    `real_only` (W3): tylko pomiary prawdziwe – dashboardy z wielkościami, których symulator nie ma."""
+    only = " AND source = 'real'" if real_only else ""
+    sql = f"SELECT device_id AS __value, {SIM_LABEL} AS __text FROM devices WHERE kind = '{kind}' AND enabled{only} ORDER BY 1"
+    variable = {"type": "query", "name": name, "label": label, "datasource": DS, "refresh": 1, "sort": 1,
+                "multi": False, "includeAll": False, "hide": 0, "query": sql, "definition": sql, "current": {}}
+    if real_only:                       # W3: licznik sim przeniesiony linkiem lub z URL nie zostaje wybrany (pierwszy z listy)
+        variable["allowCustomValue"] = False
+    return variable
 
 
 def textbox(name: str, label: str) -> dict:
@@ -289,9 +325,9 @@ def nav_links() -> list[dict]:
              "keepTime": True, "targetBlank": False, "asDropdown": False} for title, uid in items]
 
 
-def new_dash(uid, title, description, *var_names, refresh="", time_from="now-24h") -> Dash:
+def new_dash(uid, title, description, *var_names, refresh="", time_from="now-24h", real_only=False) -> Dash:
     d = Dash(uid, title, description, refresh, time_from)
-    d.variables = variables(*var_names)
+    d.variables = variables(*var_names, real_only=real_only)
     d.links = nav_links()
     return d
 
@@ -326,14 +362,22 @@ def overview() -> Dash:
                 "FROM (SELECT 1) x LEFT JOIN l ON true LEFT JOIN m ON true")
     plc_sql = (f"WITH l AS ({link_age}) SELECT now() AS time, CASE WHEN l.time IS NULL OR now() - l.time > {STALE} "
                f"THEN {NO_DATA_CODE} ELSE l.value END AS \"Stan PLC\" FROM (SELECT 1) x LEFT JOIN l ON true")
+    uid = "aip-przeglad"
+    # W3: sim – stan ze świeżości dowolnej metryki urządzenia (brak PLC i meter_status), PLC „nie dotyczy”.
+    tile_sql = with_simulator_branch(uid, "Stan licznika", tile_sql,
+                         f"SELECT now() AS time, CASE WHEN max(time) > now() - {STALE} THEN {SIM_FRESH_CODE} ELSE {SIM_STALE_CODE} END "
+                         f"FROM measurements WHERE {DEV} AND time > now() - interval '1 hour' HAVING {SIM_DEV}")
+    plc_sql = with_simulator_branch(uid, "Stan PLC", plc_sql, f"SELECT now() AS time, {SIM_NA_CODE} WHERE {SIM_DEV}")
     d.add(stat("Stan licznika",
                "Stan licznika uwzględniający łącze z PLC (K3-U3): „Brak danych z PLC”, gdy link_status ≠ 0 albo ostatni wpis link_status "
                "jest starszy niż próg ze zmiennej „Dane uznane za stare po”; „Brak danych z licznika”, gdy ostatni meter_status jest "
-               "starszy niż ten próg; w pozostałych przypadkach nazwa stanu z docs/status-codes.md.",
+               "starszy niż ten próg; w pozostałych przypadkach nazwa stanu z docs/status-codes.md. Licznik symulatora (bez PLC i statusu): "
+               f"„Aktualne ({SIM_MARK})”, gdy ostatnia próbka jest młodsza niż próg, inaczej „Brak danych ({SIM_MARK})”.",
                [target(tile_sql, "table")], mappings=TILE_MAP, color_mode="background",
                thresholds=[{"color": "green", "value": None}]), 6, 4)
-    d.add(stat("Stan PLC", "Stan łącza z PLC (link_status). „Brak danych”: ostatni wpis starszy niż próg ze zmiennej „Dane uznane za stare po”.",
-               [target(plc_sql, "table")], mappings=LINK_MAP, color_mode="background",
+    d.add(stat("Stan PLC", "Stan łącza z PLC (link_status). „Brak danych”: ostatni wpis starszy niż próg ze zmiennej „Dane uznane za stare po”. "
+               f"Licznik symulatora nie ma PLC: „{SIM_NA_TEXT}”.",
+               [target(plc_sql, "table")], mappings=PLC_TILE_MAP, color_mode="background",
                thresholds=[{"color": "green", "value": None}]), 6, 4)
     d.add(stat("Moc czynna teraz",
                "Ostatnia zmierzona moc czynna P [W] z ostatnich 10 minut (średnia moc pobierana z sieci).",
@@ -380,13 +424,17 @@ def overview() -> Dash:
                        f"AS \"Pokrycie\" FROM energy_1m WHERE {DEV} AND bucket >= {LOCAL_MIDNIGHT}", "table")],
                unit="percentunit", decimals=1,
                thresholds=[{"color": "red", "value": None}, {"color": "orange", "value": 0.8}, {"color": "green", "value": 0.95}]), 6, 4)
+    episodes_sql = with_simulator_branch(uid, "Epizody błędu licznika dziś",
+                             f"SELECT now() AS time, count(*) AS \"Epizody\" FROM (SELECT value, lag(value) OVER (ORDER BY time) AS prev "
+                             f"FROM measurements WHERE {DEV} AND metric = 'meter_status' AND time >= {LOCAL_MIDNIGHT}) s "
+                             "WHERE value <> 0 AND prev = 0",
+                             f"SELECT now() AS time, {SIM_NA_COUNT} WHERE {SIM_DEV}")
     d.add(stat("Epizody błędu licznika dziś",
                "Liczba przejść meter_status z 0 na wartość ≠ 0 w bazie od północy (czas lokalny), także sprzed zaniku zasilania lub restartu PLC. "
                "Licznik meter_error_count z PLC zeruje się przy restarcie PLC, więc nie musi się z tą liczbą zgadzać (w „Stanie i diagnostyce” widać jego przebieg). "
-               "Brak pokrycia z powodu awarii PLC nie jest błędem licznika.",
-               [target(f"SELECT now() AS time, count(*) AS \"Epizody\" FROM (SELECT value, lag(value) OVER (ORDER BY time) AS prev "
-                       f"FROM measurements WHERE {DEV} AND metric = 'meter_status' AND time >= {LOCAL_MIDNIGHT}) s "
-                       "WHERE value <> 0 AND prev = 0", "table")], decimals=0,
+               f"Brak pokrycia z powodu awarii PLC nie jest błędem licznika. Licznik symulatora nie ma statusu: „{SIM_NA_TEXT}”.",
+               [target(episodes_sql, "table")], decimals=0,
+               mappings=[{"type": "value", "options": {str(SIM_NA_COUNT): {"text": SIM_NA_TEXT, "color": "text", "index": 0}}}],
                thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 1}]), 6, 4)
     d.add(timeseries("Moc czynna", "Moc czynna P [W] w wybranym zakresie czasu (średnia w kroku wykresu), z agregatu minutowego.",
                      [target(f"SELECT $__timeGroupAlias(bucket, $__interval), sum(active_power_sum) / nullif(sum(active_power_n), 0) AS \"Moc czynna\" "
@@ -411,6 +459,9 @@ LIVE = [
 
 
 NO_V2 = "Brak danych (mapa v1)"          # metryki mapy v2: przed v2 brak wartości = brak danych, nigdy zero
+# Pusty wykres „Licznika na żywo” (W3): tekst nie może zależeć od urządzenia, więc obejmuje oba powody – Finder przed mapą v2
+# i licznik symulatora bez tej wielkości (S3). Kafelki i tabela rozróżniają je wartownikiem NOT_SIMULATED.
+CHART_NO_DATA = "Brak danych (mapa v1) albo wielkość nie symulowana"
 # metryka, tytuł kafelka (pełna nazwa, K8-V2), nazwa wykresu, jednostka, opis, szerokość kafelka
 LIVE_V2 = [
     ("thd_voltage", "THD napięcia", "THD napięcia (THD U)", "percent",
@@ -430,35 +481,52 @@ def live() -> Dash:
     d = new_dash("aip-na-zywo", "Licznik na żywo",
                  "Pomiary z licznika w czasie rzeczywistym (odświeżanie 5 s, domyślnie ostatnie 15 min). Dla zakresów dłuższych niż kilka godzin "
                  "użyj dashboardów „Jakość energii” i „Energia i profil” (dane zagregowane).", refresh="5s", time_from="now-15m")
+    uid = "aip-na-zywo"
+
+    def tile_sql(metric: str, short: str, title: str) -> str:
+        # W3: dla sim bez tej wielkości w modelu jeden wiersz-wartownik („Nie symulowane”); Finder – dawne zapytanie bez zmian.
+        real = (f"SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"{title}\" FROM measurements WHERE $__timeFilter(time) "
+                f"AND {DEV} AND metric = '{metric}' GROUP BY 1")
+        SIM_AWARE[(uid, short)] = real + " ORDER BY 1"
+        return (f"{real} UNION ALL SELECT now(), {NOT_SIMULATED}::float8 "
+                f"WHERE {not_simulated(chr(39) + metric + chr(39))} ORDER BY 1")
+
     for metric, short, title, unit, desc, width in LIVE:
-        d.add(stat(short, f"{title}: ostatnia wartość w oknie. {desc}",
-                   [target(f"SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"{title}\" FROM measurements WHERE $__timeFilter(time) "
-                           f"AND {DEV} AND metric = '{metric}' GROUP BY 1 ORDER BY 1")], unit=unit, decimals=2,
-                   color_mode="none"), width, 3, new_row=(metric == LIVE[0][0]))
+        d.add(stat(short, f"{title}: ostatnia wartość w oknie. {desc} Licznik symulatora bez tej wielkości: „{NOT_SIMULATED_TEXT}”.",
+                   [target(tile_sql(metric, short, title))], unit=unit, decimals=2,
+                   color_mode="none", mappings=NOT_SIMULATED_MAP), width, 3, new_row=(metric == LIVE[0][0]))
     for metric, short, title, unit, desc, width in LIVE_V2:
-        d.add(stat(short, f"{title}: ostatnia wartość w oknie. {desc}",
-                   [target(f"SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"{title}\" FROM measurements WHERE $__timeFilter(time) "
-                           f"AND {DEV} AND metric = '{metric}' GROUP BY 1 ORDER BY 1")], unit=unit, decimals=2,
-                   color_mode="none", no_value=NO_V2), width, 3, new_row=(metric == LIVE_V2[0][0]))
+        d.add(stat(short, f"{title}: ostatnia wartość w oknie. {desc} Licznik symulatora bez tej wielkości: „{NOT_SIMULATED_TEXT}”.",
+                   [target(tile_sql(metric, short, title))], unit=unit, decimals=2,
+                   color_mode="none", no_value=NO_V2, mappings=NOT_SIMULATED_MAP), width, 3, new_row=(metric == LIVE_V2[0][0]))
+    label = ("CASE metric WHEN 'voltage' THEN 'Napięcie U [V]' WHEN 'current' THEN 'Prąd I [A]' "
+             "WHEN 'active_power' THEN 'Moc czynna P [W]' WHEN 'reactive_power' THEN 'Moc bierna Q [var]' "
+             "WHEN 'apparent_power' THEN 'Moc pozorna S [VA]' WHEN 'power_factor' THEN 'PF' WHEN 'frequency' THEN 'Częstotliwość f [Hz]' "
+             "WHEN 'thd_voltage' THEN 'THD U [%]' WHEN 'thd_current' THEN 'THD I [%]' WHEN 'phase_angle' THEN 'Kąt U–I [°]' "
+             "ELSE 'Temperatura [°C]' END")
+    metrics = ("'voltage','current','active_power','reactive_power','apparent_power','power_factor','frequency',"
+               "'thd_voltage','thd_current','phase_angle','meter_temperature'")
+    values_real = (f"SELECT {label} AS \"Wielkość\", "
+                   "last(value, time) AS \"Ostatnia\", min(value) AS \"Min\", max(value) AS \"Maks\", "
+                   "avg(value) AS \"Średnia\" FROM measurements WHERE $__timeFilter(time) AND "
+                   f"{DEV} AND metric IN ({metrics}) GROUP BY metric")
+    SIM_AWARE[(uid, "Wartości w oknie")] = values_real + " ORDER BY 1"
+    ns = f"{NOT_SIMULATED}::float8"
+    values_sql = (f"{values_real} UNION ALL SELECT {label}, {ns}, {ns}, {ns}, {ns} FROM unnest(ARRAY[{metrics}]) AS v(metric) "
+                  f"WHERE {not_simulated('v.metric')} ORDER BY 1")
     d.add(table("Wartości w oknie",
-                "Ostatnia, minimalna, maksymalna i średnia wartość każdej wielkości w wybranym oknie czasu.",
-                [target(f"SELECT CASE metric WHEN 'voltage' THEN 'Napięcie U [V]' WHEN 'current' THEN 'Prąd I [A]' "
-                        "WHEN 'active_power' THEN 'Moc czynna P [W]' WHEN 'reactive_power' THEN 'Moc bierna Q [var]' "
-                        "WHEN 'apparent_power' THEN 'Moc pozorna S [VA]' WHEN 'power_factor' THEN 'PF' WHEN 'frequency' THEN 'Częstotliwość f [Hz]' "
-                        "WHEN 'thd_voltage' THEN 'THD U [%]' WHEN 'thd_current' THEN 'THD I [%]' WHEN 'phase_angle' THEN 'Kąt U–I [°]' "
-                        "ELSE 'Temperatura [°C]' END AS \"Wielkość\", "
-                        "last(value, time) AS \"Ostatnia\", min(value) AS \"Min\", max(value) AS \"Maks\", "
-                        "avg(value) AS \"Średnia\" FROM measurements WHERE $__timeFilter(time) AND "
-                        f"{DEV} AND metric IN ('voltage','current','active_power','reactive_power','apparent_power','power_factor','frequency',"
-                        "'thd_voltage','thd_current','phase_angle','meter_temperature') "
-                        "GROUP BY metric ORDER BY 1", "table")], decimals=2, no_value=NO_V2), 24, 14, new_row=True)   # K8-V3: 11 wierszy bez przewijania
+                "Ostatnia, minimalna, maksymalna i średnia wartość każdej wielkości w wybranym oknie czasu. "
+                f"Licznik symulatora: wielkości spoza modelu jako „{NOT_SIMULATED_TEXT}”.",
+                [target(values_sql, "table")], decimals=2, no_value=NO_V2, mappings=NOT_SIMULATED_MAP),
+          24, 14, new_row=True)   # K8-V3: 11 wierszy bez przewijania
     charts = [item for item in LIVE] + [item for item in LIVE_V2 if item[0] != "meter_temperature"]      # temperatura: „Stan i diagnostyka”
     for i, (metric, short, title, unit, desc, width) in enumerate(charts):
         extra = {"min_": 0, "max_": 1} if metric == "power_factor" else {}
         last = i == len(charts) - 1 and len(charts) % 2 == 1
         d.add(timeseries(title, desc + " Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
                          [target(f"SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"{title}\" FROM measurements WHERE $__timeFilter(time) "
-                                 f"AND {DEV} AND metric = '{metric}' GROUP BY 1 ORDER BY 1")], unit=unit, decimals=2, no_value=NO_V2, **extra),
+                                 f"AND {DEV} AND metric = '{metric}' GROUP BY 1 ORDER BY 1")], unit=unit, decimals=2,
+                         no_value=CHART_NO_DATA, **extra),
               24 if last else 12, 7, new_row=(i == 0))
     return d
 
@@ -468,7 +536,8 @@ def live() -> Dash:
 def quality() -> Dash:
     d = new_dash("aip-jakosc", "Jakość energii",
                  "Napięcie, częstotliwość i współczynnik mocy z agregatu minutowego. Pasma (±% napięcia, ±Hz częstotliwości) są wartościami orientacyjnymi "
-                 "ze zmiennych dashboardu, nie oceną zgodności z normą.", "u_nom", "u_band_pct", "f_nom", "f_band_hz", time_from="now-24h")
+                 "ze zmiennych dashboardu, nie oceną zgodności z normą. Tylko liczniki prawdziwe (symulator nie ma częstotliwości, THD i kąta).",
+                 "u_nom", "u_band_pct", "f_nom", "f_band_hz", time_from="now-24h", real_only=True)
     band = "$u_nom * (1 - $u_band_pct / 100.0)"
     band_hi = "$u_nom * (1 + $u_band_pct / 100.0)"
     dashed_red = [{"id": "custom.lineStyle", "value": {"fill": "dash", "dash": [10, 10]}},
@@ -732,7 +801,8 @@ def _states(metric_device: str, metric: str, label: str) -> str:
 def diagnostics() -> Dash:
     d = new_dash("aip-diagnostyka", "Stan i diagnostyka",
                  "Stan łącza z PLC i licznika, kody błędów komunikacji, liczniki błędów, wiek danych i luki. Zmiany stanów są liczone dla zakresów do 7 dni. "
-                 "Brak pokrycia z powodu awarii PLC nie jest błędem licznika.", "stale_s", time_from="now-24h")
+                 "Brak pokrycia z powodu awarii PLC nie jest błędem licznika. Tylko liczniki prawdziwe (symulator nie ma PLC ani rejestrów statusu).",
+                 "stale_s", time_from="now-24h", real_only=True)
     d.add(state_timeline("Łącze z PLC (link_status)",
                          "Stan łącza collectora z PLC: kody i komunikaty z docs/status-codes.md. „Brak danych”: luka w danych dłuższa niż próg (collector zatrzymany, zanik zasilania).",
                          [target(_states(PLC, "link_status", "Łącze z PLC"))], LINK_MAP), 24, 5)
