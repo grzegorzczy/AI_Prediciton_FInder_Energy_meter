@@ -3,7 +3,7 @@
 -- 2. Wdrożenie R-1 (f767048, migracje 012-013, odtworzenie collectora): luka real 12:41:00.159-12:41:16.358 (16 s).
 -- 3. sim_backfill pilotażu: start narzędzia 12:43:32.234 (liczniki, 1 doba) do końca --fill-gaps 13:06:42.886.
 -- 4. sim_backfill nocy: start liczników 17:11:15.805, koniec pompy 22:30:38.144 (logi narzędzia, strażnik K7-U1 bez zatrzymania).
---    Dane real w nocy: 19 200/19 200 sekund z wierszami, żadnej luki > 3 s; 112 sekund z samą diagnostyką Findera (COMM_ERROR RS485
+--    Dane real 17:11:00-22:31:00: 19 200/19 200 sekund z wierszami, żadnej luki > 3 s; 112 sekund z samą diagnostyką Findera (COMM_ERROR RS485
 --    PLC-licznik, seria od 17:05:24, czyli przed startem wgrywania) to stan licznika zapisany w meter_status, nie luka – bez osobnego okna.
 -- sim_backfill = tylko adnotacja obciążenia komputera (K4-U3), więc exclude_from_analytics = FALSE. Stare migracje bez zmian (sumy kontrolne).
 

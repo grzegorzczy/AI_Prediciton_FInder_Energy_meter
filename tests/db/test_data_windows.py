@@ -16,9 +16,11 @@ def test_seed_windows_are_present_and_consistent(admin):
     kinds = [r[0] for r in rows]
     assert kinds == ["collector_start", "calm_window", "mqtt_broker_restart", "collector_stopped", "rs485_break",
                      "plc_lan1_unplugged", "plc_program_stop", "power_outage", "collector_stopped", "plc_program_download",
-                     "deploy", "plc_program_download", "plc_program_download", "ipc_reboot", "network_outage"]
+                     "deploy", "plc_program_download", "plc_program_download", "ipc_reboot", "network_outage",
+                     "ipc_reboot", "deploy", "sim_backfill", "sim_backfill"]
     assert all(r[2] >= r[1] for r in rows)
-    assert {r[0] for r in rows if not r[3]} == {"calm_window"}          # tylko okno referencyjne zostaje w analityce
+    # W analityce zostają: okno referencyjne i okna wgrywania historii (tylko adnotacja obciążenia komputera, K4-U3).
+    assert {r[0] for r in rows if not r[3]} == {"calm_window", "sim_backfill"}
 
 
 def test_power_outage_matches_the_documented_gap(admin):
@@ -117,4 +119,5 @@ def test_simulator_window_kinds_are_accepted_and_visible(admin, reader, kind, ex
                   "VALUES ('2027-03-01 06:00:00+00', '2027-03-01 06:01:00+00', %s, 'test', %s)", (kind, exclude))
     rows = reader.execute(ANNOTATION_SQL, {"from": "2027-03-01 05:00:00+00", "to": "2027-03-01 07:00:00+00"}).fetchall()
     assert [r[2] for r in rows] == [kind]
-    assert reader.execute("SELECT exclude_from_analytics FROM data_windows WHERE kind = %s", (kind,)).fetchone()[0] is exclude
+    assert reader.execute("SELECT exclude_from_analytics FROM data_windows WHERE kind = %s "
+                          "AND start_time = '2027-03-01 06:00:00+00'", (kind,)).fetchone()[0] is exclude
