@@ -83,7 +83,7 @@ def test_without_password_the_role_exists_without_login(pg, fresh_db, run_migrat
     assert "APP_ANALYTICS_PASSWORD not set" in result.stderr
     with psycopg.connect(dbname=fresh_db, autocommit=True, **pg) as conn:
         assert conn.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'app_analytics'").fetchone()[0] is False
-        assert conn.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 15
+        assert conn.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] >= 15   # 015 i późniejsze
     assert run_migrate(fresh_db).returncode == 0                          # z hasłem: logowanie włączone (reszta testów)
     with psycopg.connect(dbname=fresh_db, autocommit=True, **pg) as conn:
         assert conn.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'app_analytics'").fetchone()[0] is True
