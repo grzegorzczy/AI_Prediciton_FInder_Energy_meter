@@ -111,6 +111,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?ustaw w .env}
       APP_WRITER_PASSWORD: ${APP_WRITER_PASSWORD:?ustaw w .env}
       APP_READER_PASSWORD: ${APP_READER_PASSWORD:?ustaw w .env}
+      # etap 4 (E4-k2): bez hasła rola app_analytics istnieje bez logowania; hasło dopisuje Grzegorz przed k4 (K0-D4)
+      APP_ANALYTICS_PASSWORD: ${APP_ANALYTICS_PASSWORD:-}
     # migracje i skrypt są w obrazie (db/Dockerfile); nowe migracje: `docker compose up -d --build`
     mem_limit: 64m
     memswap_limit: 64m

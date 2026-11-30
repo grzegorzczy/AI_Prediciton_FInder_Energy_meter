@@ -12,8 +12,8 @@ zmienić, gdy powstanie `docs/modbus-map.md` i `docs/decisions.md`.
 - Źródło każdej wartości: `real` (PLC) albo `sim` (symulator).
 - Urządzenia definiuje `config/devices.yaml`; tabela `devices` jest jego odbiciem
   synchronizowanym przy starcie, a nie miejscem ręcznej edycji.
-- Dwie role w bazie: `app_writer` (ingest, analytics) i `app_reader`
-  (Grafana, czat; tylko SELECT, `statement_timeout`).
+- Trzy role w bazie: `app_writer` (ingest), `app_analytics` (usługa analytics, etap 4: odczyt danych źródłowych, zapis
+  tylko do tabel analityki) i `app_reader` (Grafana, czat; tylko SELECT, `statement_timeout`).
 
 ## Zgodność z MQTT
 
@@ -195,15 +195,48 @@ Okna testów i przerw w danych: adnotacje na wykresach Grafany i wykluczenia w a
 
 Tabela jest tylko do odczytu dla aplikacji (`app_reader` ma `SELECT`, `app_writer` nic); wpisy dodaje wyłącznie `migrate`: każde nowe okno to nowa migracja z `INSERT`.
 
-### `machine_states`
+### Analityka energii (migracja `015_analytics.sql`, E4-k2)
+
+Liczy i zapisuje usługa `analytics` (rola `app_analytics`: odczyt `measurements`, `devices`, `data_windows`, agregatów energii;
+zapis **tylko** do trzech tabel niżej; `statement_timeout` 120 s, `CONNECTION LIMIT` 5; bez `APP_ANALYTICS_PASSWORD` rola istnieje
+bez logowania). `app_reader` (Grafana, czat) – `SELECT`. Zasada: brak danych ≠ zero ≠ postój (e4-decyzje.md).
+
+**`energy_state_1m`** (hypertable, chunk 7 dni, kompresja po 14 dniach, retencja 1 rok) – minuta × urządzenie, pełna siatka minut
+od pierwszej próbki urządzenia (minuta bez próbek też ma wiersz). Klucz `(device_id, bucket)`, zapis idempotentny (upsert).
 
 | Kolumna | Typ | Opis |
 | --- | --- | --- |
-| device_id | TEXT | |
-| state | TEXT | `off` / `idle` / `run` |
-| start_time | TIMESTAMPTZ | |
-| end_time | TIMESTAMPTZ NULL | NULL = stan trwa |
-| threshold_w | DOUBLE PRECISION | próg użyty do klasyfikacji |
+| bucket | TIMESTAMPTZ | początek minuty (UTC) |
+| device_id | TEXT FK | |
+| local_day | DATE | doba lokalna (Europe/Warsaw) początku minuty – doby 23/25 h |
+| state | TEXT | `off` / `idle` / `run` / `no_data` (pokrycie < 0,5 ⇔ `no_data` – wymuszone `CHECK`) |
+| time_category, shift | TEXT | `work` / `break` / `off_hours` i nazwa zmiany z `config/site.yaml` |
+| day_type | TEXT | `workday` / `saturday` / `sunday_holiday` |
+| zone | TEXT | strefa taryfy (`peak` / `offpeak`) |
+| samples, coverage | INTEGER, DOUBLE | próbki mocy czynnej i pokrycie minuty |
+| meter_error_s, gap_s | DOUBLE | sekundy braku: błąd RS485 (`meter_status ≠ 0`) / brak próbki (PLC offline, collector, symulator) |
+| power_avg_w, energy_wh | DOUBLE NULL | średnia i całka mocy z obecnych próbek; brak próbek = NULL (`CHECK`) |
+| idle_waste | BOOLEAN | bieg jałowy w czasie pracy dłuższy niż `idle_waste_after_min` |
+| price_zl_kwh, price_components, price_provisional | DOUBLE, JSONB, BOOLEAN | cena = suma składników (klucze `energy`, `distribution`, `quality`, `res`, `chp`, `capacity`); tymczasowa przy braku stawki |
+| cost_zl | DOUBLE NULL | koszt zmienny energii netto |
+| config_version, computed_at | TEXT, TIMESTAMPTZ | skrót progów i configu zakładu; czas obliczenia |
+
+**`energy_daily`** (bez retencji) – doba lokalna × urządzenie: długość doby (82 800 / 86 400 / 90 000 s), pokrycie = sekundy z próbką /
+długość doby, `meter_error_s`, `gap_s`, energia i koszt **zmierzone** oraz **szacunek z uzupełnieniem** (tylko przy pokryciu ≥ 0,5,
+`CHECK`), minuty / energia / koszt wg stanu, koszt wg składnika (JSONB), bieg jałowy (min, Wh, zł), poza pracą: czuwanie (`off`)
+i „zostawione” (`idle`/`run`), moc bazowa (mediana `off_hours`, tylko urządzenia `shifts`), `price_provisional`, `config_version`.
+
+**`tariffs`** – odbicie taryfy z `config/site.yaml` (składnik × wersja × strefa: `component`, `label`, `valid_from`, `valid_to`,
+`zone`, `zone_label`, `rate_zl_kwh`, `provisional`, `source`, `config_version`). Synchronizuje usługa przy starcie; źródłem prawdy jest
+config. Zastępuje szkic z etapu 0 (`name`, `schedule` JSONB) – taryfa ma składniki z własnymi harmonogramami i wersjami (D8).
+
+**`machine_states(p_from, p_to, p_device DEFAULT NULL)`** – funkcja (nie tabela, D2): przedziały kolejnych minut tego samego stanu
+z `energy_state_1m` (`device_id`, `state`, `start_time`, `end_time`, `minutes`), przycięte do zakresu. Progi stanu są w
+`config/devices.yaml` (blok `analytics`), wersję configu niesie `config_version` minut.
+
+**K6-U4 – `energy_1m_calc_range(p_from, p_to, p_device DEFAULT NULL)`, `reactive_1h_calc_range(…)`** – te same kolumny i wzory co
+widoki `energy_1m_calc` i `reactive_1h_calc`, ale `LAG` liczony tylko w zakresie (z zapasem do ostatniego wiaderka z odczytem
+licznika przed `p_from`). Widoki zostają do zamknięcia etapu 4 (k6), potem usuwane, jeśli nic ich nie używa.
 
 ### `anomaly_scores`
 
@@ -228,16 +261,6 @@ Tabela jest tylko do odczytu dla aplikacji (`app_reader` ma `SELECT`, `app_write
 | message | TEXT | po polsku |
 | details | JSONB | np. szacowane dni do progu z przedziałem |
 | acknowledged_at | TIMESTAMPTZ NULL | |
-
-### `tariffs`
-
-| Kolumna | Typ | Opis |
-| --- | --- | --- |
-| id | SERIAL PK | |
-| name | TEXT | |
-| valid_from | DATE | |
-| valid_to | DATE NULL | |
-| schedule | JSONB | strefy godzinowe i ceny zł/kWh |
 
 ### `chat_log`
 

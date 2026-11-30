@@ -12,6 +12,22 @@ MIGRATE = REPO / "db" / "migrate.py"
 MIGRATIONS = REPO / "db" / "migrations"
 
 
+def run_migrate_process(env: dict, timeout: float = 180):
+    """migrate.py jako podproces z jednym ponowieniem przy „concurrent refresh” (K1R-U1, tylko testy): na świeżej bazie ręczne
+    odświeżenie agregatu w migracjach 002/007/009 bywa w wyścigu z zadaniem polityki uruchomionym w tle. Migracje są wznawialne
+    (testy „interrupted midway completes on the next run”), więc drugi przebieg kończy pracę; inne błędy – bez ponowienia."""
+    import subprocess
+    import sys
+    import time
+
+    for attempt in (1, 2):
+        result = subprocess.run([sys.executable, str(MIGRATE)], env=env, capture_output=True, text=True, timeout=timeout)
+        if result.returncode == 0 or "concurrent refresh" not in result.stderr or attempt == 2:
+            return result
+        time.sleep(2)
+    return result
+
+
 def admin_connect(pg: dict, dbname: str = "postgres") -> psycopg.Connection:
     return psycopg.connect(dbname=dbname, autocommit=True, connect_timeout=5, **pg)
 

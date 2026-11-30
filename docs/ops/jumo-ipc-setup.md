@@ -256,6 +256,13 @@ Zasada dla asystenta: nie wypisuje zawartości `.env` (`cat`, `type`, `grep` po 
 
 ## 7. Stos Docker Compose (etap 2)
 
+**Pierwsza instalacja (pusta baza):** `migrate` może się zakończyć błędem „could not refresh continuous aggregate … due to a
+concurrent refresh” – ręczne odświeżenie agregatu w migracjach 002/007/009 trafia na zadanie polityki uruchomione w tle
+(K1R-U1). Migracje są wznawialne: wystarczy ponowić `docker compose up -d`. Na działającej bazie problem nie występuje.
+
+**Rola `app_analytics` (etap 4, migracja 015):** bez `APP_ANALYTICS_PASSWORD` w `.env` rola istnieje bez logowania
+(`migrate` zapisuje WARNING); hasło dopisuje Grzegorz przed wdrożeniem usługi `analytics` (E4-k4), jak konto symulatora.
+
 Projekt `ai-predykcja`, kontenery z prefiksem `aip-` (bez kolizji z smartWARE). Sieć `aip_backend`
 `172.31.50.0/24`. Sprawdzone przed wyborem (23.11.2026): zajęte `172.17.0.0/16` (docker0), `172.19.0.0/16`
 (`upgrade_pg_default`, pochodzenie nieznane, prawdopodobnie pozostałość aktualizacji smartWARE; nie ruszamy),

@@ -10,7 +10,7 @@ import uuid
 import pytest
 from psycopg import sql
 
-from dbtools import MIGRATE, MIGRATIONS, admin_connect, role_connect
+from dbtools import MIGRATIONS, admin_connect, role_connect, run_migrate_process
 
 
 @pytest.fixture(scope="session")
@@ -28,7 +28,8 @@ def role_passwords() -> dict:
     # Hasło app_reader jest wspólne dla całego klastra testowego: korzysta z niego też Grafana (provisioning z env),
     # więc każdy przebieg migrate musi ustawiać to samo hasło (run-tests.sh ustawia TEST_APP_READER_PASSWORD).
     return {"app_writer": secrets.token_hex(16),
-            "app_reader": os.environ.get("TEST_APP_READER_PASSWORD") or secrets.token_hex(16)}
+            "app_reader": os.environ.get("TEST_APP_READER_PASSWORD") or secrets.token_hex(16),
+            "app_analytics": secrets.token_hex(16)}
 
 
 @pytest.fixture
@@ -44,7 +45,7 @@ def fresh_db(pg):
 
 @pytest.fixture
 def run_migrate(pg, role_passwords):
-    def _run(dbname, migrations_dir=None, writer_password=None, reader_password=None):
+    def _run(dbname, migrations_dir=None, writer_password=None, reader_password=None, analytics_password=None):
         env = {
             **os.environ,
             "DB_HOST": pg["host"],
@@ -54,12 +55,12 @@ def run_migrate(pg, role_passwords):
             "POSTGRES_PASSWORD": pg["password"],
             "APP_WRITER_PASSWORD": writer_password or role_passwords["app_writer"],
             "APP_READER_PASSWORD": reader_password or role_passwords["app_reader"],
+            # analytics: domyślnie z hasłem (rola z logowaniem); "" = bez hasła (NOLOGIN, jak produkcja przed k4)
+            "APP_ANALYTICS_PASSWORD": role_passwords["app_analytics"] if analytics_password is None else analytics_password,
             "MIGRATIONS_DIR": str(migrations_dir or MIGRATIONS),
             "DB_WAIT_S": "5",
         }
-        return subprocess.run(
-            [sys.executable, str(MIGRATE)], env=env, capture_output=True, text=True, timeout=120
-        )
+        return run_migrate_process(env, timeout=120)
 
     return _run
 

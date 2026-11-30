@@ -4,8 +4,9 @@
 Runs at every `docker compose up` as the one-shot `migrate` container (decision D4, note U5).
 Order, all under one advisory lock:
 
-1. roles: create/refresh app_writer and app_reader (passwords from the environment),
-   per-database privileges, default privileges for later objects;
+1. roles: create/refresh app_writer and app_reader (passwords from the environment) and app_analytics
+   (stage 4: LOGIN only when APP_ANALYTICS_PASSWORD is set, otherwise NOLOGIN - the role must exist for the grants
+   in migration 015 before the password is added to .env), per-database privileges, default privileges;
 2. migrations: db/migrations/NNN_name.sql, each recorded in schema_migrations with a checksum;
    an already applied file whose content changed is an error (history is not rewritten);
 3. grants: re-apply SELECT for app_reader on everything that exists now.
@@ -37,6 +38,7 @@ SPLIT_MARKER = "-- migrate: next"
 NAME_RE = re.compile(r"^(\d{3,})_[a-z0-9_]+\.sql$")
 
 ROLES = ("app_writer", "app_reader")
+ANALYTICS = "app_analytics"         # stage 4 (E4-k2): reads source data, writes only its own tables (migration 015)
 
 
 class MigrationError(Exception):
@@ -80,6 +82,30 @@ def connect() -> psycopg.Connection:
             delay = min(delay * 2, 10.0)
 
 
+def sync_analytics_role(conn: psycopg.Connection, password: str | None) -> None:
+    """app_analytics (D13, K0-U4): bounded queries and connections like app_reader; NOLOGIN until the password exists."""
+    ident = sql.Identifier(ANALYTICS)
+    conn.execute(
+        sql.SQL(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {name}) "
+            "THEN CREATE ROLE {ident} NOLOGIN; END IF; END $$"
+        ).format(name=sql.Literal(ANALYTICS), ident=ident)
+    )
+    if password:
+        conn.execute(
+            sql.SQL(
+                "ALTER ROLE {ident} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT 5 PASSWORD {pw}"
+            ).format(ident=ident, pw=sql.Literal(password))
+        )
+    else:
+        conn.execute(sql.SQL("ALTER ROLE {} WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD NULL").format(ident))
+        LOG.warning("APP_ANALYTICS_PASSWORD not set: role %s exists without login (needed before the analytics service)", ANALYTICS)
+    # recompute porcjami (doba × urządzenie) mieści się w minucie; dłuższe zapytanie = błąd, nie blokada bazy
+    conn.execute(sql.SQL("ALTER ROLE {} SET statement_timeout = '120s'").format(ident))
+    conn.execute(sql.SQL("ALTER ROLE {} SET idle_in_transaction_session_timeout = '60s'").format(ident))
+    conn.execute(sql.SQL("ALTER ROLE {} SET lock_timeout = '10s'").format(ident))
+
+
 def sync_roles(conn: psycopg.Connection, dbname: str, passwords: dict[str, str]) -> None:
     # A failed statement must not be echoed to the server log: it would contain a password.
     conn.execute("SET log_min_error_statement = 'panic'")
@@ -107,15 +133,16 @@ def sync_roles(conn: psycopg.Connection, dbname: str, passwords: dict[str, str])
     conn.execute(sql.SQL("ALTER ROLE {} SET default_transaction_read_only = on").format(reader))
 
     conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(db))
-    conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO app_writer, app_reader").format(db))
+    sync_analytics_role(conn, passwords.get(ANALYTICS))
+    conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO app_writer, app_reader, app_analytics").format(db))
     conn.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
-    conn.execute("GRANT USAGE ON SCHEMA public TO app_writer, app_reader")
+    conn.execute("GRANT USAGE ON SCHEMA public TO app_writer, app_reader, app_analytics")
     conn.execute(
         sql.SQL(
             "ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public GRANT SELECT ON TABLES TO app_reader"
         ).format(owner=owner)
     )
-    LOG.info("roles synchronized: %s", ", ".join(ROLES))
+    LOG.info("roles synchronized: %s", ", ".join((*ROLES, ANALYTICS)))
 
 
 def list_migrations(directory: Path) -> list[Path]:
@@ -178,7 +205,8 @@ def final_grants(conn: psycopg.Connection) -> None:
 
 def run() -> int:
     dbname = getenv("POSTGRES_DB")
-    passwords = {"app_writer": getenv("APP_WRITER_PASSWORD"), "app_reader": getenv("APP_READER_PASSWORD")}
+    passwords = {"app_writer": getenv("APP_WRITER_PASSWORD"), "app_reader": getenv("APP_READER_PASSWORD"),
+                 ANALYTICS: os.environ.get("APP_ANALYTICS_PASSWORD") or None}
     directory = Path(getenv("MIGRATIONS_DIR", "/migrations"))
 
     conn = connect()

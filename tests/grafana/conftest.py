@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from dbtools import MIGRATE, MIGRATIONS, admin_connect, build_panel_data
+from dbtools import MIGRATIONS, admin_connect, build_panel_data, run_migrate_process
 
 from grafana_support import wait_until_healthy
 
@@ -19,8 +19,9 @@ def grafana_data(pg, role_passwords):
     env = {**os.environ, "DB_HOST": pg["host"], "DB_PORT": str(pg["port"]), "POSTGRES_DB": "energy",
            "POSTGRES_USER": pg["user"], "POSTGRES_PASSWORD": pg["password"],
            "APP_WRITER_PASSWORD": role_passwords["app_writer"], "APP_READER_PASSWORD": role_passwords["app_reader"],
+           "APP_ANALYTICS_PASSWORD": role_passwords["app_analytics"],
            "MIGRATIONS_DIR": str(MIGRATIONS), "DB_WAIT_S": "5"}
-    result = subprocess.run([sys.executable, str(MIGRATE)], env=env, capture_output=True, text=True, timeout=180)
+    result = run_migrate_process(env, timeout=180)                     # K1R-U1: ponowienie przy „concurrent refresh”
     assert result.returncode == 0, result.stderr
     with admin_connect(pg, "energy") as conn:
         info = build_panel_data(conn)

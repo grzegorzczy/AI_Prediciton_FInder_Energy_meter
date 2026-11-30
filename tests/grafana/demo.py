@@ -19,7 +19,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))      # dbtools
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from dbtools import MIGRATE, MIGRATIONS, admin_connect, build_panel_data          # noqa: E402
+from dbtools import MIGRATIONS, admin_connect, build_panel_data, run_migrate_process  # noqa: E402
 from sim_history import dated_config, load_history, start_ingest                 # noqa: E402
 
 
@@ -32,8 +32,10 @@ def main() -> int:
           "password": os.environ["POSTGRES_PASSWORD"]}
     writer, reader = secrets.token_hex(16), os.environ["TEST_APP_READER_PASSWORD"]
     env = {**os.environ, "POSTGRES_DB": "energy", "POSTGRES_USER": "postgres", "APP_WRITER_PASSWORD": writer,
-           "APP_READER_PASSWORD": reader, "MIGRATIONS_DIR": str(MIGRATIONS), "DB_WAIT_S": "30"}
-    subprocess.run([sys.executable, str(MIGRATE)], env=env, check=True, timeout=300)
+           "APP_READER_PASSWORD": reader, "APP_ANALYTICS_PASSWORD": secrets.token_hex(16), "MIGRATIONS_DIR": str(MIGRATIONS), "DB_WAIT_S": "30"}
+    result = run_migrate_process(env, timeout=300)                     # K1R-U1
+    if result.returncode != 0:
+        raise SystemExit(f"migrate.py: {result.stderr}")
     with admin_connect(pg, "energy") as conn:
         if not conn.execute("SELECT count(*) FROM devices").fetchone()[0]:
             build_panel_data(conn)

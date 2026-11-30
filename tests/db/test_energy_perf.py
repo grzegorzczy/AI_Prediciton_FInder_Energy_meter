@@ -53,6 +53,22 @@ QUERIES = {
         "SELECT bucket, energy_integral_wh, coverage, energy_import_delta_wh FROM energy_1h_calc "
         "WHERE device_id = %(d)s ORDER BY bucket"),
     "energy_daily_check rok": "SELECT * FROM energy_daily_check WHERE device_id = %(d)s ORDER BY day",
+    # E4-k2 (K6-U4): zamiennik widoku energy_1m_calc – LAG tylko w zakresie z zapasem do ostatniego odczytu licznika
+    "energy_1m_calc_range 24 h": (
+        "SELECT bucket, energy_integral_wh, coverage, energy_import_delta_wh "
+        "FROM energy_1m_calc_range(now() - interval '24 hours', now(), %(d)s)"),
+    "energy_1m_calc_range 7 dni": (
+        "SELECT bucket, energy_integral_wh, coverage, energy_import_delta_wh "
+        "FROM energy_1m_calc_range(now() - interval '7 days', now(), %(d)s)"),
+    "energy_1m_calc_range 24 h, wszystkie urządzenia": (
+        "SELECT bucket, energy_integral_wh, coverage, energy_import_delta_wh "
+        "FROM energy_1m_calc_range(now() - interval '24 hours', now()) WHERE %(d)s::text IS NOT NULL"),
+    "reactive_1h_calc_range 30 dni": (
+        "SELECT bucket, reactive_pos_integral_varh, reactive_neg_integral_varh, coverage "
+        "FROM reactive_1h_calc_range(now() - interval '30 days', now(), %(d)s)"),
+    "reactive_1h_calc_range 30 dni, wszystkie urządzenia": (
+        "SELECT bucket, reactive_pos_integral_varh, coverage "
+        "FROM reactive_1h_calc_range(now() - interval '30 days', now()) WHERE %(d)s::text IS NOT NULL"),
     "energy_daily_check 30 dni": (
         "SELECT * FROM energy_daily_check WHERE device_id = %(d)s AND day >= current_date - 30 ORDER BY day"),
 }
@@ -60,6 +76,9 @@ QUERIES = {
 # Tylko informacyjnie (bez progu): widok minutowy liczy LAG nad całym agregatem, więc filtr po bucket go nie skraca.
 # Na roku danych ok. 17 s (a app_reader ma statement_timeout 10 s), dlatego panele go nie używają.
 INFORMATIONAL = {
+    "reactive_1h_calc 30 dni (widok, bez progu)": (
+        "SELECT bucket, reactive_pos_integral_varh, coverage FROM reactive_1h_calc "
+        "WHERE device_id = %(d)s AND bucket >= now() - interval '30 days' ORDER BY bucket"),
     "energy_1m_calc 24 h (widok, bez progu)": (
         "SELECT bucket, energy_integral_wh, coverage, energy_import_delta_wh FROM energy_1m_calc "
         "WHERE device_id = %(d)s AND bucket >= now() - interval '24 hours' ORDER BY bucket"),
@@ -75,7 +94,7 @@ def year(pg, request):
 
     from psycopg import sql
 
-    from dbtools import MIGRATE, MIGRATIONS
+    from dbtools import MIGRATIONS, run_migrate_process
 
     name = "perf_" + uuid.uuid4().hex[:8]
     env_pw = os.environ["POSTGRES_PASSWORD"]
@@ -83,8 +102,9 @@ def year(pg, request):
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     env = {**os.environ, "DB_HOST": pg["host"], "DB_PORT": str(pg["port"]), "POSTGRES_DB": name,
            "POSTGRES_USER": pg["user"], "POSTGRES_PASSWORD": env_pw, "APP_WRITER_PASSWORD": "perf-writer",
-           "APP_READER_PASSWORD": "perf-reader", "MIGRATIONS_DIR": str(MIGRATIONS), "DB_WAIT_S": "5"}
-    assert subprocess.run([sys.executable, str(MIGRATE)], env=env, capture_output=True, text=True).returncode == 0
+           "APP_READER_PASSWORD": "perf-reader", "APP_ANALYTICS_PASSWORD": "perf-analytics",
+           "MIGRATIONS_DIR": str(MIGRATIONS), "DB_WAIT_S": "5"}
+    assert run_migrate_process(env, timeout=300).returncode == 0                         # K1R-U1
     conn = admin_connect(pg, name)
     seed_devices(conn, poll_interval_s=60.0)
     t0 = time.perf_counter()
