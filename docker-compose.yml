@@ -111,8 +111,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?ustaw w .env}
       APP_WRITER_PASSWORD: ${APP_WRITER_PASSWORD:?ustaw w .env}
       APP_READER_PASSWORD: ${APP_READER_PASSWORD:?ustaw w .env}
-      # etap 4 (E4-k2): bez hasła rola app_analytics istnieje bez logowania; hasło dopisuje Grzegorz przed k4 (K0-D4)
-      APP_ANALYTICS_PASSWORD: ${APP_ANALYTICS_PASSWORD:-}
+      # etap 4: hasło konta usługi analytics (dopisane do .env w E4-k4, K0-D4); wymagane – brak nie może po cichu zdjąć logowania
+      APP_ANALYTICS_PASSWORD: ${APP_ANALYTICS_PASSWORD:?ustaw w .env}
     # migracje i skrypt są w obrazie (db/Dockerfile); nowe migracje: `docker compose up -d --build`
     mem_limit: 64m
     memswap_limit: 64m
@@ -312,9 +312,7 @@ services:
       DB_PORT: "5432"
       DB_NAME: ${POSTGRES_DB:?ustaw w .env}
       DB_USER: app_analytics
-      # `:-` do wdrożenia (E4-k4): `:?` wywracałoby KAŻDE polecenie compose na produkcji przed dopisaniem hasła do .env;
-      # usługa bez hasła kończy się czytelnym błędem. Po k4 – `:?` (review k2).
-      DB_PASSWORD: ${APP_ANALYTICS_PASSWORD:-}
+      DB_PASSWORD: ${APP_ANALYTICS_PASSWORD:?ustaw w .env}
       LOG_LEVEL: INFO
     volumes:
       - ./config/devices.yaml:/config/devices.yaml:ro

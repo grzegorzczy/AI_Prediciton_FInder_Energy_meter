@@ -182,3 +182,72 @@ def test_tariffs_are_synced_from_the_config(store, admin, cfg):
                         "WHERE valid_from = '2026-02-01' ORDER BY 1, 2").fetchall()
     assert got == [("quality", "all", 0.0332, False)]
     assert rows == admin.execute("SELECT count(*) FROM tariffs").fetchone()[0] == store.sync_tariffs(cfg)
+
+
+def test_two_parallel_runs_of_the_same_day_give_the_result_of_one(pg, migrated_db, role_passwords, admin, cfg):
+    """K3R-U1: pętla i `recompute` jednocześnie na tej samej dobie – blokada doba × urządzenie, wynik jak po jednym przebiegu."""
+    import threading
+
+    seed_devices(admin)
+    start, end = fill_day(admin, DAY)
+    info = {"host": pg["host"], "port": pg["port"], "dbname": migrated_db, "user": "app_analytics",
+            "password": role_passwords["app_analytics"]}
+    stores, errors = [Store(info), Store(info)], []
+    barrier = threading.Barrier(2)
+
+    def work(s):
+        try:
+            barrier.wait()
+            compute_range(s, cfg, start, end, [METER])
+        except Exception as exc:                                              # noqa: BLE001 – test zbiera każdy błąd
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(s,)) for s in stores]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(120)
+    assert not any(t.is_alive() for t in threads), "przebieg zawieszony"
+    for s in stores:
+        s.close()
+    assert not errors, errors
+    parallel = admin.execute("SELECT bucket, state, energy_wh, cost_zl, gap_s, meter_error_s FROM energy_state_1m "
+                             "ORDER BY bucket").fetchall()
+    daily = admin.execute("SELECT minutes, energy_wh, cost_zl, coverage FROM energy_daily").fetchall()
+    admin.execute("DELETE FROM energy_state_1m")
+    admin.execute("DELETE FROM energy_daily")
+    single = Store(info)
+    compute_range(single, cfg, start, end, [METER])
+    single.close()
+    assert admin.execute("SELECT bucket, state, energy_wh, cost_zl, gap_s, meter_error_s FROM energy_state_1m "
+                         "ORDER BY bucket").fetchall() == parallel
+    assert admin.execute("SELECT minutes, energy_wh, cost_zl, coverage FROM energy_daily").fetchall() == daily
+    assert len(parallel) == 1440 and len(daily) == 1
+
+
+def test_batch_waits_for_the_day_lock_held_by_another_process(pg, migrated_db, role_passwords, admin, cfg):
+    """K3R-U1 (W1 review A k4): blokada doba × urządzenie trzymana przez inny proces – porcja czeka i nic nie zapisuje,
+    po zwolnieniu blokady liczy normalnie (test wykrywa brak blokady, w przeciwieństwie do dwóch identycznych przebiegów)."""
+    import threading
+    import time
+
+    import psycopg
+
+    seed_devices(admin)
+    start, end = fill_day(admin, DAY)
+    info = {"host": pg["host"], "port": pg["port"], "dbname": migrated_db, "user": "app_analytics",
+            "password": role_passwords["app_analytics"]}
+    holder = psycopg.connect(dbname=migrated_db, **pg)                       # transakcja otwarta (bez autocommit)
+    holder.execute("SELECT pg_advisory_xact_lock(hashtext(%s), %s)", (METER, DAY.toordinal()))
+    store, errors = Store(info), []
+    worker = threading.Thread(target=lambda: errors.extend([]) if compute_range(store, cfg, start, end, [METER]) else None)
+    worker.start()
+    time.sleep(3)
+    assert worker.is_alive()                                                  # czeka na blokadę (lock_timeout roli: 10 s)
+    assert admin.execute("SELECT count(*) FROM energy_state_1m").fetchone()[0] == 0
+    holder.rollback()                                                         # zwolnienie blokady
+    holder.close()
+    worker.join(60)
+    store.close()
+    assert not worker.is_alive()
+    assert admin.execute("SELECT count(*) FROM energy_state_1m").fetchone()[0] == 1440

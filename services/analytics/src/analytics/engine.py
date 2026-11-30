@@ -81,11 +81,13 @@ def compute_range(store, cfg: AnalyticsConfig, start: datetime, end: datetime, d
             d0, d1 = day_bounds(day, cfg.site.timezone)
             write_from, write_to = max(d0, dev_start), min(d1, end)
             read_from, read_to = max(write_from - margin, first), min(write_to + margin, data_end)
-            inputs = store.minute_inputs(device_id, read_from, read_to)
-            rows = compute_device(inputs, grid(read_from, read_to), dev, cfg.site, info["poll_interval_s"], cfg.fingerprint)
-            rows = [r for r in rows if write_from <= r["bucket"] < write_to]
-            store.write_minutes(rows)
-            store.write_day(device_id, day, cfg, closed=d1 <= data_end)       # W2: szacunek tylko dla doby zamkniętej
+            # K3R-U1: odczyt, minuty i doba w jednej transakcji pod blokadą doba × urządzenie (pętla i recompute nie mieszają zapisów)
+            with store.day_lock(device_id, day):
+                inputs = store.minute_inputs(device_id, read_from, read_to)
+                rows = compute_device(inputs, grid(read_from, read_to), dev, cfg.site, info["poll_interval_s"], cfg.fingerprint)
+                rows = [r for r in rows if write_from <= r["bucket"] < write_to]
+                store.write_minutes(rows)
+                store.write_day(device_id, day, cfg, closed=d1 <= data_end)   # W2: szacunek tylko dla doby zamkniętej
             stats.minutes += len(rows)
             stats.days += 1
             if progress is not None and progress() is False:

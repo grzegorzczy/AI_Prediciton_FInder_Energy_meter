@@ -526,6 +526,29 @@ Zapytania strażnika mają limit 5 s (baza) i 15 s (proces); błędy skryptu w `
 w `guard.log` („strażnik zakończony (kod N)”). Zatrzymanie: `docker stop -t 10` (narzędzie nie obsługuje SIGTERM, po 10 s SIGKILL;
 wiadomości w locie wrócą przy wznowieniu). Po stopie strażnika: usunąć przyczynę, wstrzymać kompresję i uruchomić oba polecenia ponownie (pełne minuty są pomijane).
 
+## Analityka energii – usługa `analytics` (etap 4, od E4-k4)
+
+Kontener `aip-analytics` (128 MiB, konto bazy `app_analytics`: odczyt danych, zapis tylko do `energy_state_1m`, `energy_daily`,
+`tariffs`). Co 60 s liczy minuty starsze niż 2 min i przelicza ostatnie 2 h; pierwszy start liczy całą historię. Config:
+`config/devices.yaml` (blok `analytics` – progi stanów) i `config/site.yaml` (kalendarz, dni wolne, taryfa). Sprawdzenie configu
+bez bazy: `docker compose run --rm --no-deps analytics python -m analytics.config --check`.
+
+- **Zmiana progów lub stawek:** edycja configu → `docker compose up -d analytics` (restart) → przeliczenie historii osobnym
+  procesem (nie `exec` w działającym kontenerze; pętla i recompute nie mieszają zapisów – blokada doba × urządzenie, K3R-U1):
+  `docker compose run --rm analytics python -m analytics.main recompute --from 2026-11-14T00:00:00+01:00 --to 2026-12-01T00:00:00+01:00`
+  (opcjonalnie `--device <id>`; strefa w datach wymagana). Bez recompute usługa ostrzega w logu, że historia jest policzona
+  starym configiem. Błąd `lock timeout` (np. równolegle zadanie kompresji) – uruchomić ponownie od doby z logu (zapisane doby
+  zostają). Kontener `run` po ok. 2 min pokazuje się jako unhealthy (recompute nie odświeża znacznika) – kosmetyka, bez restartu;
+  na czas recompute dodatkowe 128 MiB ponad sumę limitów stałych usług.
+- **Coroczna aktualizacja (grudzień):** w `config/site.yaml` dopisać nowe wersje stawek (`valid_from` 1.01, źródło – taryfa URE
+  zatwierdzona w grudniu) i dni wolne na kolejny rok z `holidays_until`; starych wersji nie zmieniać. Od 30 dni przed końcem znanych
+  stawek lub listy dni wolnych usługa ostrzega w logu (raz na dobę), a minuty bez potwierdzonej stawki mają `price_provisional`.
+  Po wpisaniu prawdziwych stawek – recompute za okres tymczasowy.
+- **Bieg jałowy jako strata (D7):** bieg jałowy w czasie pracy trwający dłużej niż `idle_waste_after_min` (5 min) – liczony w całości.
+- **Kontrola dnia** (niezależna od usługi, z surowych pomiarów): `docs/ops/kontrola-dnia.sql` – polecenie w nagłówku pliku.
+- **Stan:** `docker compose ps analytics` (healthy = pętla żyje; po 5 przebiegach bez wyniku – unhealthy), log:
+  `docker compose logs --since 10m analytics` (przebieg: urządzenia, minuty, doby, czas; `BŁĄD: <urządzenie>` przy błędzie).
+
 ## Źródła pobierania (przygotowanie instalacji offline, etap 7)
 
 Obrazy (tag i digest są w `docker-compose.yml`, `db/Dockerfile`, `tests/Dockerfile`):

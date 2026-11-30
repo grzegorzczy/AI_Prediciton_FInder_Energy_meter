@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 
 import psycopg
@@ -123,6 +124,14 @@ class Store:
         except psycopg.Error as exc:
             self.close()
             raise StoreUnavailable(f"brak schematu 015 lub uprawnień: {str(exc).strip().splitlines()[0]}") from None
+
+    @contextmanager
+    def day_lock(self, device_id: str, day: date):
+        """K3R-U1: transakcja z blokadą doradczą (doba lokalna × urządzenie), wspólna dla pętli usługi i CLI recompute.
+        Drugi proces czeka (najwyżej lock_timeout roli, 10 s) – porcja trwa ułamki sekundy; blokada znika z końcem transakcji."""
+        with self.conn().transaction():
+            self.conn().execute("SELECT pg_advisory_xact_lock(hashtext(%s), %s)", (device_id, day.toordinal()))
+            yield
 
     def device_meta(self, device_ids: list[str]) -> dict[str, dict]:
         """device_id -> {enabled, poll_interval_s} dla urządzeń z configu analityki (meta synchronizuje ingest)."""
