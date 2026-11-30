@@ -222,3 +222,46 @@ def test_k8_w3_stage2_tiles_for_a_simulated_meter(sim_history):
     table = run("na-zywo", "Wartości w oknie", "table")[0]
     rows = list(zip(*table))
     assert len(rows) == 11 and sum(1 for r in rows if r[1:] == (sentinel,) * 4) == 6, rows
+
+
+def test_e4_analytics_on_the_simulator_history(sim_history, pg, role_passwords):
+    """E4-k3 (W3 review k3): usługa analytics na historii symulatora (2 h liczników co 1 s; pompa poza etapem 4) – kontem
+    app_analytics, pełna siatka minut, energia = całka z energy_1m, koszt z ceną minuty; przyrost pamięci procesu (RSS)."""
+    import resource
+    from datetime import datetime, timezone
+
+    from analytics.config import load_config
+    from analytics.engine import compute_range
+    from analytics.store import Store
+    from dbtools import REPO, admin_connect
+
+    cfg = load_config(REPO / "config" / "devices.yaml", REPO / "config" / "site.yaml")
+    sims = [d for d in cfg.devices if d.startswith("sim_")]
+    end = datetime.fromtimestamp(sim_history["end"], timezone.utc).replace(second=0, microsecond=0)
+    store = Store({"host": pg["host"], "port": pg["port"], "dbname": "energy", "user": "app_analytics",
+                   "password": role_passwords["app_analytics"]})
+    rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    t0 = time.monotonic()
+    try:
+        stats = compute_range(store, cfg, datetime(2026, 1, 1, tzinfo=timezone.utc), end, sims)
+    finally:
+        store.close()
+    elapsed, rss_kib = time.monotonic() - t0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss0
+    print(f"\n[analytics] historia sim: {stats.devices} liczników, {stats.minutes} minut, {stats.days} porcji w {elapsed:.1f} s; "
+          f"przyrost maks. RSS procesu {rss_kib / 1024:.1f} MiB")
+    assert stats.devices == 4 and not stats.failed
+    with admin_connect(pg, "energy") as conn:
+        for dev in sims:
+            first = conn.execute("SELECT min(bucket) FROM energy_1m WHERE device_id = %s", (dev,)).fetchone()[0]
+            minutes = int((end - first).total_seconds() // 60)
+            got = conn.execute("SELECT count(*), sum(energy_wh), sum(cost_zl), sum(energy_wh / 1000 * price_zl_kwh), "
+                               "count(*) FILTER (WHERE state = 'no_data') FROM energy_state_1m WHERE device_id = %s", (dev,)).fetchone()
+            ref = conn.execute("SELECT sum(active_power_sum) / 3600.0 FROM energy_1m WHERE device_id = %s AND bucket < %s",
+                               (dev, end)).fetchone()[0]
+            assert got[0] == minutes, dev                                              # pełna siatka minut (K0-U1)
+            assert got[1] == pytest.approx(ref, rel=1e-9), dev                         # energia = całka obecnych próbek (D1)
+            assert got[2] == pytest.approx(got[3], rel=1e-9), dev
+            assert got[4] <= 2, dev                                                    # historia ciągła: najwyżej brzegi
+        days = conn.execute("SELECT count(*), count(*) FILTER (WHERE cost_zl > 0) FROM energy_daily").fetchone()
+        assert days[0] >= 4 and days[1] >= 4
+    assert rss_kib < 64 * 1024                                                         # limit kontenera 128 MiB (D13)

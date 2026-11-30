@@ -3,6 +3,7 @@
 # Sprzata tylko projekt aip-test (wraz z wolumenem aip_perf_data). Uzycie: sh tests/run-perf.sh [argumenty pytest]
 set -eu
 cd "$(dirname "$0")/.."
+. tests/aip-test-lock.sh            # K2R-U2: jeden przebieg aip-test naraz
 
 TEST_POSTGRES_PASSWORD="$(openssl rand -hex 16)"
 TEST_MQTT_COLLECTOR_PASSWORD="$(openssl rand -hex 16)"

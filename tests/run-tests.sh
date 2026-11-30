@@ -4,6 +4,7 @@
 # Użycie: sh tests/run-tests.sh [argumenty pytest]   np.  sh tests/run-tests.sh -m "not slow"
 set -eu
 cd "$(dirname "$0")/.."
+. tests/aip-test-lock.sh            # K2R-U2: jeden przebieg aip-test naraz
 
 TEST_POSTGRES_PASSWORD="$(openssl rand -hex 16)"
 TEST_MQTT_COLLECTOR_PASSWORD="$(openssl rand -hex 16)"

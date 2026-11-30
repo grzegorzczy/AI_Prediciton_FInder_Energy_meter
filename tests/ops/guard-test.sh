@@ -7,6 +7,7 @@
 # Sprząta tylko projekt aip-test i własne kontenery aip-test-guard-*. Użycie: sh tests/ops/guard-test.sh
 set -eu
 cd "$(dirname "$0")/../.."
+. tests/aip-test-lock.sh            # K2R-U2: jeden przebieg aip-test naraz
 REPO=$(pwd)
 
 for v in TEST_POSTGRES_PASSWORD TEST_MQTT_COLLECTOR_PASSWORD TEST_MQTT_INGEST_PASSWORD TEST_MQTT_SIM_PASSWORD \
@@ -40,7 +41,7 @@ sql "INSERT INTO devices (device_id, name, site, line, kind, source, meta)
 # Dane real do bazy testowej: $1 wierszy/s, czas „teraz − $2 s” (opóźnienie), bieżąca i poprzednia sekunda (bez dziur).
 feeder() {
     rm -f "$WORK/stop-feeder"
-    (set +e; while [ ! -e "$WORK/stop-feeder" ]; do
+    (exec 9>&-; set +e; while [ ! -e "$WORK/stop-feeder" ]; do   # 9>&-: pętla w tle nie trzyma blokady aip-test (M9)
         timeout 5 docker exec "$DB" psql -U postgres -d energy -q -c "INSERT INTO measurements (time, device_id, metric, value, unit, source)
             SELECT date_trunc('second', now()) - make_interval(secs => $2 + s) + make_interval(secs => i * (1.0 / $1)),
                    'plc-01', 'guard_test', 0, '', 'real'
@@ -64,7 +65,7 @@ scenario() {
     docker run -d --name "$INGEST" --memory 128m aip-pytest:local \
         python -c "import time; b = b'x' * ($mb * 1048576); time.sleep(3600)" >/dev/null
     sleep 3
-    (set +e; docker run --rm --name "$LOAD" aip-pytest:local python -c "$load_cmd" > "$load_log" 2>&1; echo "EXIT=$?" >> "$load_log") &
+    (exec 9>&-; set +e; docker run --rm --name "$LOAD" aip-pytest:local python -c "$load_cmd" > "$load_log" 2>&1; echo "EXIT=$?" >> "$load_log") &
     load_pid=$!
     [ -n "${PROGRESS:-}" ] && { sleep 2; echo "$PROGRESS" >> "$load_log"; }
     [ -n "${ACTION:-}" ] && { (eval "$ACTION") & }

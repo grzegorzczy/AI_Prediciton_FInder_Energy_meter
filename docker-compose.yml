@@ -293,6 +293,50 @@ services:
     logging: *default-logging
     networks: [backend]
 
+  analytics:
+    # Etap 4 (E4-k3): stany, kategorie czasu pracy, taryfa i koszt zmienny netto na minutę i dobę (energy_state_1m, energy_daily).
+    # Czyta energy_1m kontem app_analytics (zapis tylko do tabel analityki, migracja 015); config urządzeń i zakładu tylko do odczytu.
+    build:
+      context: ./services/analytics
+    image: aip-analytics:local
+    container_name: aip-analytics
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Europe/Warsaw}
+      DEVICES_CONFIG: /config/devices.yaml
+      SITE_CONFIG: /config/site.yaml
+      DB_HOST: timescaledb
+      DB_PORT: "5432"
+      DB_NAME: ${POSTGRES_DB:?ustaw w .env}
+      DB_USER: app_analytics
+      # `:-` do wdrożenia (E4-k4): `:?` wywracałoby KAŻDE polecenie compose na produkcji przed dopisaniem hasła do .env;
+      # usługa bez hasła kończy się czytelnym błędem. Po k4 – `:?` (review k2).
+      DB_PASSWORD: ${APP_ANALYTICS_PASSWORD:-}
+      LOG_LEVEL: INFO
+    volumes:
+      - ./config/devices.yaml:/config/devices.yaml:ro
+      - ./config/site.yaml:/config/site.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    memswap_limit: 128m
+    healthcheck:
+      # "pętla żyje", a nie "baza działa" (U4, jak ingest); znacznik odświeżany także w długim przebiegu historii
+      test: ["CMD", "python", "-m", "analytics.health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging: *default-logging
+    networks: [backend]
+
   grafana:
     # Dashboardy jako kod (grafana/), źródło danych wyłącznie rolą app_reader (zasada 4). Port 3000 w LAN, HTTP bez TLS (G7-h).
     # Wersja z digestem: docs/ops. Sekrety tylko z .env; klucz GF_SECURITY_SECRET_KEY musi istnieć przed pierwszym startem wolumenu.
