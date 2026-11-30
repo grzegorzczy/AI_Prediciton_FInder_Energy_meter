@@ -53,6 +53,8 @@ Kontrakt z PLC: docs/modbus-map.md. Nie zmieniaj go, zgłoś potrzebę zmiany.
   w docs/stages/etap-N.md z poleceniami, które sam wykonam.
 - Tłumacz mi decyzje: chcę rozumieć, co i dlaczego powstaje.
 - Interfejs i odpowiedzi czatu po polsku. Kod, nazwy i commity po angielsku.
+- Twoje odpowiedzi do mnie (wiadomości w sesji Claude Code, pytania, podsumowania)
+  oraz plany i raporty w docs/handoff/ piszesz po polsku (decyzja Grzegorza 1.12.2026).
 
 ## Struktura repo
 plc/ (eksport ST, dokumentacja licznika)   services/collector, ingest,
