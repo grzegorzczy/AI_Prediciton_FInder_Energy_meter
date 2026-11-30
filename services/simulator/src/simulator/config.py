@@ -29,6 +29,11 @@ MODEL_PARAMS: dict[str, tuple[str, ...]] = {
     "pump": ("speed_rpm", "flow_m3_h", "current_a", "vibration_good_mm_s", "vibration_end_mm_s", "bearing_good_c",
              "bearing_end_c", "warmup_tau_min", "cooldown_tau_min"),
 }
+# Parametry opcjonalne (E4-k4b, K4R-U1): postoje w oczekiwaniu na produkt w modelu `continuous` – wszystkie albo żaden.
+# `waits_from` (data lokalna YYYY-MM-DD) zapisywana jako numer doby (date.toordinal), bo parametry modelu są liczbami.
+OPTIONAL_PARAMS: dict[str, tuple[str, ...]] = {
+    "continuous": ("waits_per_8h", "wait_min_minutes", "wait_max_minutes", "waits_from"),
+}
 INTEGER_PARAMS = {"cycle_s", "ramp_s", "on_min", "off_min", "batch_min", "mix_min"}   # pełne sekundy / minuty cyklu
 FRACTIONS = {"on_fraction", "swing", "ambient_gain"}         # ułamki: 0 < x < 1 (ambient_gain: 0 <= x < 1)
 POWER_FACTORS = {"pf_run", "pf_idle", "pf_off"}               # 0 < PF <= 1
@@ -267,7 +272,33 @@ def _device(dev: Any, poll: float) -> SimDevice:
         if key in INTEGER_PARAMS and number != int(number):
             raise ConfigError(f"{where}.model: {key}={value!r}, wymagana liczba całkowita")
         params[key] = number
-    unknown = set(model) - set(MODEL_PARAMS[model_type]) - {"type", "schedule"}
+    optional = OPTIONAL_PARAMS.get(model_type, ())
+    present = [k for k in optional if k in model]
+    if present and len(present) != len(optional):
+        raise ConfigError(f"{where}.model: postoje wymagają wszystkich parametrów {list(optional)} (albo żadnego)")
+    if present:
+        if schedule != "shifts":
+            raise ConfigError(f"{where}.model: postoje w oczekiwaniu na produkt wymagają schedule: shifts")
+        count = model["waits_per_8h"]
+        if type(count) is not int or not 1 <= count <= 10:
+            raise ConfigError(f"{where}.model: waits_per_8h={count!r}, wymagana liczba całkowita 1–10")
+        low = _number(model["wait_min_minutes"], f"{where}.model", "wait_min_minutes")
+        high = _number(model["wait_max_minutes"], f"{where}.model", "wait_max_minutes")
+        if low > high:
+            raise ConfigError(f"{where}.model: wait_min_minutes {low:g} > wait_max_minutes {high:g}")
+        if high > 480 / count / 2:                    # postój mieści się w odcinku zmiany z zapasem (review k4b)
+            raise ConfigError(f"{where}.model: wait_max_minutes {high:g} za długie dla {count} postojów na 8 h "
+                              f"(najwyżej {480 / count / 2:g} min – połowa odcinka)")
+        since = model["waits_from"]
+        if isinstance(since, datetime) or not (isinstance(since, date) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(since))):
+            raise ConfigError(f"{where}.model: waits_from={since!r} nie jest datą YYYY-MM-DD")
+        try:
+            since = since if isinstance(since, date) else date.fromisoformat(str(since))
+        except ValueError:
+            raise ConfigError(f"{where}.model: waits_from={since!r} nie jest datą YYYY-MM-DD") from None
+        params.update(waits_per_8h=float(count), wait_min_minutes=low, wait_max_minutes=high,
+                      waits_from=float(since.toordinal()))
+    unknown = set(model) - set(MODEL_PARAMS[model_type]) - set(optional) - {"type", "schedule"}
     if unknown:
         raise ConfigError(f"{where}.model: nieznane parametry {sorted(unknown)}")
     if model_type in ("batch", "pump") and schedule != "shifts":

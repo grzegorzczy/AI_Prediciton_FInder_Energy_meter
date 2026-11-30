@@ -6,7 +6,10 @@ Typy modeli (parametry w config/devices.yaml):
 - compressor – cykl sprężarki on/off; udział włączenia rośnie z temperaturą otoczenia (`ambient_gain`), wyznaczany na
   początek cyklu, więc cykl jest spójny;
 - batch – partie `batch_min` od początku zmiany: rozbieg `ramp_s`, mieszanie do `mix_min`, potem przerwa partii;
-- continuous – praca z wolnymi wahaniami ± `swing`.
+- continuous – praca z wolnymi wahaniami ± `swing`; opcjonalnie postoje w oczekiwaniu na produkt (E4-k4b): `waits_per_8h`
+  postojów na 8 h czasu zmiany (blok 06–22 = 6, sobota 06–14 = 3) po `wait_min_minutes`–`wait_max_minutes`, w zmianach od doby
+  `waits_from` – moc `p_idle_kw` (maszyna włączona, taśma stoi). Zmiana dzielona na równe odcinki, w każdym jeden postój
+  w powtarzalnym miejscu (ziarno, urządzenie, początek zmiany).
 Elektryka: U = U_nom + wolne wahania + szum; S = P / PF; Q = √(S² − P²) (odbiorniki indukcyjne, Q > 0);
 I = S / (3 U) przy `phases: 3` (prąd jednej fazy przy obciążeniu symetrycznym).
 """
@@ -34,6 +37,7 @@ class MeterModel:
             self._period = int(round((self.p["on_min"] + self.p["off_min"]) * 60))
             self._offset = offset(config.seed, self.key, self._period)
             self._frac_cache: dict[int, float] = {}
+        self._wait_cache: dict[int, tuple[tuple[int, int], ...]] = {}
 
     def _state(self, t: int) -> str:
         if self.device.schedule == "always":
@@ -69,10 +73,36 @@ class MeterModel:
                 return (p["p_pause_kw"] + (p["p_mix_kw"] - p["p_pause_kw"]) * fraction) * 1000.0, p["pf_run"]
             return p["p_pause_kw"] * 1000.0, p["pf_idle"]
         # continuous
-        if state == BREAK:
+        if state == BREAK or ("waits_per_8h" in p and self._waiting(t)):
             return p["p_idle_kw"] * 1000.0, p["pf_idle"]
         wobble = slow(self.config.seed, self.key + "|load", t, 900.0)
         return p["p_run_kw"] * 1000.0 * (1.0 + p["swing"] * wobble), p["pf_run"]
+
+    def _waiting(self, t: int) -> bool:
+        """Postój w oczekiwaniu na produkt w chwili t (tylko w zmianach od doby `waits_from`, E4-k4b)."""
+        plan = self.cal.plan(t)
+        if plan.shift is None or plan.day.toordinal() < self.p["waits_from"]:
+            return False
+        return any(start <= t < end for start, end in self._waits(plan.shift))
+
+    def _waits(self, shift: tuple[int, int]) -> tuple[tuple[int, int], ...]:
+        cached = self._wait_cache.get(shift[0])
+        if cached is None:
+            p = self.p
+            count = max(1, round((shift[1] - shift[0]) / 28800 * p["waits_per_8h"]))   # na 8 h czasu zmiany
+            segment = (shift[1] - shift[0]) // count
+            out = []
+            for k in range(count):
+                u = uniforms(self.config.seed, f"{self.key}|wait|{k}", shift[0])
+                length = int(round((p["wait_min_minutes"] + (p["wait_max_minutes"] - p["wait_min_minutes"]) * u[0]) * 60))
+                length = min(length, segment)
+                start = shift[0] + k * segment + int(u[1] * (segment - length))
+                out.append((start, start + length))
+            cached = tuple(out)
+            if len(self._wait_cache) > 1024:
+                self._wait_cache.clear()
+            self._wait_cache[shift[0]] = cached
+        return cached
 
     def _on_fraction(self, cycle_start: int) -> float:
         cached = self._frac_cache.get(cycle_start)

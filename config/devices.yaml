@@ -147,8 +147,11 @@ simulator:
       rated_kw: 4
       energy_resolution_wh: 100
       energy_start_wh: 390000
+      # E4-k4b (K4R-U1): czeka na produkt 3 razy na 8 h zmiany po 10–25 min (moc p_idle_kw) – tylko w zmianach od waits_from
+      # (doba po wdrożeniu; wcześniejsza historia bez zmian)
       model: { type: continuous, schedule: shifts, p_run_kw: 3.2, swing: 0.15, p_idle_kw: 0.9, p_off_kw: 0.12,
-               pf_run: 0.78, pf_idle: 0.50, pf_off: 0.50 }
+               pf_run: 0.78, pf_idle: 0.50, pf_off: 0.50,
+               waits_per_8h: 3, wait_min_minutes: 10, wait_max_minutes: 25, waits_from: "2026-12-01" }
       analytics: { calendar: shifts, off_below_w: 500, run_above_w: 1800, idle_waste_after_min: 5 }   # praca min. 3,2 × 0,85 = 2,72 kW
     # pompa pracuje przez całą zmianę (także w przerwach), stoi poza zmianami (K2-U4); current_a = 11 kW / (√3·400 V·0,86·0,9)
     - id: sim_pump_p101
