@@ -17,7 +17,7 @@ def test_seed_windows_are_present_and_consistent(admin):
     assert kinds == ["collector_start", "calm_window", "mqtt_broker_restart", "collector_stopped", "rs485_break",
                      "plc_lan1_unplugged", "plc_program_stop", "power_outage", "collector_stopped", "plc_program_download",
                      "deploy", "plc_program_download", "plc_program_download", "ipc_reboot", "network_outage",
-                     "ipc_reboot", "deploy", "sim_backfill", "sim_backfill", "deploy", "sim_backfill"]
+                     "ipc_reboot", "deploy", "sim_backfill", "sim_backfill", "deploy", "sim_backfill", "sim_backfill"]
     assert all(r[2] >= r[1] for r in rows)
     # W analityce zostają: okno referencyjne i okna wgrywania historii (tylko adnotacja obciążenia komputera, K4-U3).
     assert {r[0] for r in rows if not r[3]} == {"calm_window", "sim_backfill"}
@@ -37,7 +37,7 @@ def test_annotation_query_returns_the_windows_of_a_range(admin):
 
 
 def test_reader_reads_and_writer_and_reader_cannot_change(reader, writer):
-    assert reader.execute("SELECT count(*) FROM data_windows").fetchone()[0] == 21
+    assert reader.execute("SELECT count(*) FROM data_windows").fetchone()[0] == 22
     with pytest.raises(psycopg.Error):
         reader.execute("DELETE FROM data_windows")
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -114,7 +114,7 @@ def test_k7_windows_match_the_logs(admin):
 def test_e4_k4_windows_match_the_logs(admin):
     """E4-k4 (016): restart collectora – luka real 3,2 s (deploy, wykluczone); --fill-gaps symulatora – tylko adnotacja."""
     rows = admin.execute("SELECT kind, start_time, end_time, exclude_from_analytics FROM data_windows "
-                         "WHERE start_time >= '2026-11-30' AND start_time < '2026-12-01' ORDER BY start_time").fetchall()
+                         "WHERE start_time >= '2026-11-30' AND start_time < '2026-11-30 23:00' ORDER BY start_time").fetchall()
     got = [(k, s.isoformat(), e.isoformat(), x) for k, s, e, x in rows]
     assert got == [
         ("deploy", "2026-11-30T17:14:26.354000+00:00", "2026-11-30T17:14:29.555000+00:00", True),
