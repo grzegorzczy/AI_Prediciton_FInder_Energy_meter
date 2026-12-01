@@ -45,11 +45,11 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 | 7 | `SELECT local_day, round((100 * meter_error_s / day_seconds)::numeric, 3) FROM energy_daily WHERE device_id = 'finder_7m24_1' ORDER BY 1 DESC LIMIT 7` | udział błędów RS485 < 1 % (E2-PLC1) | OK: 25.11–30.11 od 0,366 do 0,569 %; 1.12 (w toku) 0,255 % |
 | 8 | `docker compose logs --since 1h analytics \| grep -i stawki` | WARNING o końcu stawek dystrybucji i jakościowej (31.12.2026) – reguła ≤ 30 dni | OK: oba WARNING od 1.12 |
 | 9 | `docker stats --no-stream` i `memory.peak` Grafany | każdy kontener poniżej limitu; Grafana szczyt ≤ 80 % | OK: Grafana 373 MiB (73 %) szczyt po zrzutach k5, po k6 180 MiB; analytics 25/128 MiB, TimescaleDB 519 MiB / 1,5 GiB |
-| 10 | Grafana → „Koszty i stany”, dziś i 7 dni | kafelki kosztu, rozbicia, oś stanów z trwającymi przedziałami do teraz (K6-U1), status cennika żółty (stawki 2027) | zrzuty 03–07, 08–09 |
-| 11 | Grafana → „Licznik na żywo” | U, I, P, Q, PF widoczne; wiersz „Jakość zasilania i diagnostyka licznika” zwinięty, po rozwinięciu S, f, THD, kąt, temperatura (Finder) | zrzut 10 |
+| 10 | Grafana → „Koszty i stany”, dziś i 7 dni | kafelki kosztu, rozbicia, oś stanów z trwającymi przedziałami do teraz (K6-U1), status cennika żółty (stawki 2027) | OK (Grzegorz, 1.12): [03](../images/etap4/03-koszty-dzis-koszt.png)–[07](../images/etap4/07-koszty-7d-jakosc-bledy-finder.png); oś stanów 24 h [08a](../images/etap4/08a-koszty-stany-24h.png) i 7 dni [08b](../images/etap4/08b-koszty-stany-7d.png) – Finder i pasteryzator ciągłe do prawej krawędzi (K6-U1 potwierdzone); status cennika żółty [09](../images/etap4/09-koszty-status-cennika-zolty.png) |
+| 11 | Grafana → „Licznik na żywo” | U, I, P, Q, PF widoczne; wiersz „Jakość zasilania i diagnostyka licznika” zwinięty, po rozwinięciu S, f, THD, kąt, temperatura (Finder) | OK (Grzegorz, 1.12): [10a](../images/etap4/10a-licznik-na-zywo-finder.png), wiersz zwinięty [10b](../images/etap4/10b-licznik-na-zywo-finder-wiersz-zwiniety.png), rozwinięty [10c](../images/etap4/10c-licznik-na-zywo-finder-wiersz-rozwiniety.png) |
 | 12 | Pełny zestaw testów na `aip-test` (uruchamiam ja) | 0 failed | OK (1.12, `d9b7971`, z `AIP_SLOW_PANELS=1`): **1013 passed, 6 skipped, 0 failed** w 41 min 54 s; pominięte = pomiary wydajności (`tests/run-perf.sh`) |
 | 13 | Arkusz Grzegorza: `docs/handoff/e4-k4-kontrola-2026-11-25.csv`, kWh × cena godziny (`SUMA.ILOCZYNÓW`, ceny w `e4-k4-report.md`) | flota **504,34 zł** (różnica ≤ 0,1 %) | do wykonania (Grzegorz) |
-| 14 | `sudo journalctl -k --since "2026-12-01" \| grep -i -E "oom\|killed process"` (Grzegorz, K6R-U2) | wynik do raportu: czy restart bazy testowej 1.12 to OOM | do wykonania (Grzegorz) |
+| 14 | `sudo journalctl -k --since "2026-12-01" \| grep -i -E "oom\|killed process"` (Grzegorz, K6R-U2) | wynik do raportu: czy restart bazy testowej 1.12 to OOM | OK (Grzegorz, 1.12): brak wpisów OOM / killed process – to nie był brak pamięci jądra; przyczyna restartu bazy testowej nieustalona (obserwacja) |
 
 ## Wyniki kroków
 
@@ -78,7 +78,10 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 - k5 (1.12 ok. 09:00): koszty dziś [03](../images/etap4/03-koszty-dzis-koszt.png), rozbicie [04](../images/etap4/04-koszty-dzis-rozbicie.png),
   jakość danych i cennik [05](../images/etap4/05-koszty-dzis-jakosc-cennik.png), koszty 7 dni [06](../images/etap4/06-koszty-7d-koszt.png),
   błędy Findera 7 dni z linią 1 % [07](../images/etap4/07-koszty-7d-jakosc-bledy-finder.png).
-- k6 (Grzegorz, po wdrożeniu): oś stanów pakowaczki z postojami (08), status cennika żółty (09), „Licznik na żywo” z wierszem zwiniętym (10).
+- k6 (Grzegorz, 1.12 po wdrożeniu): oś stanów „All” 24 h [08a](../images/etap4/08a-koszty-stany-24h.png) i 7 dni [08b](../images/etap4/08b-koszty-stany-7d.png),
+  status cennika żółty [09](../images/etap4/09-koszty-status-cennika-zolty.png), „Licznik na żywo” – Finder [10a](../images/etap4/10a-licznik-na-zywo-finder.png),
+  wiersz zwinięty [10b](../images/etap4/10b-licznik-na-zywo-finder-wiersz-zwiniety.png) i rozwinięty [10c](../images/etap4/10c-licznik-na-zywo-finder-wiersz-rozwiniety.png).
+- Błąd K6-U1 przed poprawką: [20](../images/etap4/20-blad-os-stanow-dzis-trwajacy-stan.png), [21](../images/etap4/21-blad-os-stanow-7d-finder.png) (sekcja „Typowe problemy”).
 
 ## Typowe problemy
 
@@ -89,6 +92,8 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
   wierszu. Naprawa: punkt końca każdej serii (koniec ostatniej policzonej minuty; przy starych wynikach – „brak danych” do końca zakresu).
 - **`$__timeFilter` to `BETWEEN`** (domknięty z obu stron): minuta na końcu zakresu liczyła się w dwóch stykających się zakresach.
   Panele kosztów używają `[od, do)`.
+- **Po wdrożeniu Grafany otwarta wcześniej karta pokazuje starą wersję pulpitu** – przeładować stronę **Ctrl+F5**
+  (1.12: po wdrożeniu k6 karta otwarta wcześniej pokazywała starą oś stanów i zielony status cennika).
 - **Stała data w panelu dni wolnych:** po dopisaniu roku do `site.yaml` uruchom `python grafana/generate.py` (test pilnuje zgodności).
 
 ## Otwarte kwestie (nie blokują zamknięcia etapu 4)
@@ -97,6 +102,9 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 - **Stawki 2027** dystrybucji i opłaty jakościowej – uzupełnić po taryfie TAURON Dystrybucja 2027 (zatwierdzenie URE, grudzień),
   potem restart analityki i `recompute` od 1.1.2027, jeśli koszt był już liczony na stawkach tymczasowych.
 - **Moc bazowa floty** zależy od zakresu (cykl sprężarki chłodni, K6-U2) – ewentualna zmiana na średnią w etapie 5.
+- **Restart bazy testowej `aip-test` 1.12** (jeden przebieg, „recovery mode”; K6R-U2): jądro bez wpisów OOM / killed process,
+  funkcje zakresowe z nieskończonymi granicami nie wywracają serwera – przyczyna nieustalona, obserwacja (produkcja bez restartu).
+  Przy powtórzeniu: zapisać `docker logs` bazy testowej przed sprzątaniem.
 - **Histereza stanów** (D4) – na razie niepotrzebna (liczba zmian stanu na dobę w normie).
 
 ## Warunek zamknięcia
