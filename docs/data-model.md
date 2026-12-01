@@ -276,8 +276,9 @@ odpowiedź 1). PK `(device_id, metric, local_day)`.
 | day_median, eval_minutes | mediana doby z minut do oceny, ich liczba (NULL / 0: doba bez pracy) |
 | window_from, window_days | okno: ostatnie 14 dób pracy |
 | slope_per_day, r2, fitted | dopasowanie `ln(mediana)` liniowo |
-| days_to_target, days_lower, days_upper | wynik i przedział 80 % (bootstrap reszt); `days_lower` – pesymistycznie (Alarm D6), zawsze skończona; `days_upper` = `Infinity`, gdy część losowań nie ma wzrostu (przedział otwarty z góry) |
+| days_to_target, days_lower, days_upper | wynik i przedział 80 % (bootstrap reszt); `days_lower` – pesymistycznie (Alarm D6), zawsze skończona i ≥ 0 (CHECK `trend_daily_lower`, K2R-U2); `days_upper` = `Infinity`, gdy część losowań nie ma wzrostu (przedział otwarty z góry) |
 | interval_floor_applied | przedział poszerzony do ± max(10 % liczby dni, 1 doba) (P5) |
+| interval_clamped | przedział domknięty do wyniku dopasowania – percentyle bootstrapu go nie zawierały (K2R-U4) |
 | status, reason | `ok` (liczba dni z przedziałem); `no_trend` z powodem `slope` / `too_few_days` / `weak_fit` – bez liczb; `target_reached` – mediana doby już ≥ progu (prognoza straciła sens) – bez liczb (CHECK) |
 | source | `live` / `replay` |
 

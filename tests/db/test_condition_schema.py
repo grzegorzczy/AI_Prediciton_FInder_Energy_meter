@@ -40,8 +40,8 @@ def score(**over):
 def trend(**over):
     base = dict(local_day=date(2026, 12, 1), device_id=PUMP, metric="vibration", target=4.5, day_median=3.54, eval_minutes=414,
                 window_from=date(2026, 11, 16), window_days=14, slope_per_day=0.0183, r2=0.9994, fitted=3.539,
-                days_to_target=13.1, days_lower=12.1, days_upper=14.1, interval_floor_applied=True, status="ok", reason=None,
-                config_version="test")
+                days_to_target=13.1, days_lower=12.1, days_upper=14.1, interval_floor_applied=True, interval_clamped=False,
+                status="ok", reason=None, config_version="test")
     base.update(over)
     return base
 
@@ -101,6 +101,8 @@ def test_one_open_event_per_device_and_kind_escalation_in_the_same_row(admin):
     ("trend_daily", trend(days_upper=12.0), "trend_daily_interval"),                 # górna granica < liczba dni
     ("trend_daily", trend(days_lower=float("inf"), days_to_target=float("inf"), days_upper=float("inf")), "trend_daily_interval"),
     ("trend_daily", trend(status="target_reached", days_to_target=None), "trend_daily_interval"),   # osiągnięty – bez granic
+    ("trend_daily", trend(days_lower=-0.5, days_to_target=0.3, days_upper=1.3), "trend_daily_lower"),   # K2R-U2: < 0 dni
+    ("trend_daily", trend(days_lower=-1.5, days_to_target=-0.5, days_upper=0.5), "trend_daily_lower"),
     ("trend_daily", trend(metric="noise"), "trend_daily_metric_check"),
     ("trend_daily", trend(r2=1.5), "trend_daily_r2_check"),
     ("anomaly_models", model(train_to=date(2026, 9, 5)), "anomaly_models_window"),
@@ -131,11 +133,14 @@ def test_trend_rows_for_every_status(admin):
     seed(admin)
     insert(admin, "trend_daily", trend(days_upper=float("inf")))
     insert(admin, "trend_daily", trend(local_day=date(2026, 11, 20), **NO_TREND, slope_per_day=None, r2=None, window_days=6))
+    insert(admin, "trend_daily", trend(local_day=date(2026, 12, 13), days_to_target=0.4, days_lower=0.0, days_upper=1.4,
+                                       interval_clamped=True))                 # K2R-U2 (dolna 0) i K2R-U4 (domknięty)
     insert(admin, "trend_daily", trend(local_day=date(2026, 12, 14), status="target_reached", day_median=4.52,
                                        days_to_target=None, days_lower=None, days_upper=None))
     rows = admin.execute("SELECT local_day, status, reason, days_to_target, days_upper FROM trend_daily ORDER BY local_day").fetchall()
     assert rows == [(date(2026, 11, 20), "no_trend", "too_few_days", None, None),
                     (date(2026, 12, 1), "ok", None, 13.1, float("inf")),
+                    (date(2026, 12, 13), "ok", None, 0.4, 1.4),
                     (date(2026, 12, 14), "target_reached", None, None, None)]
 
 

@@ -77,6 +77,8 @@ CREATE TABLE trend_daily (
     days_lower             DOUBLE PRECISION,                    -- dolna granica przedziału (pesymistyczna, skończona)
     days_upper             DOUBLE PRECISION,                    -- górna granica przedziału ('Infinity' = otwarty z góry)
     interval_floor_applied BOOLEAN          NOT NULL DEFAULT FALSE,   -- P5: przedział poszerzony do ± max(10 %, 1 doba)
+    interval_clamped       BOOLEAN          NOT NULL DEFAULT FALSE,   -- K2R-U4: przedział domknięty do wyniku dopasowania
+                                                                      -- (percentyle bootstrapu go nie zawierały)
     status                 TEXT             NOT NULL CHECK (status IN ('ok', 'no_trend', 'target_reached')),
     reason                 TEXT             CHECK (reason IN ('slope', 'too_few_days', 'weak_fit')),
     source                 TEXT             NOT NULL DEFAULT 'live' CHECK (source IN ('live', 'replay')),
@@ -88,7 +90,8 @@ CREATE TABLE trend_daily (
     CONSTRAINT trend_daily_interval CHECK (CASE WHEN status = 'ok'
         THEN days_lower IS NOT NULL AND days_upper IS NOT NULL AND days_lower < 'Infinity'::float8
              AND days_lower <= days_to_target AND days_to_target <= days_upper
-        ELSE days_lower IS NULL AND days_upper IS NULL END)
+        ELSE days_lower IS NULL AND days_upper IS NULL END),
+    CONSTRAINT trend_daily_lower CHECK (days_lower >= 0 AND days_to_target >= 0)   -- K2R-U2: liczba dni nie jest ujemna
 );
 COMMENT ON TABLE trend_daily IS
     'Etap 5: szacowana liczba dni (kalendarzowych) do przekroczenia progu z przedziałem, na dobę (usługa analytics).';
