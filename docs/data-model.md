@@ -246,6 +246,11 @@ Odchylenie od stanu zdrowego (Isolation Forest) **na minutę oceny** × urządze
 okno 10 min). Tylko minuty do oceny (D3: praca, bez 30 min od startu, bez braków danych) – brak wiersza = minuta nie oceniana,
 nigdy „zdrowa”. Hypertable, kompresja po 14 dniach, retencja 1 rok.
 
+**Reguły minut do oceny** (E5-k3, review k3): start pracy = przejście z postoju albo z minuty częściowej do pracy; od startu
+pomijamy `warmup_skip_min` (30 min). Luka w danych (brak wiersza albo brak próbek obrotów) nie jest startem, **ale luka dłuższa
+niż rozgrzewanie (> 31 min) liczy się jak nowy start** – ukryty postój ≥ 30 min schładza łożysko (τ nagrzewania 25 min); koszt:
+do 30 min mniej oceny po długiej awarii toru danych. Wynik IF tylko przy pełnym oknie mediany (15 minut oceny tej samej pracy).
+
 | Kolumna | Typ | Opis |
 | --- | --- | --- |
 | bucket | TIMESTAMPTZ | początek minuty (UTC); PK z `device_id` |
@@ -260,7 +265,8 @@ nigdy „zdrowa”. Hypertable, kompresja po 14 dniach, retencja 1 rok.
 ### `anomaly_models` (019)
 
 Metadane modelu IF; **modelu nie zapisujemy w pliku** – nauka deterministyczna przy starcie z okna nauki (odpowiedź 3).
-`model_version` = skrót bloku `anomaly`, okna nauki i wersji scikit-learn (K1R-U4); PK `(device_id, model_version)`, FK z
+`model_version` = skrót cech, okna nauki (ze strefą czasu), parametrów lasu i progu, bloku `evaluation` oraz wersji
+scikit-learn i numpy (K1R-U4, W2 review k3); PK `(device_id, model_version)`, FK z
 `anomaly_scores`; usługa tylko dopisuje (nowa wersja = nowy wiersz). Kolumny: zakres nauki `[train_from, train_to)`,
 `train_minutes`, `expected_minutes` (K0-U4: pokrycie < 90 % – IF wyłączony), `features`, `quantile`, `threshold`, `n_estimators`,
 `random_state`, `sklearn_version`, `config_version`.
@@ -289,6 +295,12 @@ Zdarzenia z cyklem życia (D6, D7). **Jedno otwarte zdarzenie na urządzenie × 
 (K0-U1). Zamknięcie z histerezą (D7; trend – K0-U2), powód w `details.close_reason`. Pochodzenie w kolumnie `source`
 (`live` / `replay`, odpowiedź 7). **Przebieg wsteczny liczy zakres od nowa** (W1 review k2, wariant a): usuwa wiersze zakresu
 w `anomaly_scores`, `trend_daily`, `events` (obu pochodzeń) i wstawia wyliczone – indeks „jedno otwarte” obejmuje oba pochodzenia.
+Warunki (K2R-U1, E5-k4): odmowa, gdy w zakresie są wiersze `live` (nadpisanie tylko z `--overwrite-live`, liczba w logu); zawsze
+odmowa przy zdarzeniu z `acknowledged_at` i przy zdarzeniu trwającym w chwili `--from`. Zdarzenie otwarte przez przebieg wsteczny
+„do dziś” pętla aktualizuje i zamyka w tym samym wierszu (`source` zostaje `replay` = pochodzenie otwarcia). Pierwszy start
+usługi bez stanu nadrabia historię sam: minuty starsze niż godzina mają `source = replay`.
+Progi diagnostyki danych (D10): **od 5 min** bez danych z PLC, **od 30 min** biegu jałowego w pracy, błędy licznika > 1 % pełnej
+doby (86 400 s, także w dobie trwającej – K3R-U1).
 
 | Kolumna | Typ | Opis |
 | --- | --- | --- |
@@ -304,6 +316,14 @@ w `anomaly_scores`, `trend_daily`, `events` (obu pochodzeń) i wstawia wyliczone
 | acknowledged_at | TIMESTAMPTZ NULL | potwierdzenie – etap 6/7 |
 | source | TEXT | `live` / `replay` |
 | config_version | TEXT | wersja configu oceny stanu |
+
+### `condition_state` (019, E5-k4)
+
+Tabela techniczna usługi (jak `data_windows` – poza listą tabel w CLAUDE.md): stan śledzenia na urządzenie × `tracker`
+(rodzaj zdarzenia albo `pump_minutes` – znacznik przetworzonych minut pompy). Kolumny: `last` (ISO: ostatnia przetworzona minuta
+albo doba), `streak` i `streak_since` (ciąg w toku – np. 40 z 60 minut poza progiem IF), `note` (np. przyczyna braku danych z PLC),
+`updated_at`. Po restarcie usługa odtwarza stan z tej tabeli i z otwartych zdarzeń – ponowne przetworzenie zapasu minut nie
+dubluje zdarzeń i nie podwaja liczników (W4, W5 review k3). Przebieg wsteczny kasuje stan i liczy od nowa.
 
 ### `chat_log`
 

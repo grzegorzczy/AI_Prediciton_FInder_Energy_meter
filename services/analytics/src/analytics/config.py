@@ -52,6 +52,7 @@ class AnalyticsConfig:
     fingerprint: str              # skrót progów i configu zakładu – zapisywany przy wynikach (zmiana bez recompute = WARNING)
     condition: dict[str, ConditionConfig]   # etap 5: ocena stanu (pompa) – progi, trend, Isolation Forest
     condition_version: str        # skrót bloków `condition` i `data_diagnostics` (osobny od `fingerprint` energii)
+    plc: tuple[str, str] | None = None   # etap 5, D10: (id PLC, metryka stanu łącza) – diagnostyka „brak danych z PLC”
 
 
 def _thresholds(dev: Any, source: str, where: str) -> DeviceThresholds:
@@ -132,8 +133,10 @@ def load_config_dicts(devices_raw: Any, site_raw: Any) -> AnalyticsConfig:
         condition = load_conditions(devices_raw, site.timezone)
     except (TypeError, AttributeError, KeyError) as exc:      # zła struktura (lista zamiast słownika itp.)
         raise ConfigError(f"nieprawidłowa struktura configu: {exc!r}") from exc
+    plc = devices_raw.get("plc")
+    link = (str(plc["id"]), str(plc.get("link_metric") or "link_status")) if isinstance(plc, dict) and plc.get("id") else None
     return AnalyticsConfig(devices, site, fingerprint(devices_raw, site_raw), condition,
-                           condition_fingerprint(devices_raw, site_raw))
+                           condition_fingerprint(devices_raw, site_raw), link)
 
 
 def load_config(devices_path: str | Path, site_path: str | Path) -> AnalyticsConfig:

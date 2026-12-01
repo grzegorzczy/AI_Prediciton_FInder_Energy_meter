@@ -13,7 +13,7 @@ from dbtools import METER, role_connect, seed_devices
 
 PUMP = "sim_pump_p101"
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
-TABLES = ("anomaly_scores", "anomaly_models", "trend_daily", "events")
+TABLES = ("anomaly_scores", "anomaly_models", "trend_daily", "events", "condition_state")
 
 
 def seed(conn):
@@ -106,6 +106,8 @@ def test_one_open_event_per_device_and_kind_escalation_in_the_same_row(admin):
     ("trend_daily", trend(metric="noise"), "trend_daily_metric_check"),
     ("trend_daily", trend(r2=1.5), "trend_daily_r2_check"),
     ("anomaly_models", model(train_to=date(2026, 9, 5)), "anomaly_models_window"),
+    ("condition_state", dict(device_id=PUMP, tracker="noise", streak=0), "condition_state_tracker_check"),
+    ("condition_state", dict(device_id=PUMP, tracker="anomaly", streak=-1), "condition_state_streak_check"),
     ("anomaly_models", model(features=[]), "anomaly_models_features_check"),
     ("anomaly_models", model(quantile=1.0), "anomaly_models_quantile_check"),
 ])
@@ -168,7 +170,9 @@ def test_analytics_writes_condition_tables_reads_the_pump_and_only_appends_model
         insert(an, "trend_daily", trend())
         ev = insert(an, "events", event())
         an.execute("UPDATE events SET closed_at = %s WHERE id = %s", (T0 + timedelta(hours=1), ev[0]))
-        for table in ("anomaly_scores", "trend_daily", "events"):                     # przebieg wsteczny: zakres od nowa
+        an.execute("INSERT INTO condition_state (device_id, tracker, last, streak) VALUES (%s, 'pump_minutes', %s, 0) "
+                   "ON CONFLICT (device_id, tracker) DO UPDATE SET last = EXCLUDED.last", (PUMP, T0.isoformat()))
+        for table in ("anomaly_scores", "trend_daily", "events", "condition_state"):  # przebieg wsteczny: zakres od nowa
             an.execute(f"DELETE FROM {table}")
         for statement in ("UPDATE anomaly_models SET threshold = 0", "DELETE FROM anomaly_models",
                           "INSERT INTO measurements (time, device_id, metric, value, unit, source) "
@@ -186,7 +190,7 @@ def test_reader_reads_condition_tables_but_cannot_write_even_without_the_read_on
             reader.execute(f"SELECT count(*) FROM {table}").fetchone()
         reader.execute("SET default_transaction_read_only = off")
         for statement in ("UPDATE events SET acknowledged_at = now()", "DELETE FROM events", "DELETE FROM anomaly_scores",
-                          "DELETE FROM trend_daily", "DELETE FROM anomaly_models",
+                          "DELETE FROM trend_daily", "DELETE FROM anomaly_models", "DELETE FROM condition_state",
                           f"INSERT INTO events (device_id, category, kind, severity, opened_at, updated_at, message, config_version) "
                           f"VALUES ('{PUMP}', 'machine', 'anomaly', 'info', now(), now(), 'x', 'x')"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):

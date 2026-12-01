@@ -528,8 +528,9 @@ wiadomości w locie wrócą przy wznowieniu). Po stopie strażnika: usunąć prz
 
 ## Analityka energii – usługa `analytics` (etap 4, od E4-k4)
 
-Kontener `aip-analytics` (128 MiB, konto bazy `app_analytics`: odczyt danych, zapis tylko do `energy_state_1m`, `energy_daily`,
-`tariffs`). Co 60 s liczy minuty starsze niż 2 min i przelicza ostatnie 2 h; pierwszy start liczy całą historię. Config:
+Kontener `aip-analytics` (256 MiB od etapu 5 – D9; konto bazy `app_analytics`: odczyt danych, zapis tylko do tabel analityki:
+`energy_state_1m`, `energy_daily`, `tariffs`, od etapu 5 także `anomaly_models`, `anomaly_scores`, `trend_daily`, `events`,
+`condition_state`). Co 60 s liczy minuty starsze niż 2 min i przelicza ostatnie 2 h; pierwszy start liczy całą historię. Config:
 `config/devices.yaml` (blok `analytics` – progi stanów) i `config/site.yaml` (kalendarz, dni wolne, taryfa). Sprawdzenie configu
 bez bazy: `docker compose run --rm --no-deps analytics python -m analytics.config --check`.
 
@@ -548,6 +549,18 @@ bez bazy: `docker compose run --rm --no-deps analytics python -m analytics.confi
 - **Kontrola dnia** (niezależna od usługi, z surowych pomiarów): `docs/ops/kontrola-dnia.sql` – polecenie w nagłówku pliku.
 - **Stan:** `docker compose ps analytics` (healthy = pętla żyje; po 5 przebiegach bez wyniku – unhealthy), log:
   `docker compose logs --since 10m analytics` (przebieg: urządzenia, minuty, doby, czas; `BŁĄD: <urządzenie>` przy błędzie).
+- **Ocena stanu (etap 5, od E5-k5):** w tej samej pętli co 5 min – progi drgań i temperatury, szacowana liczba dni do
+  przekroczenia progu (raz na dobę po północy), odchylenie od stanu zdrowego (Isolation Forest uczony przy starcie, ok. 3 s),
+  zdarzenia i diagnostyka danych (log: „ocena stanu: … minut, … wyników IF, … dób trendu, … zmian zdarzeń”). Pierwszy start
+  nadrabia historię od pierwszej minuty pompy (porcjami po dobie). Przeliczenie od daty po zmianie progów (osobny proces; pętla
+  w tym czasie pomija ocenę stanu – blokada):
+  `docker compose run --rm analytics python -m analytics.main condition-replay --from 2026-09-05T00:00:00+02:00`
+  – odmawia, gdy w zakresie są wyniki policzone na żywo (wtedy świadomie `--overwrite-live`), zawsze przy zdarzeniu
+  potwierdzonym albo trwającym w chwili `--from` (kod wyjścia 3 i powód w logu).
+  Na czas przebiegu dodatkowe 256 MiB ponad sumę limitów stałych usług (drugi kontener `analytics`). Przerwany przebieg
+  (Ctrl-C, błąd) zostawia pętli punkt startu na `--from` – dokończy go sama. Dane spóźnione (np. zaległa kolejka brokera po
+  awarii bazy) ocena minut pompy podejmie po ich nadejściu; „brak danych z PLC” w czasie awarii bazy zostaje jako zdarzenie
+  (w bazie danych wtedy nie było).
 
 ## Źródła pobierania (przygotowanie instalacji offline, etap 7)
 
@@ -557,7 +570,9 @@ Pakiety z PyPI: `psycopg[binary]==3.3.9` (+ `psycopg-binary==3.3.9`, `typing_ext
 dla testów dodatkowo `paho-mqtt==2.2.0`, `PyYAML==6.0.4`, `pytest==9.2.0` (+ `iniconfig==2.3.1`,
 `packaging==26.3`, `pluggy==1.7.0`, `Pygments==2.21.0`); testy collectora dodają `pymodbus==3.16.2`. Obraz `collector`
 (`pip freeze`, 23.11.2026): `pymodbus==3.16.2`, `paho-mqtt==2.2.0`, `PyYAML==6.0.4` (bez zależności pośrednich). Obraz `ingest`:
-`paho-mqtt==2.2.0`, `psycopg==3.3.9`, `psycopg-binary==3.3.9`, `PyYAML==6.0.4`, `typing_extensions==4.16.0`.
+`paho-mqtt==2.2.0`, `psycopg==3.3.9`, `psycopg-binary==3.3.9`, `PyYAML==6.0.4`, `typing_extensions==4.16.0`. Obraz `analytics`
+od etapu 5 dodatkowo `numpy==2.1.3`, `scipy==1.14.1`, `scikit-learn==1.5.2` (z zależnościami `joblib`, `threadpoolctl`; obraz
+ok. 413 MB zamiast 136 MB).
 Instalacja offline: `docker save`/`docker load`
 obrazów i wheelhouse (`pip download`) tych samych wersji.
 

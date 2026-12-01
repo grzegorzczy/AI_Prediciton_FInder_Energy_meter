@@ -47,12 +47,17 @@ def train_window(cfg: Anomaly, timezone: ZoneInfo) -> tuple[datetime, datetime]:
     return a.astimezone(ZoneInfo("UTC")), b.astimezone(ZoneInfo("UTC"))
 
 
-def expected_minutes(rows: Sequence[PumpMinute], train_minutes: int, start: datetime, end: datetime) -> int:
-    """Oczekiwane minuty okna nauki (K0-U4): minuty do oceny + minuty bez wiersza (mogły być pracą – nie wiemy).
-    Po retencji `pump_1m` (1 rok) wierszy nie ma wcale, więc pokrycie spada do 0 i model jest niedostępny."""
+def expected_minutes(rows: Sequence[PumpMinute], train_minutes: int, start: datetime, end: datetime,
+                     need: Sequence[str] = ()) -> int:
+    """Oczekiwane minuty okna nauki (K0-U4, D6 review k3): minuty użyte do nauki (`train_minutes` – minuty do oceny z pełną
+    medianą) + minuty, które mogły być pracą, a nie mają danych: bez wiersza, bez próbek obrotów albo praca z brakiem którejś
+    wielkości `need` (błąd komunikacji czujnika). Po retencji `pump_1m` (1 rok) wierszy nie ma wcale – pokrycie 0, model
+    niedostępny."""
     total = int((end - start) / timedelta(minutes=1))
-    present = sum(1 for r in rows if start <= r.bucket < end)
-    return train_minutes + (total - present)
+    inside = [r for r in rows if start <= r.bucket < end]
+    unknown = sum(1 for r in inside if r.state == "unknown")
+    incomplete = sum(1 for r in inside if r.state == "run" and any(r.values.get(f) is None for f in need))
+    return train_minutes + (total - len(inside)) + unknown + incomplete
 
 
 def feature_matrix(minutes: Sequence[EvalMinute], features: Sequence[str]) -> tuple[list[EvalMinute], np.ndarray]:

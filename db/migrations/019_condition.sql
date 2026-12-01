@@ -127,10 +127,27 @@ CREATE INDEX events_opened_at ON events (opened_at DESC);
 CREATE INDEX events_closed_at ON events (closed_at DESC) WHERE closed_at IS NOT NULL;                   -- „Alarmy”: zamknięte
 COMMENT ON TABLE events IS 'Etap 5: zdarzenia stanu maszyn i diagnostyki danych z cyklem życia (usługa analytics).';
 
+-- Stan śledzenia zdarzeń (k4; W4, W5 review k3): ostatnia przetworzona minuta albo doba i ciąg w toku (np. 40 z 60 minut poza
+-- progiem IF) na urządzenie × śledzenie. Bez tego ponowne przetworzenie zapasu minut po restarcie mogłoby otworzyć zamknięte
+-- zdarzenie albo podwoić liczniki. `tracker`: rodzaj zdarzenia albo `pump_minutes` (znacznik przetworzonych minut pompy).
+-- Tabela techniczna usługi (jak data_windows) – Grafana jej nie pokazuje; przebieg wsteczny kasuje stan i liczy od nowa.
+CREATE TABLE condition_state (
+    device_id     TEXT         NOT NULL REFERENCES devices (device_id),
+    tracker       TEXT         NOT NULL CHECK (tracker IN ('vibration', 'temperature', 'trend', 'anomaly', 'model_unavailable',
+                                                           'plc_offline', 'meter_errors', 'idle_waste', 'pump_minutes')),
+    last          TEXT,                                  -- ISO: minuta UTC (2026-12-01T09:00:00+00:00) albo doba (2026-12-01)
+    streak        INTEGER      NOT NULL DEFAULT 0 CHECK (streak >= 0),
+    streak_since  TEXT,                                  -- początek ciągu w toku (ISO)
+    note          TEXT,                                  -- np. przyczyna braku danych z PLC na początku ciągu
+    updated_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    PRIMARY KEY (device_id, tracker)
+);
+COMMENT ON TABLE condition_state IS 'Etap 5: stan śledzenia zdarzeń usługi analytics (techniczna; odtwarzanie po restarcie).';
+
 -- Uprawnienia: analytics czyta dane pompy (D3) i zapisuje tylko własne tabele; DELETE tylko tam, gdzie przebieg wsteczny liczy
 -- zakres od nowa (wariant a); modele – tylko dopisywanie (nowa wersja = nowy wiersz). Reader tylko czyta.
 GRANT SELECT ON pump_1m, pump_1m_calc TO app_analytics;
-GRANT SELECT, INSERT, UPDATE, DELETE ON anomaly_scores, trend_daily, events TO app_analytics;
+GRANT SELECT, INSERT, UPDATE, DELETE ON anomaly_scores, trend_daily, events, condition_state TO app_analytics;
 GRANT SELECT, INSERT ON anomaly_models TO app_analytics;
 GRANT USAGE, SELECT ON SEQUENCE events_id_seq TO app_analytics;
-GRANT SELECT ON anomaly_scores, anomaly_models, trend_daily, events TO app_reader;
+GRANT SELECT ON anomaly_scores, anomaly_models, trend_daily, events, condition_state TO app_reader;

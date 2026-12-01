@@ -93,10 +93,10 @@ def _seen(track: Track, key: Any) -> bool:
 
 
 def _mark_last(track: Track) -> None:
-    """`Track.last` zapisany w otwartym zdarzeniu (W5 review k3) – po restarcie `Track.restore`."""
-    if track.open is not None and track.last is not None and track.open.details.get("last") != track.last.isoformat():
+    """`Track.last` w otwartym zdarzeniu (W5 review k3) – tylko gdy zdarzenie i tak się zmieniło (D5 review k4: bez zapisu co
+    przebieg); usługa trzyma stan w `condition_state`, `details.last` służy odtworzeniu z samego zdarzenia (`Track.restore`)."""
+    if track.open is not None and track.last is not None and any(e is track.open for e in track.changed):
         track.open.details["last"] = track.last.isoformat()
-        track.touch(track.open)
 
 
 def _finite(x: float | None) -> float | None:
@@ -222,7 +222,8 @@ def track_trend(track: Track, results: Iterable[tuple[TrendResult, datetime]], c
         if ev is None:
             if lvl:
                 ev = _open(track, Event(cfg.device_id, "trend", lvl, at, at, "", r.days_to_target,
-                                        t.alarm_lower_days if lvl == "alarm" else t.warn_upper_days, "d", source=source),
+                                        t.alarm_lower_days if lvl == "alarm" else t.warn_upper_days, "d",
+                                        {"opened_day": r.local_day.isoformat()}, source=source),
                            r.days_to_target)
                 _trend_details(ev, r)
             continue
@@ -247,6 +248,7 @@ def track_trend(track: Track, results: Iterable[tuple[TrendResult, datetime]], c
 
 
 def _trend_details(ev: Event, r: TrendResult) -> None:
+    ev.details["local_day"] = r.local_day.isoformat()                 # K3R-U4: doba, z której policzono (otwarcie 00:00 następnej)
     ev.details["latest"] = {"local_day": r.local_day.isoformat(), "days_to_target": r.days_to_target,
                             "days_lower": r.days_lower, "days_upper": _finite(r.days_upper),
                             "upper_open": r.days_upper == float("inf"),
@@ -379,7 +381,8 @@ def track_meter(track: Track, days: Iterable[MeterDay], device_id: str, diag: Di
         if share > diag.meter_error_share_max:
             if ev is None:
                 _open(track, Event(device_id, "meter_errors", "warning", d.observed_at, d.observed_at,
-                                   "", share, diag.meter_error_share_max, "share", {}, source=source), share)
+                                   "", share, diag.meter_error_share_max, "share", {"opened_day": d.local_day.isoformat()},
+                                   source=source), share)
                 ev = track.open
             elif share > ev.value_worst:
                 ev.value_worst, ev.updated_at = share, max(ev.updated_at, d.observed_at)

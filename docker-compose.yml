@@ -323,8 +323,10 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    mem_limit: 128m
-    memswap_limit: 128m
+    # etap 5 (D9, decyzja Grzegorza 1.12): 128 -> 256 MiB – scikit-learn i nauka Isolation Forest przy starcie (pomiar wstępny:
+    # szczyt cgroup 135 MiB); ocena stanu co 5 min w tej samej pętli
+    mem_limit: 256m
+    memswap_limit: 256m
     healthcheck:
       # "pętla żyje", a nie "baza działa" (U4, jak ingest); znacznik odświeżany także w długim przebiegu historii
       test: ["CMD", "python", "-m", "analytics.health"]

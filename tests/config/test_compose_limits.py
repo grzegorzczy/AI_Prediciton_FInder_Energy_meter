@@ -37,8 +37,13 @@ def test_memory_limits_sum_fits_the_budget():
     # usługi z profilem (np. simulator-tools, E3-k5) uruchamia się jednorazowo, nie działają stale
     total = sum(mib(svc["mem_limit"]) for svc in services().values() if not svc.get("profiles"))
     # 16 GB komputera, smartWARE ok. 0,4-1 GB. Etap 4: +128 MiB aip-analytics (zatwierdzone w e4-k0-review: stałe usługi 2 624 MiB,
-    # do tego jednorazowy migrate 64 MiB)
-    assert total <= 2688, total
+    # do tego jednorazowy migrate 64 MiB). Etap 5 (D9, Grzegorz 1.12): aip-analytics 128 -> 256 MiB, suma 2 816 MiB
+    assert total <= 2816, total
     tools = sum(mib(svc["mem_limit"]) for svc in services().values() if svc.get("profiles"))
     # w czasie jednorazowego wgrywania historii (E3-k5) +128 MiB ponad budżet stałych usług – do decyzji (raport e3-k5)
-    assert total + tools <= 2688 + 128, total + tools
+    assert total + tools <= 2816 + 128, total + tools
+
+
+def test_analytics_limit_for_isolation_forest():
+    svc = services()["analytics"]
+    assert svc["mem_limit"] == "256m" and svc["memswap_limit"] == "256m"      # D9 (etap 5)
