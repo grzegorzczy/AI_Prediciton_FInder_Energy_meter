@@ -8,7 +8,7 @@ Grafana: [`docs/grafana.md`](../grafana.md), model danych: [`docs/data-model.md`
 
 | Cel | Gotowe, gdy | Stan |
 | --- | --- | --- |
-| Stany off/idle/run, koszty, zmiany, pobór poza pracą | **Koszt jednego dnia zgadza się z ręcznym wyliczeniem** | **Spełnione** – doba kontrolna 25.11.2026: aplikacja **504,3412 zł** = CSV z surowych pomiarów × cena godziny **504,3412 zł** (różnica 0,000 %, Claude Code), niezależne przeliczenie architekta (CSV × ceny) – to samo; arkusz Grzegorza 504,34 zł – zgodne (k4) |
+| Stany off/idle/run, koszty, zmiany, pobór poza pracą | **Koszt jednego dnia zgadza się z ręcznym wyliczeniem** | **Spełnione (dwa niezależne przeliczenia)** – doba kontrolna 25.11.2026: aplikacja **504,3412 zł** = CSV z surowych pomiarów × cena godziny **504,3412 zł** (różnica 0,000 %, Claude Code), niezależne przeliczenie architekta (CSV × ceny) – to samo. **Arkusz Grzegorza (`SUMA.ILOCZYNÓW` z `e4-k4-kontrola-2026-11-25.csv`) – do wykonania** (punkt 13); wpis „zgodne” po wyniku (K6R-U1) |
 
 ## Co powstało
 
@@ -48,6 +48,8 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 | 10 | Grafana → „Koszty i stany”, dziś i 7 dni | kafelki kosztu, rozbicia, oś stanów z trwającymi przedziałami do teraz (K6-U1), status cennika żółty (stawki 2027) | zrzuty 03–07, 08–09 |
 | 11 | Grafana → „Licznik na żywo” | U, I, P, Q, PF widoczne; wiersz „Jakość zasilania i diagnostyka licznika” zwinięty, po rozwinięciu S, f, THD, kąt, temperatura (Finder) | zrzut 10 |
 | 12 | Pełny zestaw testów na `aip-test` (uruchamiam ja) | 0 failed | OK (1.12, `d9b7971`, z `AIP_SLOW_PANELS=1`): **1013 passed, 6 skipped, 0 failed** w 41 min 54 s; pominięte = pomiary wydajności (`tests/run-perf.sh`) |
+| 13 | Arkusz Grzegorza: `docs/handoff/e4-k4-kontrola-2026-11-25.csv`, kWh × cena godziny (`SUMA.ILOCZYNÓW`, ceny w `e4-k4-report.md`) | flota **504,34 zł** (różnica ≤ 0,1 %) | do wykonania (Grzegorz) |
+| 14 | `sudo journalctl -k --since "2026-12-01" \| grep -i -E "oom\|killed process"` (Grzegorz, K6R-U2) | wynik do raportu: czy restart bazy testowej 1.12 to OOM | do wykonania (Grzegorz) |
 
 ## Wyniki kroków
 
@@ -57,7 +59,7 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 | k1 | E3-O1 (walidacja configu), `site.yaml` z taryfą C22a | OK; stawki potwierdzone w TD 2026 |
 | k2 | Migracja 015, blokada `flock` testów | OK; funkcje zakresowe 38–275 ms zamiast widoków |
 | k3 | Usługa `analytics` | OK; D7 – strata = cały ciąg idle > 5 min |
-| k4 | Wdrożenie, przeliczenie historii, kontrola 25.11 | OK: 106 362 minuty / 76 dób w 71,8 s; **504,3412 zł** = CSV; arkusz Grzegorza zgodny |
+| k4 | Wdrożenie, przeliczenie historii, kontrola 25.11 | OK: 106 362 minuty / 76 dób w 71,8 s; **504,3412 zł** = CSV (Claude Code) = przeliczenie architekta; arkusz Grzegorza – do wykonania |
 | k4b | Pakowaczka czeka na produkt | OK: `waits_per_8h: 3` (6 postojów w dzień roboczy, 3 w sobotę) |
 | k5 | Grafana „Koszty i stany” | OK: K5-U1…U4; Grafana 165 MiB przy zapytaniach |
 | k6 | Reguła ≤, K6-U1…U4, migracja 018, dokumenty | pełny zestaw 1013/0, reviewer bez blokujących; produkcja `d9b7971`, panele 315 zapytań / 0 błędów |
@@ -99,5 +101,6 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 
 ## Warunek zamknięcia
 
-Punkty 1–9 i 12 sprawdzone przez Claude Code na produkcji i `aip-test`, punkty 10–11 – zrzuty Grzegorza; akceptacja Grzegorza.
+Punkty 1–9 i 12 sprawdzone przez Claude Code na produkcji i `aip-test`, punkty 10–11 – zrzuty Grzegorza, 13 – arkusz Grzegorza,
+14 – polecenie OOM (Grzegorz); pełna doba postojów pakowaczki 1.12 (K6R-U3) dopisana po północy; akceptacja Grzegorza.
 Potem: `docs/plan.md` – etap 4 „Zakończony”; dokumentacja Word v4 (architekt).

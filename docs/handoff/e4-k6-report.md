@@ -147,6 +147,7 @@ Do zrobienia po zrzutach:
 - odczyt szczytu pamięci Grafany;
 - Twoja akceptacja checklisty `etap-4.md`.
 
-Kontrola 25.11 w arkuszu: wynik 504,34 zł już podałeś w k4 i jest w kryterium etapu.
+Kontrola 25.11 w arkuszu – **do wykonania** (sprostowanie po review K6R-U1: arkusza jeszcze nie liczyłeś; kryterium do tego czasu
+potwierdzają dwa niezależne przeliczenia – moje i architekta).
 
 Czekam na review, zrzuty i akceptację.
