@@ -48,6 +48,12 @@ calendar:
     - "2027-12-25"
     - "2027-12-26"
 
+# Diagnostyka danych (etap 5, D10): zdarzenia o torze danych, NIE o stanie maszyny (błąd komunikacji ≠ anomalia).
+diagnostics:
+  plc_offline_after_min: 5         # PLC offline (link_status ≠ 0 albo brak danych) dłużej niż 5 min
+  meter_error_share_max: 0.01      # udział sekund błędu licznika > 1 % doby (E2-PLC1, K0-D3) – wracamy do przewodu RS485
+  idle_waste_info_after_min: 30    # bieg jałowy w czasie pracy dłużej niż 30 min – Informacja
+
 # Taryfa (D8–D10): koszt ZMIENNY energii NETTO = suma składników × kWh (bez VAT i opłat stałych: handlowej, składnika stałego
 # stawki sieciowej, abonamentowej, przejściowej). Typ dnia: workday (pn–pt bez świąt), saturday, sunday_holiday.
 # Godziny stref – pełne godziny lokalne [od, do). Klucze składników po angielsku (K0-U3), etykiety po polsku (Grafana).

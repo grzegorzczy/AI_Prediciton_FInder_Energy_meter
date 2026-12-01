@@ -1,4 +1,5 @@
-"""Config analityki: progi stanów urządzeń (blok `analytics` w config/devices.yaml, D5) i dane zakładu (config/site.yaml, D6–D10).
+"""Config analityki: progi stanów urządzeń (blok `analytics` w config/devices.yaml, D5) i dane zakładu (config/site.yaml, D6–D10);
+od etapu 5 także ocena stanu maszyn (blok `condition` przy pompie, sekcja `diagnostics` zakładu – condition_config.py).
 
 Usługa nie startuje z błędnym configiem (D13, E3-O1): każdy błąd = ConfigError z miejscem.
 Sprawdzenie bez bazy:  python -m analytics.config --check [--devices config/devices.yaml] [--site config/site.yaml] [--today YYYY-MM-DD]
@@ -10,7 +11,7 @@ import hashlib
 import json
 import sys
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from .calendar import SiteCalendar, load_calendar
+from .condition_config import ConditionConfig, Diagnostics, condition_fingerprint, load_conditions, load_diagnostics
 from .errors import ConfigError, integer, need, no_unknown, number
 from .tariff import Tariff, coverage_warnings, load_tariff
 
@@ -40,6 +42,7 @@ class Site:
     timezone: ZoneInfo
     calendar: SiteCalendar
     tariff: Tariff
+    diagnostics: Diagnostics      # etap 5, D10: progi zdarzeń „diagnostyka danych”
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,8 @@ class AnalyticsConfig:
     devices: dict[str, DeviceThresholds]
     site: Site
     fingerprint: str              # skrót progów i configu zakładu – zapisywany przy wynikach (zmiana bez recompute = WARNING)
+    condition: dict[str, ConditionConfig]   # etap 5: ocena stanu (pompa) – progi, trend, Isolation Forest
+    condition_version: str        # skrót bloków `condition` i `diagnostics` (osobny od `fingerprint` energii)
 
 
 def _thresholds(dev: Any, source: str, where: str) -> DeviceThresholds:
@@ -94,13 +99,13 @@ def load_devices(raw: Any) -> dict[str, DeviceThresholds]:
 
 
 def load_site(raw: Any) -> Site:
-    no_unknown(raw, {"site", "timezone", "calendar", "tariff"}, "site.yaml")
+    no_unknown(raw, {"site", "timezone", "calendar", "tariff", "diagnostics"}, "site.yaml")
     try:
         zone = ZoneInfo(str(need(raw, "timezone", "site.yaml")))
     except (ZoneInfoNotFoundError, ValueError):
         raise ConfigError(f"site.yaml: nieznana strefa czasowa {raw.get('timezone')!r}") from None
     return Site(str(need(raw, "site", "site.yaml")), zone, load_calendar(need(raw, "calendar", "site.yaml")),
-                load_tariff(need(raw, "tariff", "site.yaml")))
+                load_tariff(need(raw, "tariff", "site.yaml")), load_diagnostics(need(raw, "diagnostics", "site.yaml")))
 
 
 def _read(path: str | Path) -> Any:
@@ -114,7 +119,9 @@ def _read(path: str | Path) -> Any:
 def fingerprint(devices_raw: dict, site_raw: dict) -> str:
     blocks = {d["id"]: d.get("analytics") for d in (devices_raw.get("devices") or []) +
               list((devices_raw.get("simulator") or {}).get("devices") or []) if isinstance(d, dict) and "analytics" in d}
-    text = json.dumps({"devices": blocks, "site": site_raw}, sort_keys=True, ensure_ascii=False, default=str)
+    # etap 5: `diagnostics` (progi zdarzeń) nie wpływa na koszty – poza skrótem wyników energii (bez fałszywego „config zmieniony”)
+    site = {k: v for k, v in site_raw.items() if k != "diagnostics"} if isinstance(site_raw, dict) else site_raw
+    text = json.dumps({"devices": blocks, "site": site}, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
@@ -122,9 +129,11 @@ def load_config_dicts(devices_raw: Any, site_raw: Any) -> AnalyticsConfig:
     try:
         devices = load_devices(devices_raw)
         site = load_site(site_raw)
+        condition = load_conditions(devices_raw, site.timezone)
     except (TypeError, AttributeError, KeyError) as exc:      # zła struktura (lista zamiast słownika itp.)
         raise ConfigError(f"nieprawidłowa struktura configu: {exc!r}") from exc
-    return AnalyticsConfig(devices, site, fingerprint(devices_raw, site_raw))
+    return AnalyticsConfig(devices, site, fingerprint(devices_raw, site_raw), condition,
+                           condition_fingerprint(devices_raw, site_raw))
 
 
 def load_config(devices_path: str | Path, site_path: str | Path) -> AnalyticsConfig:
@@ -149,6 +158,17 @@ def main(argv: list[str] | None = None) -> int:
     for dev in cfg.devices.values():
         print(f"  {dev.device_id} ({dev.source}): {dev.calendar}, off < {dev.off_below_w:g} W, run >= {dev.run_above_w:g} W"
               + (f", strata idle po {dev.idle_waste_after_min} min" if dev.idle_waste_after_min else ""))
+    diag = cfg.site.diagnostics
+    print(f"  diagnostyka danych: PLC offline > {diag.plc_offline_after_min} min, błędy licznika > {diag.meter_error_share_max:.1%} doby, "
+          f"bieg jałowy w pracy > {diag.idle_waste_info_after_min} min")
+    for c in cfg.condition.values():
+        t, a = c.trend, c.anomaly
+        print(f"  {c.device_id} – ocena stanu ({c.norm}): drgania {c.vibration.warn:g} / {c.vibration.crit:g} mm/s, "
+              f"łożysko {c.temperature.warn:g} / {c.temperature.crit:g} °C; mediana {c.evaluation.median_window_min} min pracy, "
+              f"bez {c.evaluation.warmup_skip_min} min od startu; trend {t.window_days} dób (min. {t.min_days}), "
+              f"Alarm: dolna granica ≤ {t.alarm_lower_days:g} dni, Ostrzeżenie: górna ≤ {t.warn_upper_days:g} dni; "
+              f"IF: nauka {a.train_from}…{a.train_to - timedelta(days=1)}, kwantyl {a.quantile:g}, cechy {', '.join(a.features)}")
+    print(f"  wersja configu oceny stanu: {cfg.condition_version}")
     for warning in coverage_warnings(cfg.site.tariff, cfg.site.calendar, today):
         print(f"UWAGA: {warning}")
     return 0

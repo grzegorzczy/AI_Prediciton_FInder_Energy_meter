@@ -163,3 +163,21 @@ simulator:
       model: { type: pump, schedule: shifts, speed_rpm: 2950, flow_m3_h: 40, current_a: 21,
                vibration_good_mm_s: 1.1, vibration_end_mm_s: 7.0, bearing_good_c: 52, bearing_end_c: 78,
                warmup_tau_min: 25, cooldown_tau_min: 40 }
+      # Etap 5 (e5-decyzje.md, decyzje Grzegorza 1.12.2026): ocena stanu – progi, trend do progu, odchylenie od stanu zdrowego.
+      # Progi dla PRAWDZIWEJ pompy – z DTR producenta i normy dla jej klasy (etap 7); tu demo na pompie 11 kW (klasa I < 15 kW).
+      condition:
+        norm: "ISO 10816-1 (ISO 20816-1), klasa I – maszyny do ok. 15 kW"
+        evaluation: { warmup_skip_min: 30, median_window_min: 15 }   # D3: bez 30 min od startu (τ 25 min); D6: mediana 15 min pracy
+        vibration: { warn_mm_s: 1.8, crit_mm_s: 4.5 }                # D1: granice stref B/C i C/D, mm/s RMS
+        temperature: { warn_c: 70, crit_c: 85 }                      # D2: łożysko toczne (prawdziwa maszyna – DTR)
+        events: { close_ratio: 0.9, close_after_min: 60 }            # D7, K0-U1: zamknięcie < 90 % progu ostrzeżenia przez 60 min pracy
+        # D4: mediana dobowa drgań, ln liniowo, 14 dób pracy; „szacowana liczba dni (kalendarzowych) do przekroczenia” progu
+        # vibration.crit z przedziałem 80 % (bootstrap reszt), co najmniej ± max(10 % liczby dni, 1 doba) (P5, Grzegorz 1.12);
+        # zamknięcie zdarzeń z trendu: dolna > 15,5 / górna > 33 dni przez 2 obliczenia dobowe (K0-U2)
+        trend: { window_days: 14, min_days: 7, min_eval_minutes: 60, min_r2: 0.8, bootstrap: 2000, interval: 0.8,
+                 min_interval_ratio: 0.1, min_interval_days: 1, alarm_lower_days: 14, warn_upper_days: 30,
+                 close_alarm_lower_days: 15.5, close_warn_upper_days: 33, close_after_runs: 2 }
+        # D5: Isolation Forest – odchylenie od stanu zdrowego; nauka na 30 dobach po montażu łożyska (deterministyczna, bez pliku);
+        # cechy z mediany kroczącej 15 min pracy (pytanie 4 review k0); okno nauki < 90 % minut – IF wyłączony (K0-U4)
+        anomaly: { features: [vibration, bearing_temperature, motor_current, flow, speed], train_from: "2026-09-05", train_days: 30,
+                   min_train_coverage: 0.9, quantile: 0.995, n_estimators: 100, random_state: 0, info_after_min: 60 }
