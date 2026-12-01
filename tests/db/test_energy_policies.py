@@ -11,7 +11,7 @@ import pytest
 from dbtools import MIGRATIONS, admin_connect
 
 AGGREGATES = ("energy_1m", "energy_1h")
-VIEWS = ("energy_1m_calc", "energy_1h_calc", "energy_daily_check")
+VIEWS = ("energy_1m_calc_range(now() - interval '1 day', now())", "energy_1h_calc", "energy_daily_check")      # E4-k6: widok → funkcja
 SPLIT = re.compile(r"^-- migrate: next\s*$", flags=re.MULTILINE)
 
 

@@ -143,6 +143,13 @@ def test_dst_days_have_23_or_25_hours_and_every_minute_has_a_price(site, day, mi
 
 def test_coverage_warnings(site):
     assert coverage_warnings(site.tariff, site.calendar, date(2026, 11, 29)) == []
+    # granica reguły ≤ (D16, review k5): koniec stawek 31.12.2026 – 30 dni przed (1.12) świeci, 31 dni przed (30.11) nie
+    assert coverage_warnings(site.tariff, site.calendar, date(2026, 11, 30)) == []
+    first = coverage_warnings(site.tariff, site.calendar, date(2026, 12, 1))
+    assert any("distribution" in w for w in first) and any("quality" in w for w in first)
+    # lista dni wolnych do 31.12.2027: 1.12.2027 świeci, 30.11.2027 nie
+    assert not any("dni wolne" in w for w in coverage_warnings(site.tariff, site.calendar, date(2027, 11, 30)))
+    assert any("dni wolne" in w for w in coverage_warnings(site.tariff, site.calendar, date(2027, 12, 1)))
     warnings = coverage_warnings(site.tariff, site.calendar, date(2026, 12, 5))
     assert any("distribution" in w for w in warnings) and any("quality" in w for w in warnings)
     late = coverage_warnings(site.tariff, site.calendar, date(2027, 12, 10))

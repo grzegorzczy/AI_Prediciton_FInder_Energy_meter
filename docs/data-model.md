@@ -146,14 +146,15 @@ Osobne agregaty obok `energy_1m` i `energy_1h` (te bez zmian), żeby nie usuwać
 
 Polityki jak dla `energy_1m`/`energy_1h` (odświeżanie 7 dni/1 min i 30 dni/15 min, kompresja po 14 i 60 dniach, retencja 1 rok i bez limitu, czas rzeczywisty).
 **`energy_1h` odtworzony migracją 009 (25.11.2026):** `first(import_first, bucket)` i `last(...)` (oraz dla `export_*`) mają teraz `FILTER (WHERE kolumna IS NOT NULL)`; w migracji 002 godzina, w której pierwsza lub ostatnia minuta nie miała energii (np. cała minuta błędu licznika), dostawała `import_first/last` = NULL. Widoki `energy_1h_calc` i `energy_daily_check` odtworzone z identycznymi definicjami.
-Dla okresu sprzed mapy v2 kolumny metryk v2 to NULL (liczności 0): **brak danych, nie zero**. Widok `reactive_1h_calc` (migracja `008`): przyrost liczników n2 i n4 względem poprzedniego
+Dla okresu sprzed mapy v2 kolumny metryk v2 to NULL (liczności 0): **brak danych, nie zero**. Widok `reactive_1h_calc` (migracja `008`, **usunięty migracją 018 w E4-k6** – dziś funkcja `reactive_1h_calc_range`, te same kolumny): przyrost liczników n2 i n4 względem poprzedniego
 wiaderka z odczytem (`LAG`, reset, `pos_gap_before` i `neg_gap_before`), całka mocy biernej w varh (`reactive_pos_integral_varh`, `reactive_neg_integral_varh` jako moduł),
 `coverage`, `bucket_complete`, rozdzielczość `resolution_varh` (100 varh) i okres próbkowania z `devices.meta`. Nazwy n2 i n4 wg znaku mocy biernej, nie kierunku przepływu (`docs/modbus-map.md`).
-**Ostrzeżenie:** na roku danych `reactive_1h_calc` trwa ok. 20 s (limit `app_reader` 10 s; przyczyny nie ustalono), więc **nie używać go na długich zakresach**: panele Grafany czytają `energy_ext_1h` wprost i liczą przyrost z zapasem 3 dni (jak K6-U4). Widok zostaje dla analityki po wyjaśnieniu.
+**Ostrzeżenie:** na roku danych `reactive_1h_calc` trwa ok. 20 s (limit `app_reader` 10 s; przyczyny nie ustalono), dlatego został zastąpiony funkcją z zakresem czasu (K6-U4) i usunięty (018); panele Grafany czytają `energy_ext_1h` wprost i liczą przyrost z zapasem 3 dni.
 
 ### Widoki pochodne energii (migracja `003_energy_views.sql`)
 
-`energy_1m_calc` i `energy_1h_calc` (urządzenie x wiaderko), `energy_daily_check` (urządzenie x doba lokalna).
+`energy_1m_calc` i `energy_1h_calc` (urządzenie x wiaderko), `energy_daily_check` (urządzenie x doba lokalna). `energy_1m_calc` usunięty
+migracją 018 (E4-k6) – zastępuje go funkcja `energy_1m_calc_range` (te same kolumny i wzory, opis niżej).
 Okres próbkowania i rozdzielczość licznika **nie są stałymi w SQL**: pochodzą z `devices.meta` (`poll_interval_s`, `energy_resolution_wh`;
 ingest synchronizuje je z `config/devices.yaml`). Brak wartości daje NULL, a nie domysł.
 
@@ -236,7 +237,8 @@ z `energy_state_1m` (`device_id`, `state`, `start_time`, `end_time`, `minutes`),
 
 **K6-U4 – `energy_1m_calc_range(p_from, p_to, p_device DEFAULT NULL)`, `reactive_1h_calc_range(…)`** – te same kolumny i wzory co
 widoki `energy_1m_calc` i `reactive_1h_calc`, ale `LAG` liczony tylko w zakresie (z zapasem do ostatniego wiaderka z odczytem
-licznika przed `p_from`). Widoki zostają do zamknięcia etapu 4 (k6), potem usuwane, jeśli nic ich nie używa.
+licznika przed `p_from`). Widoki usunięte migracją **018** (E4-k6, 1.12.2026) po sprawdzeniu, że nic od nich nie zależy; zgodność
+funkcji z dawną definicją widoków sprawdza test (widoki tymczasowe z definicji 003 i 008).
 
 ### `anomaly_scores`
 

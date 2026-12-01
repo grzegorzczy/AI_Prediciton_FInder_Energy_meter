@@ -42,7 +42,7 @@ def rounded(rows):
 
 def viewdefs(conn):
     return {name: conn.execute("SELECT pg_get_viewdef(%s::regclass, true)", (name,)).fetchone()[0]
-            for name in ("energy_1h_calc", "energy_daily_check", "energy_1m_calc")}
+            for name in ("energy_1h_calc", "energy_daily_check")}           # energy_1m_calc usunięty w 018 (E4-k6), 009 go nie zmieniał
 
 
 def test_hourly_rows_are_identical_before_and_after_for_data_without_null_edges(pg, fresh_db, run_migrate, early_dir):

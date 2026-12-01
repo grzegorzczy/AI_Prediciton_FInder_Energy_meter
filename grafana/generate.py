@@ -189,6 +189,7 @@ class Dash:
         self._row_y = 0
         self._row_x = 0
         self._row_h = 0
+        self._target = self.panels         # lista, do której trafiają panele (pulpit albo zwinięty wiersz)
 
     def add(self, panel: dict, w: int, h: int, new_row: bool = False) -> dict:
         if new_row or self._row_x + w > 24:
@@ -199,8 +200,17 @@ class Dash:
         panel["gridPos"] = {"x": self._row_x, "y": self._row_y, "w": w, "h": h}
         self._row_x += w
         self._row_h = max(self._row_h, h)
-        self.panels.append(panel)
+        self._target.append(panel)
         return panel
+
+    def collapsed_row(self, title: str, description: str) -> dict:
+        """Wiersz domyślnie zwinięty (K6-U4): kolejne panele trafiają do row["panels"] (Grafana pokazuje je po rozwinięciu)."""
+        self._target = self.panels
+        row = {"type": "row", "title": title, "description": description, "collapsed": True, "panels": []}
+        self.add(row, 24, 1, new_row=True)
+        self._target = row["panels"]
+        self._row_x = 24                   # następny panel zaczyna nowy rząd pod wierszem
+        return row
 
     def json(self) -> dict:
         return {
@@ -448,13 +458,17 @@ def overview() -> Dash:
 VAR_UNIT = "suffix: var"           # Grafana nie ma jednostki wyświetlającej "var": własny sufiks (K7-V7)
 # metryka, skrót (tytuł kafelka), nazwa wykresu, jednostka, opis, szerokość kafelka
 LIVE = [
-    ("voltage", "Napięcie U", "Napięcie U", "volt", "Napięcie fazowe [V].", 4),
-    ("current", "Prąd I", "Prąd I", "amp", "Prąd [A].", 4),
-    ("active_power", "Moc czynna P", "Moc czynna P", "watt", "Moc czynna P [W]: faktycznie pobierana energia.", 4),
-    ("reactive_power", "Moc bierna Q", "Moc bierna Q", VAR_UNIT, "Moc bierna Q [var].", 3),
-    ("apparent_power", "Moc pozorna S", "Moc pozorna S", "voltamp", "Moc pozorna S [VA] = U × I.", 3),
-    ("power_factor", "Współczynnik mocy PF", "Współczynnik mocy PF", "", "PF = P / S (cos φ przy przebiegach sinusoidalnych), bez jednostki.", 3),
-    ("frequency", "Częstotliwość f", "Częstotliwość f", "hertz", "Częstotliwość sieci [Hz].", 3),
+    ("voltage", "Napięcie U", "Napięcie U", "volt", "Napięcie fazowe [V].", 5),
+    ("current", "Prąd I", "Prąd I", "amp", "Prąd [A].", 5),
+    ("active_power", "Moc czynna P", "Moc czynna P", "watt", "Moc czynna P [W]: faktycznie pobierana energia.", 5),
+    ("reactive_power", "Moc bierna Q", "Moc bierna Q", VAR_UNIT, "Moc bierna Q [var].", 5),
+    ("power_factor", "Współczynnik mocy PF", "Współczynnik mocy PF", "", "PF = P / S (cos φ przy przebiegach sinusoidalnych), bez jednostki.", 4),
+]
+# K6-U4: wielkości spoza modelu symulatora (S, f i mapa v2) – w wierszu „Jakość zasilania i diagnostyka licznika”, domyślnie zwiniętym;
+# Finder widzi je po rozwinięciu (nic nie usunięte).
+LIVE_EXTRA = [
+    ("apparent_power", "Moc pozorna S", "Moc pozorna S", "voltamp", "Moc pozorna S [VA] = U × I.", 4),
+    ("frequency", "Częstotliwość f", "Częstotliwość f", "hertz", "Częstotliwość sieci [Hz].", 4),
 ]
 
 
@@ -491,14 +505,26 @@ def live() -> Dash:
         return (f"{real} UNION ALL SELECT now(), {NOT_SIMULATED}::float8 "
                 f"WHERE {not_simulated(chr(39) + metric + chr(39))} ORDER BY 1")
 
-    for metric, short, title, unit, desc, width in LIVE:
-        d.add(stat(short, f"{title}: ostatnia wartość w oknie. {desc} Licznik symulatora bez tej wielkości: „{NOT_SIMULATED_TEXT}”.",
-                   [target(tile_sql(metric, short, title))], unit=unit, decimals=2,
-                   color_mode="none", mappings=NOT_SIMULATED_MAP), width, 3, new_row=(metric == LIVE[0][0]))
-    for metric, short, title, unit, desc, width in LIVE_V2:
-        d.add(stat(short, f"{title}: ostatnia wartość w oknie. {desc} Licznik symulatora bez tej wielkości: „{NOT_SIMULATED_TEXT}”.",
-                   [target(tile_sql(metric, short, title))], unit=unit, decimals=2,
-                   color_mode="none", no_value=NO_V2, mappings=NOT_SIMULATED_MAP), width, 3, new_row=(metric == LIVE_V2[0][0]))
+    v2_metrics = {item[0] for item in LIVE_V2}
+
+    def tiles(items) -> None:
+        for i, (metric, short, title, unit, desc, width) in enumerate(items):
+            extra = {"no_value": NO_V2} if metric in v2_metrics else {}
+            d.add(stat(short, f"{title}: ostatnia wartość w oknie. {desc} Licznik symulatora bez tej wielkości: „{NOT_SIMULATED_TEXT}”.",
+                       [target(tile_sql(metric, short, title))], unit=unit, decimals=2,
+                       color_mode="none", mappings=NOT_SIMULATED_MAP, **extra), width, 3, new_row=(i == 0))
+
+    def charts(items) -> None:
+        for i, (metric, short, title, unit, desc, width) in enumerate(items):
+            extra = {"min_": 0, "max_": 1} if metric == "power_factor" else {}
+            last = i == len(items) - 1 and len(items) % 2 == 1
+            d.add(timeseries(title, desc + " Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+                             [target(f"SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"{title}\" FROM measurements WHERE $__timeFilter(time) "
+                                     f"AND {DEV} AND metric = '{metric}' GROUP BY 1 ORDER BY 1")], unit=unit, decimals=2,
+                             no_value=CHART_NO_DATA, **extra),
+                  24 if last else 12, 7, new_row=(i == 0))
+
+    tiles(LIVE)
     label = ("CASE metric WHEN 'voltage' THEN 'Napięcie U [V]' WHEN 'current' THEN 'Prąd I [A]' "
              "WHEN 'active_power' THEN 'Moc czynna P [W]' WHEN 'reactive_power' THEN 'Moc bierna Q [var]' "
              "WHEN 'apparent_power' THEN 'Moc pozorna S [VA]' WHEN 'power_factor' THEN 'PF' WHEN 'frequency' THEN 'Częstotliwość f [Hz]' "
@@ -519,15 +545,13 @@ def live() -> Dash:
                 f"Licznik symulatora: wielkości spoza modelu jako „{NOT_SIMULATED_TEXT}”.",
                 [target(values_sql, "table")], decimals=2, no_value=NO_V2, mappings=NOT_SIMULATED_MAP),
           24, 14, new_row=True)   # K8-V3: 11 wierszy bez przewijania
-    charts = [item for item in LIVE] + [item for item in LIVE_V2 if item[0] != "meter_temperature"]      # temperatura: „Stan i diagnostyka”
-    for i, (metric, short, title, unit, desc, width) in enumerate(charts):
-        extra = {"min_": 0, "max_": 1} if metric == "power_factor" else {}
-        last = i == len(charts) - 1 and len(charts) % 2 == 1
-        d.add(timeseries(title, desc + " Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
-                         [target(f"SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"{title}\" FROM measurements WHERE $__timeFilter(time) "
-                                 f"AND {DEV} AND metric = '{metric}' GROUP BY 1 ORDER BY 1")], unit=unit, decimals=2,
-                         no_value=CHART_NO_DATA, **extra),
-              24 if last else 12, 7, new_row=(i == 0))
+    charts(LIVE)
+    # K6-U4: wielkości, których symulator nie ma – w wierszu domyślnie zwiniętym (Finder: rozwiń wiersz)
+    d.collapsed_row("Jakość zasilania i diagnostyka licznika",
+                    "Moc pozorna, częstotliwość, THD, kąt U–I i temperatura licznika – wielkości mierzone tylko przez licznik prawdziwy "
+                    "(Finder, mapa v2); symulator ich nie ma. Domyślnie zwinięty, kliknij tytuł, żeby rozwinąć.")
+    tiles(LIVE_EXTRA + [(m, sh, ti, u, de, 4) for m, sh, ti, u, de, _ in LIVE_V2])          # 6 kafelków × 4 = pełny rząd
+    charts(LIVE_EXTRA + [item for item in LIVE_V2 if item[0] != "meter_temperature"])    # temperatura: wykres w „Stan i diagnostyka”
     return d
 
 
@@ -745,7 +769,7 @@ def energy() -> Dash:
                      unit="suffix: varh", bars=True, span_ms=9000000, decimals=2, min_=0), 12, 8, new_row=True)
     d.add(barchart(f"Energia bierna na dobę: całka i licznik (ostatnie {DAYS_RANGE})",
                    "Energia bierna [varh] w dobie lokalnej: całka mocy biernej (Q > 0 i |Q| przy Q < 0) oraz przyrost liczników n2 (Q > 0) i n4 (Q < 0). "
-                   "Przyrost liczy zapytanie z agregatu godzinnego z zapasem 3 dni wstecz (jak widok reactive_1h_calc, ale bez przeglądania całej historii). "
+                   "Przyrost liczy zapytanie z agregatu godzinnego z zapasem 3 dni wstecz (jak funkcja reactive_1h_calc_range: bez przeglądania całej historii). "
                    "Licznik zmienia stan co 100 varh, a przy Q ≈ −9 var to jeden krok na ok. 11 godzin, więc przyrost dobowy to 0, 100 lub 200: "
                    "brak przyrostu oznacza „brak kroku licznika”, a nie „brak energii biernej”. Przyrost licznika jest pusty przed mapą v2 (brak danych, nie zero): dane licznika są od 25.11.2026 10:43 UTC, a do pierwszego kroku licznika n4 "
                    "(co 100 varh) seria licznika jest pusta lub zerowa, co nie oznacza błędu. "
@@ -1111,12 +1135,16 @@ def meters_variable() -> dict:
             "current": {"selected": True, "text": ["All"], "value": ["$__all"]}}
 
 
-def unit_overrides(units: dict[str, str], decimals: dict[str, int] | None = None) -> list[dict]:
+def unit_overrides(units: dict[str, str], decimals: dict[str, int] | None = None,
+                   widths: dict[str, int] | None = None) -> list[dict]:
+    """Jednostki, miejsca po przecinku i stałe szerokości kolumn tabel [px] (K6-U3: ucięte kWh / zł w wąskich tabelach)."""
     out = []
-    for name, unit in units.items():
-        props = [{"id": "unit", "value": unit}]
+    for name in dict.fromkeys([*units, *(widths or {})]):
+        props = [{"id": "unit", "value": units[name]}] if name in units else []
         if decimals and name in decimals:
             props.append({"id": "decimals", "value": decimals[name]})
+        if widths and name in widths:
+            props.append({"id": "custom.width", "value": widths[name]})
         out.append({"matcher": {"id": "byName", "options": name}, "properties": props})
     return out
 
@@ -1128,14 +1156,14 @@ def cost_tile_sql(first_day: str, last_day: str) -> str:
 
 def tariff_status_sql() -> str:
     """Status cennika (D16, K5-U4) – ta sama reguła co ostrzeżenie usługi analytics (`coverage_warnings`): koniec znanych stawek
-    składnika (ostatnia wpisana wersja) < dziś + 30 dni. Wersja `provisional` obowiązująca dziś – stawki tymczasowe w użyciu."""
+    składnika (ostatnia wpisana wersja) ≤ dziś + 30 dni (decyzja z review k5: ostrzeżenie od 1.12 dla stawek do 31.12). Wersja `provisional` obowiązująca dziś – stawki tymczasowe w użyciu."""
     return (
         "WITH c AS (SELECT component, min(label) AS label, CASE WHEN bool_or(valid_to IS NULL) THEN NULL ELSE max(valid_to) END AS until "
         "FROM tariffs GROUP BY component), "
         f"t AS (SELECT {TODAY} AS today), "
         "past AS (SELECT string_agg(label, ', ' ORDER BY label) AS labels, min(until) AS until FROM c, t WHERE until < t.today), "
         "near AS (SELECT string_agg(label, ', ' ORDER BY label) AS labels, min(until) AS until FROM c, t "
-        "WHERE until >= t.today AND until < t.today + 30), "
+        "WHERE until >= t.today AND until <= t.today + 30), "
         "prov AS (SELECT string_agg(DISTINCT label, ', ') AS labels, min(valid_from) AS since FROM tariffs, t "
         "WHERE provisional AND valid_from <= t.today AND (valid_to IS NULL OR valid_to >= t.today)) "
         # W5 (review k5): części składane w jeden komunikat (najgorsza na początku – od niej kolor), żeby stawki tymczasowe
@@ -1158,7 +1186,7 @@ def holidays_status_sql(until: str) -> str:
     shown = f"to_char({day}, 'DD.MM.YYYY')"
     return (f"SELECT now() AS time, CASE WHEN {day} < {TODAY} THEN 'Lista dni wolnych skończyła się ' || {shown} "
             "|| ' – święta liczone jak dni robocze; dopisać kolejny rok w config/site.yaml' "
-            f"WHEN {day} < {TODAY} + 30 THEN 'Lista dni wolnych kończy się ' || {shown} || ' – dopisać kolejny rok w config/site.yaml' "
+            f"WHEN {day} <= {TODAY} + 30 THEN 'Lista dni wolnych kończy się ' || {shown} || ' – dopisać kolejny rok w config/site.yaml' "
             f"ELSE 'Dni wolne wpisane do ' || {shown} END AS \"Status\"")
 
 
@@ -1272,6 +1300,14 @@ def costs() -> Dash:
                                  # nie poprzedni stan przeciągnięty przez spanNulls (jak _states, K8-V1)
                                  "UNION ALL SELECT bucket + interval '1 minute', label, 9 FROM c WHERE next_bucket - bucket > interval '1 minute' "
                                  "OR (next_bucket IS NULL AND bucket + interval '1 minute' < least($__timeTo()::timestamptz, now() - interval '5 minutes')) "
+                                 # K6-U1 (review k6): punkt KOŃCA każdej serii. W formacie długim inne urządzenia mają w tej chwili null,
+                                 # a spanNulls nie przedłuża ostatniej wartości – bez punktu końca trwający przedział (np. praca od 06:00
+                                 # do teraz, stały pobór Findera) kończył się na najbliższym wierszu ramki. Wyniki świeże: ostatni stan
+                                 # do końca ostatniej policzonej minuty; wyniki stare (W3): „brak danych” do końca zakresu.
+                                 "UNION ALL SELECT bucket + interval '1 minute', label, code FROM c WHERE next_bucket IS NULL "
+                                 "AND bucket + interval '1 minute' >= least($__timeTo()::timestamptz, now() - interval '5 minutes') "
+                                 "UNION ALL SELECT least($__timeTo()::timestamptz, now()), label, 9 FROM c WHERE next_bucket IS NULL "
+                                 "AND bucket + interval '1 minute' < least($__timeTo()::timestamptz, now() - interval '5 minutes') "
                                  "ORDER BY 1, 2")],
                          STATE_MAP), 24, 9, new_row=True)
     d.panels[-1]["fieldConfig"]["defaults"]["custom"]["spanNulls"] = True      # format długi: inne urządzenia w tej chwili = null
@@ -1286,7 +1322,7 @@ def costs() -> Dash:
                        "CASE WHEN count(*) > 0 THEN coalesce(sum(s.cost_zl) FILTER (WHERE s.idle_waste), 0) END AS \"Koszt\" "
                        f"FROM energy_state_1m s WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND {S_SEL}", "table")], color_mode="none", no_value="Brak danych",
                overrides=unit_overrides({"Czas": "suffix: h", "Energia": KWH, "Koszt": COST_UNIT}, {"Czas": 1, "Energia": 2, "Koszt": 2})),
-          6, 8, new_row=True)
+          5, 8, new_row=True)
     d.add(table("Postoje w biegu jałowym (lista)",
                 "Każdy ciąg minut „bieg jałowy – strata”: od, do, minuty, energia i koszt (najnowsze na górze, do 500). Ciąg przecięty "
                 "granicą zakresu pulpitu jest pokazany tylko w części z zakresu. " + range_note,
@@ -1295,8 +1331,9 @@ def costs() -> Dash:
                         f"SELECT {D_LABEL} AS \"Urządzenie\", min(w.bucket) AS \"Od\", max(w.bucket) + interval '1 minute' AS \"Do\", "
                         "count(*) AS \"Minuty\", sum(w.energy_wh) / 1000.0 AS \"Energia\", sum(w.cost_zl) AS \"Koszt\" "
                         "FROM w JOIN devices d USING (device_id) GROUP BY 1, w.device_id, w.grp ORDER BY 2 DESC LIMIT 500", "table")],
-                overrides=unit_overrides({"Energia": KWH, "Koszt": COST_UNIT},
-                                         {"Energia": 3, "Koszt": 2})), 10, 8)
+                overrides=unit_overrides({"Energia": KWH, "Koszt": COST_UNIT, "Od": "time:DD.MM HH:mm", "Do": "time:DD.MM HH:mm"},
+                                         {"Energia": 3, "Koszt": 2},
+                                         {"Urządzenie": 190, "Od": 95, "Do": 95, "Minuty": 60})), 10, 8)
     d.add(table("Strata biegu jałowego na dobę",
                 "Doby lokalne zakresu pulpitu (cała doba, także gdy zakres obejmuje jej część), urządzenia ze stratą > 0. Doba w toku – "
                 "wartości bieżące.",
@@ -1304,7 +1341,8 @@ def costs() -> Dash:
                         "e.idle_waste_wh / 1000.0 AS \"Energia\", e.idle_waste_zl AS \"Koszt\" FROM energy_daily e JOIN devices d USING (device_id) "
                         f"WHERE e.{SEL} AND e.local_day BETWEEN {FROM_DAY} AND {TO_DAY} AND e.idle_waste_min > 0 ORDER BY 1 DESC, 2",
                         "table")],
-                overrides=unit_overrides({"Energia": KWH, "Koszt": COST_UNIT}, {"Energia": 3, "Koszt": 2})), 8, 8)
+                overrides=unit_overrides({"Energia": KWH, "Koszt": COST_UNIT}, {"Energia": 3, "Koszt": 2},
+                                         {"Doba": 95, "Urządzenie": 190, "Minuty": 60})), 9, 8)
     # --- poza pracą, moc bazowa ---
     d.add(table("Pobór poza pracą",
                 "Doby lokalne zakresu pulpitu, tylko urządzenia pracujące na zmiany (K0-U6). Czuwanie: poza zmianami w stanie „wyłączona” "
@@ -1323,7 +1361,9 @@ def costs() -> Dash:
                                           "Moc bazowa": 0})), 18, 6, new_row=True)
     d.add(stat("Moc bazowa floty",
                "Mediana sumy mocy wybranych liczników w minutach poza zmianami (K0-U6), tylko minuty z danymi (pokrycie ≥ 50 %) ze wszystkich wybranych liczników. "
-               "Przy „All” flota łączy licznik prawdziwy i liczniki symulowane (z urządzeniami pracującymi całą dobę, calendar: always). " + range_note,
+               "Przy „All” flota łączy licznik prawdziwy i liczniki symulowane (z urządzeniami pracującymi całą dobę, calendar: always). "
+               "Suma zawiera urządzenia pracujące cyklicznie całą dobę (calendar: always, z cyklem postój / praca), dlatego mediana zależy "
+               "od zakresu – inna dla 24 h, inna dla 7 dni (K6-U2). " + range_note,
                [target(f"WITH b AS (SELECT s.bucket, sum(s.power_avg_w) AS p, count(s.power_avg_w) AS n FROM energy_state_1m s "
                        f"WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND {S_SEL} AND s.time_category = 'off_hours' AND s.state <> 'no_data' GROUP BY 1) "
                        "SELECT now() AS time, percentile_cont(0.5) WITHIN GROUP (ORDER BY p) AS \"Moc bazowa\" FROM b "

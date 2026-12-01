@@ -15,10 +15,12 @@ Grafana pokazuje dane, które zbieramy z PLC i licznika Finder 7M.24. Działa lo
 | Dashboard | Do czego służy | Odświeżanie |
 | --- | --- | --- |
 | **Przegląd** | stan PLC i licznika, moc teraz, zużycie dziś i wczoraj, moc maksymalna dziś, cos φ, pokrycie danych, wiek ostatniego odczytu, epizody błędu licznika | 30 s |
-| **Licznik na żywo** | U, I, P, Q, S, PF i f jako wykresy i kafelki, z wartościami min/maks./średnia w oknie | 5 s, domyślnie ostatnie 15 min |
+| **Licznik na żywo** | U, I, P, Q i PF jako wykresy i kafelki, tabela min/maks./średnia w oknie; S, f, THD, kąt U–I i temperatura licznika w wierszu „Jakość zasilania i diagnostyka licznika” (domyślnie zwinięty – kliknij tytuł; wielkości tylko licznika prawdziwego, E4-k6) | 5 s, domyślnie ostatnie 15 min |
 | **Jakość energii** | napięcie z pasmem orientacyjnym, minuty poza pasmem, histogram napięcia, odchyłka częstotliwości, współczynnik mocy PF z serią cos φ, stosunek Q/P, THD napięcia i prądu, kąt U–I (mapa v2) | ręczne |
 | **Energia i profil** | zużycie na minutę, godzinę i dobę z pokryciem, profil godzina × dzień tygodnia, porównania (doba i tydzień wcześniej), moc bazowa, kontrola z licznikiem wzorcowym; panele dobowe i profil mają własny zakres czasu (ostatnie 14 i 28 dni) | ręczne |
 | **Stan i diagnostyka** | oś stanów łącza z PLC i licznika, kody błędów komunikacji, liczniki błędów, wiek danych, sekundy bez pomiaru, wiersze na minutę, temperatura i czas pracy licznika (mapa v2) | ręczne |
+| **Flota**, **Pompa** | wszystkie liczniki naraz (real i SYMULACJA); stan pompy, drgania z minut pracy (etap 3) | 30 s / 1 min |
+| **Koszty i stany** (etap 4) | koszt zmienny energii netto dziś / wczoraj / 7 dób / miesiąc (doby lokalne), rozbicie na urządzenia, strefy, zmiany i składniki ceny, oś stanów maszyn (praca, bieg jałowy, strata, wyłączona, brak danych – szary), postoje w biegu jałowym, pobór poza pracą i moc bazowa, błędy licznika z linią 1 % (E2-PLC1), status cennika i kalendarza dni wolnych; wybór wielu liczników („All” = flota real + symulacja) | 1 min, domyślnie dziś |
 
 U góry każdego dashboardu: wybór licznika (**Licznik**; kolejne liczniki z etapu 3 pojawią się tam same), linki do pozostałych dashboardów (zachowują czas i licznik)
 oraz zakres czasu. Pionowe oznaczenia na wykresach to **okna testów i przerw** (restart, zanik zasilania, testy, wdrożenia); najechanie kursorem pokazuje opis.
@@ -79,6 +81,6 @@ bez niego uruchamiaj go w obrazie testów: `docker run --rm -v "$PWD":/repo -w /
 ## Dla administratora
 
 - Źródło danych: PostgreSQL/TimescaleDB jako rola **`app_reader`** (tylko odczyt, limit czasu zapytania 10 s, pula 5 + 2 połączenia). Zapis przez Grafanę jest niemożliwy (testowane).
-- Zapytania dla długich zakresów czytają agregaty (`energy_1m`, `energy_1h`) i widoki, nie surową tabelę. Przyrost licznika w panelach minutowych liczą zapytania sami (widok `energy_1m_calc` na roku danych trwa kilkanaście sekund, patrz `docs/handoff/e2-k7-report.md`).
+- Zapytania dla długich zakresów czytają agregaty (`energy_1m`, `energy_1h`) i widoki, nie surową tabelę. Przyrost licznika w panelach minutowych liczą zapytania sami (dawny widok `energy_1m_calc` na roku danych trwał kilkanaście sekund; od E4-k6 zastąpiony funkcją `energy_1m_calc_range`, patrz `docs/data-model.md`).
 - Okna testów i przerw: tabela `data_windows` (migracja `004`); nowe okno dopisuje się nową migracją.
 - Kopie zapasowe i odtwarzanie: etap 7. Wersja obrazu i operacje: `docs/ops/jumo-ipc-setup.md`.

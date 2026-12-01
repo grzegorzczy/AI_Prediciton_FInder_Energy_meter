@@ -73,16 +73,8 @@ QUERIES = {
         "SELECT * FROM energy_daily_check WHERE device_id = %(d)s AND day >= current_date - 30 ORDER BY day"),
 }
 
-# Tylko informacyjnie (bez progu): widok minutowy liczy LAG nad całym agregatem, więc filtr po bucket go nie skraca.
-# Na roku danych ok. 17 s (a app_reader ma statement_timeout 10 s), dlatego panele go nie używają.
-INFORMATIONAL = {
-    "reactive_1h_calc 30 dni (widok, bez progu)": (
-        "SELECT bucket, reactive_pos_integral_varh, coverage FROM reactive_1h_calc "
-        "WHERE device_id = %(d)s AND bucket >= now() - interval '30 days' ORDER BY bucket"),
-    "energy_1m_calc 24 h (widok, bez progu)": (
-        "SELECT bucket, energy_integral_wh, coverage, energy_import_delta_wh FROM energy_1m_calc "
-        "WHERE device_id = %(d)s AND bucket >= now() - interval '24 hours' ORDER BY bucket"),
-}
+# Dawne widoki energy_1m_calc i reactive_1h_calc (informacyjnie, ok. 17 s na roku danych) usunięte migracją 018 (E4-k6).
+INFORMATIONAL: dict[str, str] = {}
 
 
 @pytest.fixture(scope="module")
@@ -171,7 +163,13 @@ def _dashboards():
     from pathlib import Path
 
     directory = Path(os.environ.get("REPO_DIR", "/repo")) / "grafana" / "dashboards"
-    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(directory.glob("*.json"))}
+    out = {}
+    for path in sorted(directory.glob("*.json")):
+        dash = json.loads(path.read_text(encoding="utf-8"))
+        # K6-U4: panele z wierszy zwiniętych też mierzone
+        dash["panels"] = [q for p in dash["panels"] for q in [p, *(p.get("panels") or [])]]
+        out[path.stem] = dash
+    return out
 
 
 def _substitute(sql: str) -> str:

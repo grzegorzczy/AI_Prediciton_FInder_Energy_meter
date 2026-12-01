@@ -276,6 +276,28 @@ def test_state_timeline_shows_no_data_grey_and_idle_waste(cost_data):
     assert after and after[0] in (0, 1, 2)
 
 
+def _points(result, device_label):
+    data = fields(result)
+    times = data.pop("time") if "time" in data else data.pop("Time")
+    values = next(v for k, v in data.items() if device_label in k)
+    return [(datetime.fromtimestamp(t / 1000, TZ).strftime("%H:%M"), v) for t, v in zip(times, values) if v is not None]
+
+
+def test_k6_u1_ongoing_state_is_drawn_to_the_end_of_the_computed_minutes(cost_data):
+    """K6-U1 (zrzuty 20, 21): przedział zaczynający się przed zakresem i trwający do końca – punkt na początku zakresu i punkt końca
+    z tym samym stanem (spanNulls nie przedłuża ostatniej wartości serii w formacie długim)."""
+    start, end = datetime(2026, 11, 25, 15, 30, tzinfo=TZ), datetime(2026, 11, 25, 18, 0, tzinfo=TZ)
+    points = _points(query("Stany maszyn", start, end), "Licznik 1")
+    assert points == [("15:30", 0), ("18:00", 0)]                      # licznik 1 wyłączony od 14:00 – cały zakres
+
+
+def test_k6_u1_end_of_stale_results_stays_grey(cost_data):
+    """W3 nadal: wyniki kończą się przed końcem zakresu (luka 15:00–15:10 licznika 2) – „brak danych” od końca wyników do końca zakresu."""
+    start, end = datetime(2026, 11, 25, 14, 30, tzinfo=TZ), datetime(2026, 11, 25, 15, 5, tzinfo=TZ)
+    points = _points(query("Stany maszyn", start, end), "Licznik 2")
+    assert points[0][0] == "14:30" and points[-2:] == [("15:00", 9), ("15:05", 9)]
+
+
 def test_waste_tile_without_any_analytics_minutes_shows_no_data_not_zero(cost_data):
     """W4: zakres sprzed danych – „Brak danych” (NULL), nie 0 h / 0 zł."""
     tile = fields(query("Strata biegu jałowego", datetime(2026, 10, 10, tzinfo=TZ), datetime(2026, 10, 11, tzinfo=TZ)))
@@ -313,8 +335,9 @@ def _status(title, day: date) -> str:
     return fields(query(title, at - timedelta(hours=1), at, at=at))["Status"][0]
 
 
-@pytest.mark.parametrize("day", [date(2026, 11, 15), date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 31), date(2027, 1, 5),
-                                 date(2027, 11, 15), date(2027, 12, 5), date(2028, 1, 2)])
+@pytest.mark.parametrize("day", [date(2026, 11, 15), date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 31),
+                                 date(2027, 1, 5), date(2027, 11, 15), date(2027, 11, 30), date(2027, 12, 1), date(2027, 12, 5),
+                                 date(2028, 1, 2)])
 def test_tariff_and_holiday_status_follow_the_analytics_warning_rule(cost_data, day):
     """K5-U4, D16, K0-U5: kolor panelu = ostrzeżenie usługi (coverage_warnings) dla tej samej doby."""
     from analytics.config import load_config
@@ -331,7 +354,12 @@ def test_tariff_and_holiday_status_follow_the_analytics_warning_rule(cost_data, 
     assert tariff.startswith("Stawki wpisane") == (not rate_warn and not provisional_today), (day, tariff, warnings)
     holidays = _status("Kalendarz dni wolnych", day)
     assert holidays.startswith("Dni wolne wpisane") == (not holiday_warn), (day, holidays)
-    if day == date(2026, 12, 2):                                                    # K5-U4: ostrzeżenie D16 dla stawek 2027
+    # granica reguły ≤ (review k5): koniec − 30 dni świeci, koniec − 31 dni nie (stawki 31.12.2026, dni wolne 31.12.2027)
+    if day in (date(2026, 11, 30), date(2027, 11, 30)):
+        assert (tariff.startswith("Stawki wpisane") or day.year == 2027) and holidays.startswith("Dni wolne wpisane"), (day, tariff)
+    if day == date(2027, 12, 1):
+        assert holidays.startswith("Lista dni wolnych kończy się 31.12.2027")
+    if day in (date(2026, 12, 1), date(2026, 12, 2)):                               # K5-U4: ostrzeżenie D16 dla stawek 2027
         assert tariff == ("Stawki 2027 niepotwierdzone (Dystrybucja – składnik zmienny, Opłata jakościowa) – uzupełnić po decyzji "
                           "URE; obecne do 31.12.2026")
     if day == date(2027, 1, 5):

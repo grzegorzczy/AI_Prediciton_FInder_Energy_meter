@@ -872,7 +872,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Energia bierna [varh] w dobie lokalnej: całka mocy biernej (Q > 0 i |Q| przy Q < 0) oraz przyrost liczników n2 (Q > 0) i n4 (Q < 0). Przyrost liczy zapytanie z agregatu godzinnego z zapasem 3 dni wstecz (jak widok reactive_1h_calc, ale bez przeglądania całej historii). Licznik zmienia stan co 100 varh, a przy Q ≈ −9 var to jeden krok na ok. 11 godzin, więc przyrost dobowy to 0, 100 lub 200: brak przyrostu oznacza „brak kroku licznika”, a nie „brak energii biernej”. Przyrost licznika jest pusty przed mapą v2 (brak danych, nie zero): dane licznika są od 25.11.2026 10:43 UTC, a do pierwszego kroku licznika n4 (co 100 varh) seria licznika jest pusta lub zerowa, co nie oznacza błędu. Zakres: ostatnie 14d liczone od teraz, niezależnie od zakresu pulpitu (także bezwzględnego).",
+      "description": "Energia bierna [varh] w dobie lokalnej: całka mocy biernej (Q > 0 i |Q| przy Q < 0) oraz przyrost liczników n2 (Q > 0) i n4 (Q < 0). Przyrost liczy zapytanie z agregatu godzinnego z zapasem 3 dni wstecz (jak funkcja reactive_1h_calc_range: bez przeglądania całej historii). Licznik zmienia stan co 100 varh, a przy Q ≈ −9 var to jeden krok na ok. 11 godzin, więc przyrost dobowy to 0, 100 lub 200: brak przyrostu oznacza „brak kroku licznika”, a nie „brak energii biernej”. Przyrost licznika jest pusty przed mapą v2 (brak danych, nie zero): dane licznika są od 25.11.2026 10:43 UTC, a do pierwszego kroku licznika n4 (co 100 varh) seria licznika jest pusta lub zerowa, co nie oznacza błędu. Zakres: ostatnie 14d liczone od teraz, niezależnie od zakresu pulpitu (także bezwzględnego).",
       "fieldConfig": {
         "defaults": {
           "color": {

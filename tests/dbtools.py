@@ -12,6 +12,20 @@ MIGRATE = REPO / "db" / "migrate.py"
 MIGRATIONS = REPO / "db" / "migrations"
 
 
+LEGACY_VIEWS = {"energy_1m_calc": "003_energy_views.sql", "reactive_1h_calc": "008_energy_ext_views.sql"}
+
+
+def create_legacy_views(conn) -> None:
+    """Dawne widoki (usunięte migracją 018, E4-k6) jako widoki TYMCZASOWE sesji – z definicji w migracjach 003 i 008 bez zmian.
+    Tylko do testu zgodności funkcji zakresowych z dawnymi widokami (dowód z E4-k2 zostaje w zestawie)."""
+    import re
+
+    for name, migration in LEGACY_VIEWS.items():
+        text = (MIGRATIONS / migration).read_text(encoding="utf-8")
+        body = re.search(rf"CREATE VIEW {name} AS(.*?);\s*$", text, re.DOTALL | re.MULTILINE).group(1)
+        conn.execute(f"CREATE OR REPLACE TEMP VIEW {name} AS {body}")
+
+
 def run_migrate_process(env: dict, timeout: float = 180):
     """migrate.py jako podproces z jednym ponowieniem przy „concurrent refresh” (K1R-U1, tylko testy): na świeżej bazie ręczne
     odświeżenie agregatu w migracjach 002/007/009 bywa w wyścigu z zadaniem polityki uruchomionym w tle. Migracje są wznawialne

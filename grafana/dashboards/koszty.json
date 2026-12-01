@@ -561,7 +561,7 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "WITH c AS (SELECT component, min(label) AS label, CASE WHEN bool_or(valid_to IS NULL) THEN NULL ELSE max(valid_to) END AS until FROM tariffs GROUP BY component), t AS (SELECT (now() AT TIME ZONE 'Europe/Warsaw')::date AS today), past AS (SELECT string_agg(label, ', ' ORDER BY label) AS labels, min(until) AS until FROM c, t WHERE until < t.today), near AS (SELECT string_agg(label, ', ' ORDER BY label) AS labels, min(until) AS until FROM c, t WHERE until >= t.today AND until < t.today + 30), prov AS (SELECT string_agg(DISTINCT label, ', ') AS labels, min(valid_from) AS since FROM tariffs, t WHERE provisional AND valid_from <= t.today AND (valid_to IS NULL OR valid_to >= t.today)) SELECT now() AS time, CASE WHEN (SELECT count(*) FROM c) = 0 THEN 'Brak cennika w bazie (usługa analytics nie zsynchronizowała tariffs)' WHEN past.until IS NULL AND prov.since IS NULL AND near.until IS NULL THEN 'Stawki wpisane do ' || coalesce((SELECT to_char(min(until), 'DD.MM.YYYY') FROM c), 'bez końca') ELSE concat_ws('; ', 'Stawki tymczasowe od ' || to_char(past.until + 1, 'DD.MM.YYYY') || ' (' || past.labels || ') – ostatnia znana stawka; uzupełnić po decyzji URE i przeliczyć (recompute)', 'Stawki tymczasowe od ' || to_char(prov.since, 'DD.MM.YYYY') || ' (' || prov.labels || ') – uzupełnić po decyzji URE i przeliczyć (recompute)', 'Stawki ' || extract(year FROM near.until + 1) || ' niepotwierdzone (' || near.labels || ') – uzupełnić po decyzji URE; obecne do ' || to_char(near.until, 'DD.MM.YYYY')) END AS \"Status\" FROM past, near, prov",
+          "rawSql": "WITH c AS (SELECT component, min(label) AS label, CASE WHEN bool_or(valid_to IS NULL) THEN NULL ELSE max(valid_to) END AS until FROM tariffs GROUP BY component), t AS (SELECT (now() AT TIME ZONE 'Europe/Warsaw')::date AS today), past AS (SELECT string_agg(label, ', ' ORDER BY label) AS labels, min(until) AS until FROM c, t WHERE until < t.today), near AS (SELECT string_agg(label, ', ' ORDER BY label) AS labels, min(until) AS until FROM c, t WHERE until >= t.today AND until <= t.today + 30), prov AS (SELECT string_agg(DISTINCT label, ', ') AS labels, min(valid_from) AS since FROM tariffs, t WHERE provisional AND valid_from <= t.today AND (valid_to IS NULL OR valid_to >= t.today)) SELECT now() AS time, CASE WHEN (SELECT count(*) FROM c) = 0 THEN 'Brak cennika w bazie (usługa analytics nie zsynchronizowała tariffs)' WHEN past.until IS NULL AND prov.since IS NULL AND near.until IS NULL THEN 'Stawki wpisane do ' || coalesce((SELECT to_char(min(until), 'DD.MM.YYYY') FROM c), 'bez końca') ELSE concat_ws('; ', 'Stawki tymczasowe od ' || to_char(past.until + 1, 'DD.MM.YYYY') || ' (' || past.labels || ') – ostatnia znana stawka; uzupełnić po decyzji URE i przeliczyć (recompute)', 'Stawki tymczasowe od ' || to_char(prov.since, 'DD.MM.YYYY') || ' (' || prov.labels || ') – uzupełnić po decyzji URE i przeliczyć (recompute)', 'Stawki ' || extract(year FROM near.until + 1) || ' niepotwierdzone (' || near.labels || ') – uzupełnić po decyzji URE; obecne do ' || to_char(near.until, 'DD.MM.YYYY')) END AS \"Status\" FROM past, near, prov",
           "refId": "A"
         }
       ],
@@ -646,7 +646,7 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT now() AS time, CASE WHEN DATE '2027-12-31' < (now() AT TIME ZONE 'Europe/Warsaw')::date THEN 'Lista dni wolnych skończyła się ' || to_char(DATE '2027-12-31', 'DD.MM.YYYY') || ' – święta liczone jak dni robocze; dopisać kolejny rok w config/site.yaml' WHEN DATE '2027-12-31' < (now() AT TIME ZONE 'Europe/Warsaw')::date + 30 THEN 'Lista dni wolnych kończy się ' || to_char(DATE '2027-12-31', 'DD.MM.YYYY') || ' – dopisać kolejny rok w config/site.yaml' ELSE 'Dni wolne wpisane do ' || to_char(DATE '2027-12-31', 'DD.MM.YYYY') END AS \"Status\"",
+          "rawSql": "SELECT now() AS time, CASE WHEN DATE '2027-12-31' < (now() AT TIME ZONE 'Europe/Warsaw')::date THEN 'Lista dni wolnych skończyła się ' || to_char(DATE '2027-12-31', 'DD.MM.YYYY') || ' – święta liczone jak dni robocze; dopisać kolejny rok w config/site.yaml' WHEN DATE '2027-12-31' <= (now() AT TIME ZONE 'Europe/Warsaw')::date + 30 THEN 'Lista dni wolnych kończy się ' || to_char(DATE '2027-12-31', 'DD.MM.YYYY') || ' – dopisać kolejny rok w config/site.yaml' ELSE 'Dni wolne wpisane do ' || to_char(DATE '2027-12-31', 'DD.MM.YYYY') END AS \"Status\"",
           "refId": "A"
         }
       ],
@@ -1090,7 +1090,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "WITH s AS (SELECT s.bucket, repeat(chr(8199), 2) || (d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END) AS label, CASE WHEN s.state = 'no_data' THEN 9 WHEN s.idle_waste THEN 3 WHEN s.state = 'run' THEN 2 WHEN s.state = 'idle' THEN 1 ELSE 0 END AS code FROM energy_state_1m s JOIN devices d USING (device_id) WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND s.device_id IN ($meters) AND ($__timeTo()::timestamptz - $__timeFrom()::timestamptz) <= interval '7 days'), c AS (SELECT *, lag(code) OVER w AS prev, lag(bucket) OVER w AS prev_bucket, lead(bucket) OVER w AS next_bucket FROM s WINDOW w AS (PARTITION BY label ORDER BY bucket)) SELECT bucket AS time, label AS metric, code AS value FROM c WHERE prev IS DISTINCT FROM code OR bucket - prev_bucket > interval '1 minute' UNION ALL SELECT bucket + interval '1 minute', label, 9 FROM c WHERE next_bucket - bucket > interval '1 minute' OR (next_bucket IS NULL AND bucket + interval '1 minute' < least($__timeTo()::timestamptz, now() - interval '5 minutes')) ORDER BY 1, 2",
+          "rawSql": "WITH s AS (SELECT s.bucket, repeat(chr(8199), 2) || (d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END) AS label, CASE WHEN s.state = 'no_data' THEN 9 WHEN s.idle_waste THEN 3 WHEN s.state = 'run' THEN 2 WHEN s.state = 'idle' THEN 1 ELSE 0 END AS code FROM energy_state_1m s JOIN devices d USING (device_id) WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND s.device_id IN ($meters) AND ($__timeTo()::timestamptz - $__timeFrom()::timestamptz) <= interval '7 days'), c AS (SELECT *, lag(code) OVER w AS prev, lag(bucket) OVER w AS prev_bucket, lead(bucket) OVER w AS next_bucket FROM s WINDOW w AS (PARTITION BY label ORDER BY bucket)) SELECT bucket AS time, label AS metric, code AS value FROM c WHERE prev IS DISTINCT FROM code OR bucket - prev_bucket > interval '1 minute' UNION ALL SELECT bucket + interval '1 minute', label, 9 FROM c WHERE next_bucket - bucket > interval '1 minute' OR (next_bucket IS NULL AND bucket + interval '1 minute' < least($__timeTo()::timestamptz, now() - interval '5 minutes')) UNION ALL SELECT bucket + interval '1 minute', label, code FROM c WHERE next_bucket IS NULL AND bucket + interval '1 minute' >= least($__timeTo()::timestamptz, now() - interval '5 minutes') UNION ALL SELECT least($__timeTo()::timestamptz, now()), label, 9 FROM c WHERE next_bucket IS NULL AND bucket + interval '1 minute' < least($__timeTo()::timestamptz, now() - interval '5 minutes') ORDER BY 1, 2",
           "refId": "A"
         }
       ],
@@ -1164,7 +1164,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 6,
+        "w": 5,
         "x": 0,
         "y": 33
       },
@@ -1244,13 +1244,69 @@
                 "value": 2
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Od"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:DD.MM HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Do"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:DD.MM HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Urządzenie"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Minuty"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 60
+              }
+            ]
           }
         ]
       },
       "gridPos": {
         "h": 8,
         "w": 10,
-        "x": 6,
+        "x": 5,
         "y": 33
       },
       "id": 15,
@@ -1320,13 +1376,49 @@
                 "value": 2
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Doba"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Urządzenie"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Minuty"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 60
+              }
+            ]
           }
         ]
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 9,
+        "x": 15,
         "y": 33
       },
       "id": 16,
@@ -1480,7 +1572,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Mediana sumy mocy wybranych liczników w minutach poza zmianami (K0-U6), tylko minuty z danymi (pokrycie ≥ 50 %) ze wszystkich wybranych liczników. Przy „All” flota łączy licznik prawdziwy i liczniki symulowane (z urządzeniami pracującymi całą dobę, calendar: always). Zakres pulpitu (pełne minuty z wyników analityki). ",
+      "description": "Mediana sumy mocy wybranych liczników w minutach poza zmianami (K0-U6), tylko minuty z danymi (pokrycie ≥ 50 %) ze wszystkich wybranych liczników. Przy „All” flota łączy licznik prawdziwy i liczniki symulowane (z urządzeniami pracującymi całą dobę, calendar: always). Suma zawiera urządzenia pracujące cyklicznie całą dobę (calendar: always, z cyklem postój / praca), dlatego mediana zależy od zakresu – inna dla 24 h, inna dla 7 dni (K6-U2). Zakres pulpitu (pełne minuty z wyników analityki). ",
       "fieldConfig": {
         "defaults": {
           "color": {

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import psycopg
 import pytest
 
-from dbtools import METER, refresh_all, role_connect, seed_devices, series
+from dbtools import METER, create_legacy_views, refresh_all, role_connect, seed_devices, series
 from test_energy_ext import fill_random, refresh_ext
 
 BASE = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - timedelta(days=3)
@@ -222,6 +222,7 @@ def test_energy_function_equals_the_view_on_the_same_range(admin):
     series(admin, "energy_export_wh", BASE, hours * 3600, "5000")
     series(admin, "meter_status", BASE, hours * 3600, "CASE WHEN mod(g, 64) < 4 THEN 1 ELSE 0 END")
     refresh_all(admin)
+    create_legacy_views(admin)                    # E4-k6: widoki usunięte migracją 018 – porównanie z ich definicją z 003
     for start, end in ((BASE + 100 * MIN, BASE + 200 * MIN), (BASE + 111 * MIN, BASE + 112 * MIN), (BASE, BASE + hours * 60 * MIN)):
         view = _rows(admin, "SELECT * FROM energy_1m_calc WHERE device_id = %s AND bucket >= %s AND bucket < %s ORDER BY bucket",
                      (METER, start, end))
@@ -237,6 +238,7 @@ def test_reactive_function_equals_the_view_on_the_same_range(admin):
     seed_reactive_devices(admin)
     fill_random(admin)
     refresh_ext(admin)
+    create_legacy_views(admin)                    # E4-k6: widok usunięty migracją 018 – definicja z 008
     hours = _rows(admin, "SELECT bucket FROM reactive_1h_calc ORDER BY bucket")
     assert len(hours) >= 3
     for start, end in ((hours[1]["bucket"], hours[-1]["bucket"]), (hours[0]["bucket"], hours[-1]["bucket"] + timedelta(hours=1))):

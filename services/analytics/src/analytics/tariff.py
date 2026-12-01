@@ -117,16 +117,17 @@ class Tariff:
 
 
 def coverage_warnings(tariff: Tariff, calendar: SiteCalendar, today: date, days: int = 30) -> list[str]:
-    """Ostrzeżenia D16 / K0-U5: koniec znanych stawek lub listy dni wolnych w ciągu `days` dni (albo już minął)."""
+    """Ostrzeżenia D16 / K0-U5: koniec znanych stawek lub listy dni wolnych w ciągu `days` dni, włącznie (koniec ≤ dziś + 30;
+    decyzja Grzegorza z review k5: stawki do 31.12 ostrzegają od 1.12), albo już minął. Ta sama reguła w panelu Grafany."""
     out = []
     horizon = today + timedelta(days=days)
     for comp in tariff.components:
         end = comp.known_until()
-        if end is not None and end < horizon:
+        if end is not None and end <= horizon:
             state = "minął" if end < today else "mija"
             out.append(f"stawki składnika {comp.key} ({comp.label}): koniec znanych stawek {end} {state} – "
                        "po nim ostatnia stawka jako tymczasowa; dopisz nową wersję w config/site.yaml")
-    if calendar.holidays_until < horizon:
+    if calendar.holidays_until <= horizon:
         state = "minął" if calendar.holidays_until < today else "mija"
         out.append(f"dni wolne: lista pełna do {calendar.holidays_until} ({state}) – dopisz kolejny rok w config/site.yaml")
     return out

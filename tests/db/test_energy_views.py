@@ -1,4 +1,5 @@
-"""Widoki pochodne energii (003): całka, pokrycie, przyrost licznika, kontrola dobowa (Europe/Warsaw)."""
+"""Widoki pochodne energii (003; minutowy od E4-k6 jako funkcja energy_1m_calc_range): całka, pokrycie, przyrost licznika,
+kontrola dobowa (Europe/Warsaw)."""
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -11,7 +12,11 @@ BASE = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - t
 MIN = timedelta(minutes=1)
 
 
-def calc(conn, view="energy_1m_calc", columns="*"):
+# E4-k6: widok energy_1m_calc usunięty (018) – te same wzory w funkcji zakresowej energy_1m_calc_range (015), tu na całej historii (granice skończone – -infinity przepełnia p_from − 31 dni)
+ENERGY_1M_CALC = "energy_1m_calc_range('2000-01-01', '2100-01-01')"
+
+
+def calc(conn, view=ENERGY_1M_CALC, columns="*"):
     refresh_all(conn)
     cursor = conn.execute(f"SELECT {columns} FROM {view} WHERE device_id = %s ORDER BY bucket", (METER,))
     names = [d.name for d in cursor.description]

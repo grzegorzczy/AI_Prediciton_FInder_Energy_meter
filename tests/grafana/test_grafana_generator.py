@@ -275,7 +275,7 @@ def test_reactive_energy_panels_describe_the_resolution_and_use_the_view():
     panels = _panels()
     hourly = panels[("energia", "Energia bierna z mocy (całka Q, godziny)")]
     daily = panels[("energia", "Energia bierna na dobę: całka i licznik (ostatnie 14d)")]
-    # panele czytają agregat godzinny wprost (widok reactive_1h_calc zostaje dla analityki): zapytania bez przeglądania całej historii
+    # panele czytają agregat godzinny wprost (dawny widok reactive_1h_calc usunięty w 018, E4-k6): zapytania bez przeglądania całej historii
     assert "energy_ext_1h" in hourly["targets"][0]["rawSql"] and "energy_ext_1h" in daily["targets"][0]["rawSql"]
     assert "reactive_1h_calc" not in hourly["targets"][0]["rawSql"] and "reactive_1h_calc" not in daily["targets"][0]["rawSql"]
     assert "interval '17 days'" in daily["targets"][0]["rawSql"]                    # zapas 3 dni na poprzednie wiaderko licznika
@@ -290,7 +290,8 @@ def test_rows_per_minute_description_uses_the_v2_model():
 
 # --- k8c: K8-V1 (oś stanów po luce), K8-V2 (pełne nazwy kafelków), K8-V3 (tabela bez przewijania) ------------------------------
 
-LIVE_TILE_TITLES = ["Napięcie U", "Prąd I", "Moc czynna P", "Moc bierna Q", "Moc pozorna S", "Współczynnik mocy PF", "Częstotliwość f",
+# K6-U4: najpierw wielkości symulowane (U, I, P, Q, PF), potem w wierszu zwiniętym S, f i mapa v2
+LIVE_TILE_TITLES = ["Napięcie U", "Prąd I", "Moc czynna P", "Moc bierna Q", "Współczynnik mocy PF", "Moc pozorna S", "Częstotliwość f",
                     "THD napięcia", "THD prądu", "Kąt U–I", "Temperatura licznika"]
 
 
@@ -360,8 +361,10 @@ def test_profile_table_fits_all_seven_days_without_horizontal_scrolling():
 # test_k8_w3_finder_results_are_unchanged_by_the_simulator_branches). Pozostałe trzy bez zmian od etapu 2.
 # Odcisk zapytań „Przeglądu” i „Licznika na żywo” sprzed W3 (rawSql paneli z 169bee7, 15 zapytań): część „real” po W3 musi się z nim zgadzać.
 PRE_W3_REAL_SQL = "eed24a0999c8dcf4"
-STAGE2_FINGERPRINTS = {"diagnostyka": "59a7368a9320a257", "energia": "6ac7c100119b5267", "jakosc": "da5fcdfc957c9cf5",
-                       "na-zywo": "cec92a8ddff8bb1d", "przeglad": "6e6a44fe63b6eb5f"}
+# E4-k6: energia – tylko opis panelu energii biernej (widok reactive_1h_calc usunięty, 018); na-zywo – K6-U4 (wiersz zwinięty,
+# kolejność kafelków; zapytania bez zmian – test SIM_AWARE niżej). Odcisk liczony po spłaszczeniu wierszy (grafana_support.dashboards).
+STAGE2_FINGERPRINTS = {"diagnostyka": "59a7368a9320a257", "energia": "b9c41b0459c10263", "jakosc": "da5fcdfc957c9cf5",
+                       "na-zywo": "40d0237f8f2df634", "przeglad": "6e6a44fe63b6eb5f"}
 
 
 def test_stage2_dashboards_change_only_the_device_label_and_links():
@@ -518,3 +521,22 @@ def test_k8_w3_real_only_lists_and_sim_states_in_overview_and_live():
     for (uid, title), real in generator.SIM_AWARE.items():
         sql = next(p for p in dashes[by_uid[uid]]["panels"] if p["title"] == title and p["type"] != "timeseries")["targets"][0]["rawSql"]
         assert " ".join(real.removesuffix(" ORDER BY 1").split()) in sql, (uid, title)
+
+
+def test_k6_u4_live_meter_hides_non_simulated_quantities_in_a_collapsed_row():
+    """K6-U4 (Grzegorz): S, f, THD U, THD I, kąt U–I i temperatura – kafelki i wykresy w wierszu „Jakość zasilania i diagnostyka
+    licznika”, domyślnie zwiniętym; nic nie usunięte (Finder widzi je po rozwinięciu), tabela „Wartości w oknie” bez zmian."""
+    import json
+
+    generator = load_generator()
+    raw = json.loads((generator.OUT / "na-zywo.json").read_text(encoding="utf-8"))
+    rows = [p for p in raw["panels"] if p["type"] == "row"]
+    assert len(rows) == 1 and rows[0]["title"] == "Jakość zasilania i diagnostyka licznika" and rows[0]["collapsed"] is True
+    hidden = {p["title"] for p in rows[0]["panels"]}
+    visible = {p["title"] for p in raw["panels"] if p["type"] != "row"}
+    assert hidden == {"Moc pozorna S", "Częstotliwość f", "THD napięcia", "THD prądu", "Kąt U–I", "Temperatura licznika",
+                      "THD napięcia (THD U)", "THD prądu (THD I)"}
+    assert visible == {"Napięcie U", "Prąd I", "Moc czynna P", "Moc bierna Q", "Współczynnik mocy PF", "Wartości w oknie"}
+    assert rows[0]["gridPos"]["y"] > max(p["gridPos"]["y"] for p in raw["panels"] if p["type"] != "row")    # wiersz na dole
+    assert min(p["gridPos"]["y"] for p in rows[0]["panels"]) > rows[0]["gridPos"]["y"]
+

@@ -177,7 +177,9 @@ def test_run_time_and_temperature_columns(admin):
 
 def hourly(conn, columns="*"):
     refresh_ext(conn)
-    cursor = conn.execute(f"SELECT {columns} FROM reactive_1h_calc WHERE device_id = %s ORDER BY bucket", (METER,))
+    # E4-k6: widok reactive_1h_calc usunięty (018) – te same wzory w funkcji reactive_1h_calc_range (015), na całej historii
+    cursor = conn.execute(f"SELECT {columns} FROM reactive_1h_calc_range('2000-01-01', '2100-01-01') WHERE device_id = %s ORDER BY bucket",
+                          (METER,))
     names = [d.name for d in cursor.description]
     return [dict(zip(names, row)) for row in cursor.fetchall()]
 
@@ -259,7 +261,7 @@ def test_bucket_complete_flag(admin):
 # --- polityki, uprawnienia, migracje -----------------------------------------------------------------------------------------
 
 def test_reader_reads_and_writer_cannot_change_the_new_objects(reader, writer):
-    for name in ("energy_ext_1m", "energy_ext_1h", "reactive_1h_calc"):
+    for name in ("energy_ext_1m", "energy_ext_1h", "reactive_1h_calc_range(now() - interval '1 day', now())"):
         reader.execute(f"SELECT * FROM {name} LIMIT 1").fetchall()
     for name in ("energy_ext_1m", "energy_ext_1h"):
         with pytest.raises(psycopg.Error):

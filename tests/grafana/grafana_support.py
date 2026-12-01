@@ -75,8 +75,19 @@ def wait_until_healthy(seconds: float = 60.0) -> None:
         time.sleep(1)
 
 
+def flatten_rows(dash: dict) -> dict:
+    """Panele z wierszy zwiniętych (K6-U4: `row` z `collapsed` i własną listą `panels`) dołączone za wierszem do `panels`, żeby testy
+    i prod_panels.py sprawdzały także panele niewidoczne przed rozwinięciem. Wiersz zostaje na liście (typ `row`)."""
+    out = []
+    for panel in dash["panels"]:
+        out.append(panel)
+        if panel.get("type") == "row":
+            out.extend(panel.get("panels") or [])
+    return {**dash, "panels": out}
+
+
 def dashboards() -> dict[str, dict]:
-    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(DASH_DIR.glob("*.json"))}
+    return {p.stem: flatten_rows(json.loads(p.read_text(encoding="utf-8"))) for p in sorted(DASH_DIR.glob("*.json"))}
 
 
 def targets(dash: dict):
