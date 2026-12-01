@@ -12,7 +12,7 @@ def test_dashboards_are_provisioned_into_the_folder(grafana_data):
     status, found = api("GET", "/api/search?type=dash-db")
     assert status == 200
     assert {d["uid"] for d in found} == {"aip-przeglad", "aip-na-zywo", "aip-jakosc", "aip-energia", "aip-diagnostyka",
-                                         "aip-flota", "aip-pompa"}
+                                         "aip-flota", "aip-pompa", "aip-koszty"}
     assert {d["folderTitle"] for d in found} == {"AI Predykcja"}
 
 

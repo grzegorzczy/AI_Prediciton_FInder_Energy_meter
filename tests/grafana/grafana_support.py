@@ -102,10 +102,15 @@ def effective_seconds(panel: dict, default_s: float) -> float:
     return number * {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}[unit]
 
 
-def expand_vars(sql: str, device: str, overrides: dict | None = None) -> str:
+# Zmienna wielokrotnego wyboru „Liczniki” (E4-k5) przy „All”: wszystkie włączone liczniki (Grafana podstawia listę wartości).
+ALL_METERS = "SELECT device_id FROM devices WHERE kind = 'energy_meter' AND enabled"
+
+
+def expand_vars(sql: str, device: str, overrides: dict | None = None, meters: list[str] | None = None) -> str:
     values = {**DEFAULT_VARS, **(overrides or {})}
     for name in sorted(values, key=len, reverse=True):
         sql = sql.replace("$" + name, str(values[name]))
+    sql = sql.replace("$meters", ", ".join(f"'{m}'" for m in meters) if meters else ALL_METERS)
     return sql.replace("$device", device)
 
 

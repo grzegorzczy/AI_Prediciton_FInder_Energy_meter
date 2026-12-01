@@ -96,6 +96,16 @@
       "title": "Pompa",
       "type": "link",
       "url": "/d/aip-pompa"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Koszty i stany",
+      "type": "link",
+      "url": "/d/aip-koszty"
     }
   ],
   "panels": [

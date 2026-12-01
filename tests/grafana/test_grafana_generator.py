@@ -16,14 +16,14 @@ def test_json_in_repo_equals_generator_output():
         assert (generator.OUT / f"{name}.json").read_text(encoding="utf-8") == text, f"{name}.json różni się od generatora"
 
 
-def test_seven_dashboards_with_stable_uids_and_device_variables():
+def test_eight_dashboards_with_stable_uids_and_device_variables():
     dashes = dashboards()
     assert {d["uid"] for d in dashes.values()} == {"aip-przeglad", "aip-na-zywo", "aip-jakosc", "aip-energia", "aip-diagnostyka",
-                                                   "aip-flota", "aip-pompa"}
+                                                   "aip-flota", "aip-pompa", "aip-koszty"}
     for name, dash in dashes.items():
         names = [v["name"] for v in dash["templating"]["list"]]
-        assert names[0] == {"flota": "stale_s", "pompa": "pump"}.get(name, "device"), name
-        assert len(dash["links"]) == 7, name
+        assert names[0] == {"flota": "stale_s", "pompa": "pump", "koszty": "meters"}.get(name, "device"), name
+        assert len(dash["links"]) == 8, name                       # E4-k5: link do „Koszty i stany” na każdym pulpicie
         assert dash["timezone"] == "Europe/Warsaw"
         assert dash["annotations"]["list"], "brak adnotacji okien testów i przerw"
 

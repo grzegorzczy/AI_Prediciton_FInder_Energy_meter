@@ -320,7 +320,7 @@ def textbox(name: str, label: str) -> dict:
 def nav_links() -> list[dict]:
     items = [("Przegląd", "aip-przeglad"), ("Licznik na żywo", "aip-na-zywo"), ("Jakość energii", "aip-jakosc"),
              ("Energia i profil", "aip-energia"), ("Stan i diagnostyka", "aip-diagnostyka"), ("Flota", "aip-flota"),
-             ("Pompa", "aip-pompa")]
+             ("Pompa", "aip-pompa"), ("Koszty i stany", "aip-koszty")]
     return [{"type": "link", "title": title, "url": f"/d/{uid}", "icon": "dashboard", "includeVars": True,
              "keepTime": True, "targetBlank": False, "asDropdown": False} for title, uid in items]
 
@@ -1073,8 +1073,305 @@ def pump() -> Dash:
     return d
 
 
+# --- 8. Koszty i stany (E4-k5, D15) -------------------------------------------------------------------------------------------
+# Źródło: wyniki usługi analytics (energy_state_1m – minuty, energy_daily – doby lokalne, tariffs – odbicie cennika). Doby zawsze
+# lokalne (Europe/Warsaw, K5-U2): kafelki i tabele dobowe filtrują po `local_day` (doba 23 / 25 h liczona przez analitykę), panele
+# zakresu po `bucket` (wykluczanie chunków, K5-U1). „Dziś” = data lokalna z now(); test podmienia now() na stałą chwilę.
+
+SITE = REPO / "config" / "site.yaml"
+COST_UNIT = "suffix: zł"
+TODAY = f"(now() AT TIME ZONE '{TZ}')::date"
+FROM_DAY = f"($__timeFrom()::timestamptz AT TIME ZONE '{TZ}')::date"
+TO_DAY = f"(($__timeTo()::timestamptz - interval '1 microsecond') AT TIME ZONE '{TZ}')::date"
+SEL = "device_id IN ($meters)"
+S_SEL = "s.device_id IN ($meters)"
+# Zakres pulpitu prawostronnie otwarty (review k5): $__timeFilter to BETWEEN – minuta na końcu zakresu liczyłaby się podwójnie
+# w zakresach stykających się (np. dwie doby); panel składników i tak używa [od, do).
+DAY_TIME = f"(local_day::timestamp AT TIME ZONE '{TZ}')"
+OWN_DAYS = 31                     # własny zakres paneli dobowych jakości danych i kosztu na dobę
+ERROR_LIMIT_PCT = 1.0             # E2-PLC1 (K0-D3): powyżej 1 % doby wracamy do przewodu
+STATE_CODES = {0: ("wyłączona", "blue"), 1: ("bieg jałowy", "yellow"), 2: ("praca", "green"),
+               3: ("bieg jałowy – strata", "orange"), 9: ("brak danych", "#8e8e8e")}      # brak danych szary, nie czerwony (D15)
+STATE_MAP = [{"type": "value", "options": {str(code): {"text": text, "color": color, "index": i}
+                                           for i, (code, (text, color)) in enumerate(STATE_CODES.items())}}]
+NET_COST = ("**Koszt zmienny energii netto**: energia × stawki zmienne [zł/kWh] cennika z `config/site.yaml` (energia, dystrybucja "
+            "zmienna, opłaty jakościowa, OZE, kogeneracyjna, mocowa), bez opłat stałych i VAT. Doby lokalne (Europe/Warsaw). ")
+
+
+def site_holidays_until(path: Path = SITE) -> str:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return str(raw["calendar"]["holidays_until"])
+
+
+def meters_variable() -> dict:
+    """Wybór liczników (wiele, domyślnie wszystkie); etykieta z dopiskiem SYMULACJA z devices.source (S10)."""
+    sql = f"SELECT device_id AS __value, {SIM_LABEL} AS __text FROM devices WHERE kind = 'energy_meter' AND enabled ORDER BY 1"
+    return {"type": "query", "name": "meters", "label": "Liczniki", "datasource": DS, "refresh": 1, "sort": 1, "multi": True,
+            "includeAll": True, "hide": 0, "query": sql, "definition": sql,
+            "current": {"selected": True, "text": ["All"], "value": ["$__all"]}}
+
+
+def unit_overrides(units: dict[str, str], decimals: dict[str, int] | None = None) -> list[dict]:
+    out = []
+    for name, unit in units.items():
+        props = [{"id": "unit", "value": unit}]
+        if decimals and name in decimals:
+            props.append({"id": "decimals", "value": decimals[name]})
+        out.append({"matcher": {"id": "byName", "options": name}, "properties": props})
+    return out
+
+
+def cost_tile_sql(first_day: str, last_day: str) -> str:
+    return (f"SELECT now() AS time, sum(cost_zl) AS \"Koszt\", sum(energy_wh) / 1000.0 AS \"Energia\" FROM energy_daily "
+            f"WHERE {SEL} AND local_day BETWEEN {first_day} AND {last_day}")
+
+
+def tariff_status_sql() -> str:
+    """Status cennika (D16, K5-U4) – ta sama reguła co ostrzeżenie usługi analytics (`coverage_warnings`): koniec znanych stawek
+    składnika (ostatnia wpisana wersja) < dziś + 30 dni. Wersja `provisional` obowiązująca dziś – stawki tymczasowe w użyciu."""
+    return (
+        "WITH c AS (SELECT component, min(label) AS label, CASE WHEN bool_or(valid_to IS NULL) THEN NULL ELSE max(valid_to) END AS until "
+        "FROM tariffs GROUP BY component), "
+        f"t AS (SELECT {TODAY} AS today), "
+        "past AS (SELECT string_agg(label, ', ' ORDER BY label) AS labels, min(until) AS until FROM c, t WHERE until < t.today), "
+        "near AS (SELECT string_agg(label, ', ' ORDER BY label) AS labels, min(until) AS until FROM c, t "
+        "WHERE until >= t.today AND until < t.today + 30), "
+        "prov AS (SELECT string_agg(DISTINCT label, ', ') AS labels, min(valid_from) AS since FROM tariffs, t "
+        "WHERE provisional AND valid_from <= t.today AND (valid_to IS NULL OR valid_to >= t.today)) "
+        # W5 (review k5): części składane w jeden komunikat (najgorsza na początku – od niej kolor), żeby stawki tymczasowe
+        # nie zasłaniały ostrzeżenia o końcu stawek innych składników
+        "SELECT now() AS time, CASE WHEN (SELECT count(*) FROM c) = 0 THEN 'Brak cennika w bazie (usługa analytics nie zsynchronizowała tariffs)' "
+        "WHEN past.until IS NULL AND prov.since IS NULL AND near.until IS NULL THEN 'Stawki wpisane do ' "
+        "|| coalesce((SELECT to_char(min(until), 'DD.MM.YYYY') FROM c), 'bez końca') "
+        "ELSE concat_ws('; ', "
+        "'Stawki tymczasowe od ' || to_char(past.until + 1, 'DD.MM.YYYY') || ' (' || past.labels "
+        "|| ') – ostatnia znana stawka; uzupełnić po decyzji URE i przeliczyć (recompute)', "
+        "'Stawki tymczasowe od ' || to_char(prov.since, 'DD.MM.YYYY') || ' (' || prov.labels "
+        "|| ') – uzupełnić po decyzji URE i przeliczyć (recompute)', "
+        "'Stawki ' || extract(year FROM near.until + 1) || ' niepotwierdzone (' || near.labels "
+        "|| ') – uzupełnić po decyzji URE; obecne do ' || to_char(near.until, 'DD.MM.YYYY')) END AS \"Status\" "
+        "FROM past, near, prov")
+
+
+def holidays_status_sql(until: str) -> str:
+    day = f"DATE '{until}'"
+    shown = f"to_char({day}, 'DD.MM.YYYY')"
+    return (f"SELECT now() AS time, CASE WHEN {day} < {TODAY} THEN 'Lista dni wolnych skończyła się ' || {shown} "
+            "|| ' – święta liczone jak dni robocze; dopisać kolejny rok w config/site.yaml' "
+            f"WHEN {day} < {TODAY} + 30 THEN 'Lista dni wolnych kończy się ' || {shown} || ' – dopisać kolejny rok w config/site.yaml' "
+            f"ELSE 'Dni wolne wpisane do ' || {shown} END AS \"Status\"")
+
+
+STATUS_MAP = [{"type": "regex", "options": {"pattern": pattern, "result": {"color": color, "index": i}}}
+              for i, (pattern, color) in enumerate((("^Stawki tymczasowe.*|^Lista dni wolnych skończyła.*|^Brak cennika.*", "orange"),
+                                                    (".*niepotwierdzone.*|^Lista dni wolnych kończy.*", "yellow"),
+                                                    ("^Stawki wpisane.*|^Dni wolne wpisane.*", "green")))]
+
+
+def text_stat(title: str, description: str, sql: str) -> dict:
+    panel = stat(title, description, [target(sql, "table")], color_mode="background", mappings=STATUS_MAP)
+    panel["options"]["reduceOptions"]["fields"] = "/^Status$/"
+    panel["options"]["textMode"] = "value"
+    panel["fieldConfig"]["defaults"]["color"] = {"mode": "fixed", "fixedColor": "text"}
+    return panel
+
+
+def costs() -> Dash:
+    d = Dash("aip-koszty", "Koszty i stany",
+             "Koszt zmienny energii netto, stany maszyn, bieg jałowy, pobór poza pracą, moc bazowa, braki danych licznika i status "
+             "cennika – z wyników usługi analytics (minuta po minucie, doby lokalne). Domyślnie dziś od północy.", "1m", "now/d")
+    d.variables = [meters_variable()]
+    d.links = nav_links()
+    d.add(_panel("text", "Co pokazuje ten pulpit", "Definicja kosztu i znacznik danych symulowanych.", [],
+                 options={"mode": "markdown", "content": NET_COST + SIM_BANNER}), 24, 3, new_row=True)
+    fleet_note = ("Suma wybranych liczników (zmienna „Liczniki”); przy „All” to **flota (real + symulacja)** – licznik prawdziwy "
+                  "i liczniki symulowane razem. ")
+    measured = "Koszt i energia zmierzone (z obecnych próbek): przy brakach danych dolna granica – szacunek z uzupełnieniem w tabeli jakości. "
+    tiles = (("Koszt dziś", TODAY, TODAY, "Doba lokalna w toku (od północy czasu lokalnego), aktualizowana co minutę. "),
+             ("Koszt wczoraj", f"{TODAY} - 1", f"{TODAY} - 1", "Poprzednia doba lokalna (23, 24 albo 25 h – zmiana czasu). "),
+             ("Koszt 7 dób", f"{TODAY} - 6", TODAY, "Ostatnie 7 dób lokalnych łącznie z dzisiejszą (w toku). "),
+             ("Koszt w tym miesiącu", f"date_trunc('month', {TODAY})::date", TODAY,
+              "Od 1. dnia bieżącego miesiąca (czas lokalny) do teraz. "))
+    for i, (title, first, last, note) in enumerate(tiles):
+        d.add(stat(title, note + fleet_note + measured + "Niezależne od zakresu pulpitu.",
+                   [target(cost_tile_sql(first, last), "table")], color_mode="none", no_value="Brak danych",
+                   overrides=unit_overrides({"Koszt": COST_UNIT, "Energia": KWH}, {"Koszt": 2, "Energia": 1})),
+              6, 4, new_row=(i == 0))
+    d.add(text_stat("Status cennika",
+                    "Stawki zmienne z config/site.yaml (tabela tariffs). Żółty: koniec wpisanych stawek w ciągu 30 dni (D16) – uzupełnić "
+                    "nowe stawki po decyzji URE. Pomarańczowy: koszt liczony na stawkach tymczasowych (ostatnia znana stawka albo wersja "
+                    "oznaczona jako tymczasowa) – po wpisaniu prawdziwych stawek przeliczyć okres (recompute). Ta sama reguła co "
+                    "ostrzeżenie w logu usługi analytics.", tariff_status_sql()), 16, 3, new_row=True)
+    until = site_holidays_until()
+    d.add(text_stat("Kalendarz dni wolnych",
+                    "Koniec listy świąt w config/site.yaml (K0-U5). Po tej dacie święta byłyby liczone jak dni robocze (strefy, zmiany, "
+                    "opłata mocowa); 30 dni wcześniej – żółty. Data wpisana przy generowaniu pulpitu – po zmianie listy uruchom "
+                    "grafana/generate.py (test pilnuje zgodności).", holidays_status_sql(until)), 8, 3)
+    # --- rozbicie kosztu w zakresie pulpitu (energy_state_1m, filtr na bucket) ---
+    range_note = "Zakres pulpitu (pełne minuty z wyników analityki). "
+    base = f"FROM energy_state_1m s WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND {S_SEL}"
+    cols = "sum(s.cost_zl) AS \"Koszt\", sum(s.energy_wh) / 1000.0 AS \"Energia\""
+    money = unit_overrides({"Koszt": COST_UNIT, "Energia": KWH}, {"Koszt": 2, "Energia": 2})
+    d.add(table("Koszt wg urządzeń", range_note + fleet_note + measured,
+                [target(f"SELECT {D_LABEL} AS \"Urządzenie\", {cols} FROM energy_state_1m s JOIN devices d USING (device_id) "
+                        f"WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND {S_SEL} "
+                        f"GROUP BY 1 ORDER BY 2 DESC NULLS LAST", "table")], overrides=money), 8, 7, new_row=True)
+    d.add(table("Koszt wg stref", range_note + "Strefy taryfy C22a (szczyt / pozaszczyt) wg godziny i miesiąca, dni wolne całą dobą "
+                "pozaszczyt. " + fleet_note,
+                [target("SELECT coalesce((SELECT max(t.zone_label) FROM tariffs t WHERE t.zone = g.zone), g.zone) AS \"Strefa\", "
+                        f"\"Koszt\", \"Energia\" FROM (SELECT s.zone, {cols} {base} GROUP BY 1) g ORDER BY 2 DESC NULLS LAST",
+                        "table")], overrides=money), 8, 7)
+    shift_label = ("CASE WHEN s.shift IS NULL THEN 'poza zmianami' WHEN s.time_category = 'break' THEN 'zmiana ' || s.shift || ' – przerwy' "
+                   "ELSE 'zmiana ' || s.shift END")
+    d.add(table("Koszt wg zmian", range_note + "Zmiany i przerwy z kalendarza zakładu (config/site.yaml); „poza zmianami” – noce, "
+                "niedziele i święta. " + fleet_note,
+                [target(f"SELECT {shift_label} AS \"Zmiana\", {cols} {base} GROUP BY 1 ORDER BY 1", "table")], overrides=money), 8, 7)
+    # K5-U1: odczyt `price_components` (jsonb) z minut miesiąca trwał > 1 s – doby lokalne w całości w zakresie z `energy_daily`
+    # (cost_by_component_zl, te same minuty), z minut tylko części dób na brzegach zakresu (dwa skany z filtrem stałym na bucket).
+    f, t = "$__timeFrom()::timestamptz", "$__timeTo()::timestamptz"
+    full_from = f"((({f} AT TIME ZONE '{TZ}') - interval '1 microsecond')::date + 1)"          # pierwsza doba w całości w zakresie
+    full_to = f"(({t} AT TIME ZONE '{TZ}')::date)"                                           # doba po ostatniej pełnej
+    fs, te = f"({full_from}::timestamp AT TIME ZONE '{TZ}')", f"({full_to}::timestamp AT TIME ZONE '{TZ}')"
+    edge = f"FROM energy_state_1m s WHERE {S_SEL} AND s.energy_wh IS NOT NULL AND s.bucket"
+    d.add(table("Koszt wg składników ceny", range_note + "Koszt każdego składnika = energia minuty × jego stawka (zapisana przy minucie); "
+                "doby lokalne w całości w zakresie z podsumowań dobowych (te same minuty, szybciej). Suma składników = koszt "
+                "całkowity. " + fleet_note,
+                [target(f"WITH m AS (SELECT s.price_components AS pc, s.energy_wh {edge} >= {f} AND s.bucket < least({fs}, {t}) "
+                        f"UNION ALL SELECT s.price_components, s.energy_wh {edge} >= greatest({te}, {fs}, {f}) AND s.bucket < {t}), "
+                        "g AS (SELECT pc, sum(energy_wh) AS wh FROM m GROUP BY 1), "
+                        "parts AS (SELECT c.key, g.wh / 1000.0 * c.value::float8 AS cost FROM g, jsonb_each_text(g.pc) c "
+                        "UNION ALL SELECT c.key, c.value::float8 FROM energy_daily e, jsonb_each_text(e.cost_by_component_zl) c "
+                        f"WHERE e.{SEL} AND e.local_day >= {full_from} AND e.local_day < {full_to}) "
+                        "SELECT coalesce((SELECT min(t.label) FROM tariffs t WHERE t.component = parts.key), parts.key) AS \"Składnik\", "
+                        "sum(cost) AS \"Koszt\" FROM parts GROUP BY parts.key ORDER BY 2 DESC", "table")],
+                overrides=unit_overrides({"Koszt": COST_UNIT}, {"Koszt": 2})), 12, 7, new_row=True)
+    daily = timeseries(f"Koszt na dobę (ostatnie {OWN_DAYS} dób)",
+                       "Koszt zmienny energii netto każdej doby lokalnej, słupki skumulowane na licznik (doba dzisiejsza w toku). "
+                       f"Własny zakres: ostatnie {OWN_DAYS} dób od dziś, niezależnie od zakresu pulpitu. " + fleet_note,
+                       [target(f"SELECT {DAY_TIME} AS time, {D_LABEL} AS metric, e.cost_zl AS value "
+                               f"FROM energy_daily e JOIN devices d USING (device_id) WHERE e.{SEL} AND e.local_day > {TODAY} - {OWN_DAYS} "
+                               "ORDER BY 1")],
+                       unit=COST_UNIT, bars=True, span_ms=0, decimals=2, min_=0, time_from=f"{OWN_DAYS}d")
+    daily["fieldConfig"]["defaults"]["custom"]["stacking"] = {"mode": "normal", "group": "A"}
+    d.add(daily, 12, 7)
+    # --- stany ---
+    d.add(state_timeline("Stany maszyn",
+                         "Stan każdej minuty z progów mocy z config/devices.yaml (sekcja analytics): wyłączona, bieg jałowy, praca; "
+                         "„bieg jałowy – strata” = bieg jałowy w czasie pracy w ciągu dłuższym niż próg (D7). „Brak danych” (szary) – "
+                         "pokrycie minuty pomiarem poniżej 50 %; przyczynę pokazują adnotacje okien testów i przerw (pomarańczowe znaczniki "
+                         "na osi, K0-U7); szary także, gdy analityka nie ma wyników dla minut (luka albo zatrzymana usługa). Zakres pulpitu do 7 dni; przy dłuższym panel jest pusty (jak inne osie stanów) – koszty i stratę pokazują panele dobowe.",
+                         [target("WITH s AS (SELECT s.bucket, " + D_AXIS_LABEL + " AS label, CASE WHEN s.state = 'no_data' THEN 9 "
+                                 "WHEN s.idle_waste THEN 3 WHEN s.state = 'run' THEN 2 WHEN s.state = 'idle' THEN 1 ELSE 0 END AS code "
+                                 "FROM energy_state_1m s JOIN devices d USING (device_id) WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND " + S_SEL + " "
+                                 "AND ($__timeTo()::timestamptz - $__timeFrom()::timestamptz) <= interval '7 days'), "
+                                 "c AS (SELECT *, lag(code) OVER w AS prev, lag(bucket) OVER w AS prev_bucket, lead(bucket) OVER w AS next_bucket "
+                                 "FROM s WINDOW w AS (PARTITION BY label ORDER BY bucket)) "
+                                 "SELECT bucket AS time, label AS metric, code AS value FROM c "
+                                 "WHERE prev IS DISTINCT FROM code OR bucket - prev_bucket > interval '1 minute' "
+                                 # W3 (review k5): luka w wynikach analityki albo ich koniec starszy niż 5 min = „brak danych” (kod 9),
+                                 # nie poprzedni stan przeciągnięty przez spanNulls (jak _states, K8-V1)
+                                 "UNION ALL SELECT bucket + interval '1 minute', label, 9 FROM c WHERE next_bucket - bucket > interval '1 minute' "
+                                 "OR (next_bucket IS NULL AND bucket + interval '1 minute' < least($__timeTo()::timestamptz, now() - interval '5 minutes')) "
+                                 "ORDER BY 1, 2")],
+                         STATE_MAP), 24, 9, new_row=True)
+    d.panels[-1]["fieldConfig"]["defaults"]["custom"]["spanNulls"] = True      # format długi: inne urządzenia w tej chwili = null
+    # --- bieg jałowy ---
+    waste = f"FROM energy_state_1m s WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND {S_SEL} AND s.idle_waste"
+    d.add(stat("Strata biegu jałowego",
+               "Bieg jałowy w czasie pracy w ciągu dłuższym niż próg urządzenia (D7): godziny, energia i koszt w zakresie pulpitu. "
+               + fleet_note,
+               # W4 (review k5): po wszystkich minutach zakresu – bez wyników analityki „Brak danych”, nie 0
+               [target("SELECT now() AS time, CASE WHEN count(*) > 0 THEN count(*) FILTER (WHERE s.idle_waste) / 60.0 END AS \"Czas\", "
+                       "CASE WHEN count(*) > 0 THEN coalesce(sum(s.energy_wh) FILTER (WHERE s.idle_waste), 0) / 1000.0 END AS \"Energia\", "
+                       "CASE WHEN count(*) > 0 THEN coalesce(sum(s.cost_zl) FILTER (WHERE s.idle_waste), 0) END AS \"Koszt\" "
+                       f"FROM energy_state_1m s WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND {S_SEL}", "table")], color_mode="none", no_value="Brak danych",
+               overrides=unit_overrides({"Czas": "suffix: h", "Energia": KWH, "Koszt": COST_UNIT}, {"Czas": 1, "Energia": 2, "Koszt": 2})),
+          6, 8, new_row=True)
+    d.add(table("Postoje w biegu jałowym (lista)",
+                "Każdy ciąg minut „bieg jałowy – strata”: od, do, minuty, energia i koszt (najnowsze na górze, do 500). Ciąg przecięty "
+                "granicą zakresu pulpitu jest pokazany tylko w części z zakresu. " + range_note,
+                [target("WITH w AS (SELECT s.device_id, s.bucket, s.energy_wh, s.cost_zl, s.bucket - (row_number() OVER "
+                        "(PARTITION BY s.device_id ORDER BY s.bucket)) * interval '1 minute' AS grp " + waste + ") "
+                        f"SELECT {D_LABEL} AS \"Urządzenie\", min(w.bucket) AS \"Od\", max(w.bucket) + interval '1 minute' AS \"Do\", "
+                        "count(*) AS \"Minuty\", sum(w.energy_wh) / 1000.0 AS \"Energia\", sum(w.cost_zl) AS \"Koszt\" "
+                        "FROM w JOIN devices d USING (device_id) GROUP BY 1, w.device_id, w.grp ORDER BY 2 DESC LIMIT 500", "table")],
+                overrides=unit_overrides({"Energia": KWH, "Koszt": COST_UNIT},
+                                         {"Energia": 3, "Koszt": 2})), 10, 8)
+    d.add(table("Strata biegu jałowego na dobę",
+                "Doby lokalne zakresu pulpitu (cała doba, także gdy zakres obejmuje jej część), urządzenia ze stratą > 0. Doba w toku – "
+                "wartości bieżące.",
+                [target(f"SELECT to_char(e.local_day, 'YYYY-MM-DD') AS \"Doba\", {D_LABEL} AS \"Urządzenie\", e.idle_waste_min AS \"Minuty\", "
+                        "e.idle_waste_wh / 1000.0 AS \"Energia\", e.idle_waste_zl AS \"Koszt\" FROM energy_daily e JOIN devices d USING (device_id) "
+                        f"WHERE e.{SEL} AND e.local_day BETWEEN {FROM_DAY} AND {TO_DAY} AND e.idle_waste_min > 0 ORDER BY 1 DESC, 2",
+                        "table")],
+                overrides=unit_overrides({"Energia": KWH, "Koszt": COST_UNIT}, {"Energia": 3, "Koszt": 2})), 8, 8)
+    # --- poza pracą, moc bazowa ---
+    d.add(table("Pobór poza pracą",
+                "Doby lokalne zakresu pulpitu, tylko urządzenia pracujące na zmiany (K0-U6). Czuwanie: poza zmianami w stanie „wyłączona” "
+                "(zasilacze, sterowanie). Zostawione po zmianie: poza zmianami w biegu jałowym albo pracy. Moc bazowa: mediana mocy minut "
+                "poza zmianami (mediana z dób).",
+                [target(f"SELECT {D_LABEL} AS \"Urządzenie\", sum(e.off_hours_standby_wh) / 1000.0 AS \"Czuwanie [kWh]\", "
+                        "sum(e.off_hours_standby_zl) AS \"Czuwanie [zł]\", sum(e.off_hours_left_on_wh) / 1000.0 AS \"Zostawione [kWh]\", "
+                        "sum(e.off_hours_left_on_zl) AS \"Zostawione [zł]\", percentile_cont(0.5) WITHIN GROUP (ORDER BY e.base_power_w) "
+                        "AS \"Moc bazowa\" FROM energy_daily e JOIN devices d USING (device_id) "
+                        f"WHERE e.{SEL} AND e.local_day BETWEEN {FROM_DAY} AND {TO_DAY} "
+                        "AND (e.off_hours_standby_wh IS NOT NULL OR e.off_hours_left_on_wh IS NOT NULL OR e.base_power_w IS NOT NULL) "
+                        "GROUP BY 1 ORDER BY 1", "table")],
+                overrides=unit_overrides({"Czuwanie [kWh]": KWH, "Zostawione [kWh]": KWH, "Czuwanie [zł]": COST_UNIT,
+                                          "Zostawione [zł]": COST_UNIT, "Moc bazowa": "watt"},
+                                         {"Czuwanie [kWh]": 2, "Zostawione [kWh]": 2, "Czuwanie [zł]": 2, "Zostawione [zł]": 2,
+                                          "Moc bazowa": 0})), 18, 6, new_row=True)
+    d.add(stat("Moc bazowa floty",
+               "Mediana sumy mocy wybranych liczników w minutach poza zmianami (K0-U6), tylko minuty z danymi (pokrycie ≥ 50 %) ze wszystkich wybranych liczników. "
+               "Przy „All” flota łączy licznik prawdziwy i liczniki symulowane (z urządzeniami pracującymi całą dobę, calendar: always). " + range_note,
+               [target(f"WITH b AS (SELECT s.bucket, sum(s.power_avg_w) AS p, count(s.power_avg_w) AS n FROM energy_state_1m s "
+                       f"WHERE s.bucket >= $__timeFrom()::timestamptz AND s.bucket < $__timeTo()::timestamptz AND {S_SEL} AND s.time_category = 'off_hours' AND s.state <> 'no_data' GROUP BY 1) "
+                       "SELECT now() AS time, percentile_cont(0.5) WITHIN GROUP (ORDER BY p) AS \"Moc bazowa\" FROM b "
+                       f"WHERE n = (SELECT count(*) FROM devices WHERE {SEL})", "table")],
+               unit="watt", decimals=0, color_mode="none", no_value="Brak minut poza zmianami w zakresie"), 6, 6)
+    # --- jakość danych (własny zakres OWN_DAYS dób) ---
+    errors = timeseries(f"Błędy licznika prawdziwego na dobę (ostatnie {OWN_DAYS} dób)",
+                        "Udział sekund błędu komunikacji PLC–licznik (meter_status ≠ 0, meter_error_s) w dobie lokalnej, liczniki prawdziwe. "
+                        f"Czerwona linia {ERROR_LIMIT_PCT:g} %: powyżej – wracamy do diagnozy przewodu RS485 (E2-PLC1, K0-D3). Brak próbek "
+                        "z innych przyczyn (PLC, sieć) to luki, nie błędy licznika. "
+                        f"Doba w toku liczona do pełnej doby (udział rośnie w ciągu dnia). Własny zakres: ostatnie {OWN_DAYS} dób od dziś.",
+                        [target(f"SELECT {DAY_TIME} AS time, {D_LABEL} AS metric, 100.0 * e.meter_error_s / e.day_seconds AS value "
+                                f"FROM energy_daily e JOIN devices d USING (device_id) WHERE e.{SEL} AND d.source = 'real' "
+                                f"AND e.local_day > {TODAY} - {OWN_DAYS} ORDER BY 1")],
+                        unit="percent", bars=True, span_ms=0, decimals=2, min_=0, soft_max=ERROR_LIMIT_PCT * 1.5,
+                        thresholds=[{"color": "green", "value": None}, {"color": "red", "value": ERROR_LIMIT_PCT}],
+                        time_from=f"{OWN_DAYS}d")
+    errors["fieldConfig"]["defaults"]["custom"]["thresholdsStyle"] = {"mode": "line"}
+    d.add(errors, 12, 8, new_row=True)
+    d.add(table(f"Pokrycie i szacunek kosztu (ostatnie {OWN_DAYS} dób)",
+                "Na dobę lokalną i licznik: pokrycie doby pomiarem, sekundy błędu licznika i luk, koszt zmierzony (dolna granica) "
+                "i z uzupełnieniem (koszt / pokrycie, tylko doba zamknięta z pokryciem ≥ 50 %), stawki tymczasowe. Doba w toku na górze; jej pokrycie liczone do pełnej doby, więc rośnie w ciągu dnia.",
+                [target(f"SELECT to_char(e.local_day, 'YYYY-MM-DD') AS \"Doba\", {D_LABEL} AS \"Urządzenie\", e.coverage AS \"Pokrycie\", "
+                        "e.meter_error_s AS \"Błędy [s]\", e.gap_s AS \"Luki [s]\", e.cost_zl AS \"Koszt zmierzony\", "
+                        "e.cost_estimate_zl AS \"Koszt z uzupełnieniem\", CASE WHEN e.price_provisional THEN 'tak' ELSE '' END AS \"Stawki tymcz.\" "
+                        f"FROM energy_daily e JOIN devices d USING (device_id) WHERE e.{SEL} AND e.local_day > {TODAY} - {OWN_DAYS} "
+                        "ORDER BY 1 DESC, d.source = 'sim', 2", "table")],
+                overrides=unit_overrides({"Pokrycie": "percentunit", "Błędy [s]": "s", "Luki [s]": "s", "Koszt zmierzony": COST_UNIT,
+                                          "Koszt z uzupełnieniem": COST_UNIT},
+                                         {"Pokrycie": 1, "Błędy [s]": 0, "Luki [s]": 0, "Koszt zmierzony": 2, "Koszt z uzupełnieniem": 2})),
+          12, 8)
+    # --- cennik ---
+    d.add(table("Stawki obowiązujące dziś",
+                "Składniki ceny zmiennej na dziś (tabela tariffs z config/site.yaml) ze źródłem. Składnik bez stawki na dziś – ostatnia "
+                "znana stawka oznaczona jako tymczasowa (D16).",
+                [target("WITH c AS (SELECT component, max(valid_to) AS last_to, bool_or(valid_to IS NULL) AS open FROM tariffs GROUP BY 1) "
+                        "SELECT t.label AS \"Składnik\", coalesce(t.zone_label, CASE t.zone WHEN 'all' THEN 'cała doba' ELSE t.zone END) AS \"Strefa\", "
+                        "t.rate_zl_kwh AS \"Stawka\", to_char(t.valid_from, 'YYYY-MM-DD') AS \"Od\", coalesce(to_char(t.valid_to, 'YYYY-MM-DD'), '–') "
+                        f"AS \"Do\", CASE WHEN t.valid_to < {TODAY} THEN 'tak (ostatnia znana)' WHEN t.provisional THEN 'tak' ELSE '' END "
+                        "AS \"Tymczasowa\", t.source AS \"Źródło\" FROM tariffs t JOIN c USING (component) "
+                        f"WHERE (t.valid_from <= {TODAY} AND (t.valid_to IS NULL OR t.valid_to >= {TODAY})) "
+                        f"OR (NOT c.open AND t.valid_to = c.last_to AND c.last_to < {TODAY}) ORDER BY t.component, t.zone", "table")],
+                overrides=unit_overrides({"Stawka": "suffix: zł/kWh"}, {"Stawka": 4})), 24, table_height(8), new_row=True)
+    return d
+
+
 DASHBOARDS = {"przeglad": overview, "na-zywo": live, "jakosc": quality, "energia": energy, "diagnostyka": diagnostics,
-              "flota": fleet, "pompa": pump}
+              "flota": fleet, "pompa": pump, "koszty": costs}
 
 
 def render() -> dict[str, str]:
