@@ -20,6 +20,23 @@ Czasy lokalne, chyba że „UTC”.
 - kolejne postoje według modelu: 11:21, 16:18, 18:15, 20:57;
 - pełną dobę (oczekiwane 6 postojów, model 103,8 min) podam po północy, jako uzupełnienie tego raportu.
 
+**Uzupełnienie K6R-U3 – pełna doba 1.12** (odczyt 2.12 00:11, produkcja, `energy_state_1m` i `energy_daily`):
+
+| Postój | Minuty | kWh | zł |
+| --- | --- | --- | --- |
+| 08:04–08:25 | 21 | 0,315 | 0,388 |
+| 08:45–09:06 | 21 | 0,326 | 0,402 |
+| 11:21–11:35 | 14 | 0,215 | 0,234 |
+| 16:19–16:35 | 16 | 0,241 | 0,297 |
+| 18:15–18:27 | 12 | 0,180 | 0,222 |
+| 20:58–21:16 | 18 | 0,273 | 0,301 |
+| **razem (6 postojów)** | **102** | **1,551** | **1,844** |
+
+- **Zgodność z modelem:** wszystkie 6 postojów planu modelu, a początki z dokładnością do minuty (16:18 / 16:19, 20:57 / 20:58). Model ma 103,8 min, analityka 102 min, bo liczy minuty, w których przeważa bieg jałowy.
+- **Zgodność z dobą:** `energy_daily`: `idle_waste_min` 102, 1,551 kWh, 1,844 zł – tyle samo co suma minut. Koszt doby pakowaczki 52,12 zł; pokrycie 100 %, więc szacunek = pomiar.
+- **Krótsze przerwy:** biegu jałowego w czasie pracy krótszego niż próg (5 min), czyli przerwy technologicznej, nie było (0 ciągów).
+- **E2-PLC1:** Finder 1.12 – 300 s błędów, **0,35 % doby**, poniżej progu 1 % z etapu 5.
+
 **E2-PLC1:**
 - Finder 25.11–30.11: 0,37–0,57 % doby;
 - 1.12 do 10:49: 0,255 %;
