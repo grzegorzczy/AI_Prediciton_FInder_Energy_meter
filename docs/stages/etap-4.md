@@ -8,7 +8,7 @@ Grafana: [`docs/grafana.md`](../grafana.md), model danych: [`docs/data-model.md`
 
 | Cel | Gotowe, gdy | Stan |
 | --- | --- | --- |
-| Stany off/idle/run, koszty, zmiany, pobór poza pracą | **Koszt jednego dnia zgadza się z ręcznym wyliczeniem** | **Spełnione (dwa niezależne przeliczenia)** – doba kontrolna 25.11.2026: aplikacja **504,3412 zł** = CSV z surowych pomiarów × cena godziny **504,3412 zł** (różnica 0,000 %, Claude Code), niezależne przeliczenie architekta (CSV × ceny) – to samo. **Arkusz Grzegorza (`SUMA.ILOCZYNÓW` z `e4-k4-kontrola-2026-11-25.csv`) – do wykonania** (punkt 13); wpis „zgodne” po wyniku (K6R-U1) |
+| Stany off/idle/run, koszty, zmiany, pobór poza pracą | **Koszt jednego dnia zgadza się z ręcznym wyliczeniem** | **Spełnione – trzy niezależne przeliczenia** doby kontrolnej 25.11.2026 (decyzja Grzegorza 1.12): (1) Claude Code – aplikacja **504,3412 zł** = CSV z surowych pomiarów × cena godziny **504,3412 zł** (różnica 0,000 %); (2) architekt – CSV × ceny godzin, to samo; (3) pulpit „Koszty i stany” dla doby 25.11 ([zrzut 11](../images/etap4/11-koszty-doba-kontrolna-2026-11-25.png)): urządzenia 219,86 / 152,99 / 74,49 / 56,83 / 0,18 zł, strefy (252,98 + 251,37) i zmiany = **504,34 zł**. Ręczny arkusz pominięty decyzją Grzegorza (punkt 13) |
 
 ## Co powstało
 
@@ -48,7 +48,7 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 | 10 | Grafana → „Koszty i stany”, dziś i 7 dni | kafelki kosztu, rozbicia, oś stanów z trwającymi przedziałami do teraz (K6-U1), status cennika żółty (stawki 2027) | OK (Grzegorz, 1.12): [03](../images/etap4/03-koszty-dzis-koszt.png)–[07](../images/etap4/07-koszty-7d-jakosc-bledy-finder.png); oś stanów 24 h [08a](../images/etap4/08a-koszty-stany-24h.png) i 7 dni [08b](../images/etap4/08b-koszty-stany-7d.png) – Finder i pasteryzator ciągłe do prawej krawędzi (K6-U1 potwierdzone); status cennika żółty [09](../images/etap4/09-koszty-status-cennika-zolty.png) |
 | 11 | Grafana → „Licznik na żywo” | U, I, P, Q, PF widoczne; wiersz „Jakość zasilania i diagnostyka licznika” zwinięty, po rozwinięciu S, f, THD, kąt, temperatura (Finder) | OK (Grzegorz, 1.12): [10a](../images/etap4/10a-licznik-na-zywo-finder.png), wiersz zwinięty [10b](../images/etap4/10b-licznik-na-zywo-finder-wiersz-zwiniety.png), rozwinięty [10c](../images/etap4/10c-licznik-na-zywo-finder-wiersz-rozwiniety.png) |
 | 12 | Pełny zestaw testów na `aip-test` (uruchamiam ja) | 0 failed | OK (1.12, `d9b7971`, z `AIP_SLOW_PANELS=1`): **1013 passed, 6 skipped, 0 failed** w 41 min 54 s; pominięte = pomiary wydajności (`tests/run-perf.sh`) |
-| 13 | Arkusz Grzegorza: `docs/handoff/e4-k4-kontrola-2026-11-25.csv`, kWh × cena godziny (`SUMA.ILOCZYNÓW`, ceny w `e4-k4-report.md`) | flota **504,34 zł** (różnica ≤ 0,1 %) | do wykonania (Grzegorz) |
+| 13 | Kontrola doby 25.11 na pulpicie „Koszty i stany” (zakres 2026-11-25 00:00–23:59:59, Liczniki = All) | suma urządzeń, stref i zmian = 504,34 zł (= aplikacja vs CSV i przeliczenie architekta) | OK (Grzegorz, 1.12): [zrzut 11](../images/etap4/11-koszty-doba-kontrolna-2026-11-25.png); ręczny arkusz `SUMA.ILOCZYNÓW` pominięty decyzją Grzegorza – kryterium potwierdzone trzema przeliczeniami |
 | 14 | `sudo journalctl -k --since "2026-12-01" \| grep -i -E "oom\|killed process"` (Grzegorz, K6R-U2) | wynik do raportu: czy restart bazy testowej 1.12 to OOM | OK (Grzegorz, 1.12): brak wpisów OOM / killed process – to nie był brak pamięci jądra; przyczyna restartu bazy testowej nieustalona (obserwacja) |
 
 ## Wyniki kroków
@@ -59,7 +59,7 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 | k1 | E3-O1 (walidacja configu), `site.yaml` z taryfą C22a | OK; stawki potwierdzone w TD 2026 |
 | k2 | Migracja 015, blokada `flock` testów | OK; funkcje zakresowe 38–275 ms zamiast widoków |
 | k3 | Usługa `analytics` | OK; D7 – strata = cały ciąg idle > 5 min |
-| k4 | Wdrożenie, przeliczenie historii, kontrola 25.11 | OK: 106 362 minuty / 76 dób w 71,8 s; **504,3412 zł** = CSV (Claude Code) = przeliczenie architekta; arkusz Grzegorza – do wykonania |
+| k4 | Wdrożenie, przeliczenie historii, kontrola 25.11 | OK: 106 362 minuty / 76 dób w 71,8 s; **504,3412 zł** = CSV (Claude Code) = przeliczenie architekta; w k6 potwierdzone na pulpicie (zrzut 11) |
 | k4b | Pakowaczka czeka na produkt | OK: `waits_per_8h: 3` (6 postojów w dzień roboczy, 3 w sobotę) |
 | k5 | Grafana „Koszty i stany” | OK: K5-U1…U4; Grafana 165 MiB przy zapytaniach |
 | k6 | Reguła ≤, K6-U1…U4, migracja 018, dokumenty | pełny zestaw 1013/0, reviewer bez blokujących; produkcja `d9b7971`, panele 315 zapytań / 0 błędów |
@@ -78,6 +78,7 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 - k5 (1.12 ok. 09:00): koszty dziś [03](../images/etap4/03-koszty-dzis-koszt.png), rozbicie [04](../images/etap4/04-koszty-dzis-rozbicie.png),
   jakość danych i cennik [05](../images/etap4/05-koszty-dzis-jakosc-cennik.png), koszty 7 dni [06](../images/etap4/06-koszty-7d-koszt.png),
   błędy Findera 7 dni z linią 1 % [07](../images/etap4/07-koszty-7d-jakosc-bledy-finder.png).
+- k6: doba kontrolna 25.11 na pulpicie – kryterium etapu [11](../images/etap4/11-koszty-doba-kontrolna-2026-11-25.png).
 - k6 (Grzegorz, 1.12 po wdrożeniu): oś stanów „All” 24 h [08a](../images/etap4/08a-koszty-stany-24h.png) i 7 dni [08b](../images/etap4/08b-koszty-stany-7d.png),
   status cennika żółty [09](../images/etap4/09-koszty-status-cennika-zolty.png), „Licznik na żywo” – Finder [10a](../images/etap4/10a-licznik-na-zywo-finder.png),
   wiersz zwinięty [10b](../images/etap4/10b-licznik-na-zywo-finder-wiersz-zwiniety.png) i rozwinięty [10c](../images/etap4/10c-licznik-na-zywo-finder-wiersz-rozwiniety.png).
@@ -109,6 +110,6 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 
 ## Warunek zamknięcia
 
-Punkty 1–9 i 12 sprawdzone przez Claude Code na produkcji i `aip-test`, punkty 10–11 – zrzuty Grzegorza, 13 – arkusz Grzegorza,
-14 – polecenie OOM (Grzegorz); pełna doba postojów pakowaczki 1.12 (K6R-U3) dopisana po północy; akceptacja Grzegorza.
+Punkty 1–9 i 12 sprawdzone przez Claude Code na produkcji i `aip-test`, punkty 10–11 i 13 – zrzuty Grzegorza (13: doba 25.11 na pulpicie,
+ręczny arkusz pominięty decyzją Grzegorza), 14 – polecenie OOM (Grzegorz, brak wpisów); pełna doba postojów pakowaczki 1.12 (K6R-U3) dopisana po północy; akceptacja Grzegorza.
 Potem: `docs/plan.md` – etap 4 „Zakończony”; dokumentacja Word v4 (architekt).

@@ -31,5 +31,5 @@ przeszedł checklistę `docs/stages/etap-N.md` na sprzęcie.
 | 1 | Zakończony 23.11.2026 (kryterium: `mbpoll` pokazał 240,4 V) |
 | 2 | Zakończony 26.11.2026 (checklista `docs/stages/etap-2.md` zaakceptowana przez Grzegorza) |
 | 3 | Zakończony 29.11.2026 (checklista `docs/stages/etap-3.md` zaakceptowana przez Grzegorza) |
-| 4 | Do akceptacji 1.12.2026 (kryterium: koszt 25.11 – aplikacja 504,3412 zł = wyliczenie z CSV; checklista `docs/stages/etap-4.md`) |
+| 4 | Do akceptacji 1.12.2026 (kryterium: koszt 25.11 = 504,3412 zł – trzy przeliczenia: aplikacja vs CSV, architekt, pulpit; checklista `docs/stages/etap-4.md`) |
 | 5–7 | Nie rozpoczęte |
