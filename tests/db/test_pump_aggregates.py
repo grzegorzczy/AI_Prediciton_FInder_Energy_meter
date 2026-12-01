@@ -29,7 +29,20 @@ def pump_minute(conn, start, speed_expr="2950", seconds=60, vib="3.0 + g / 600.0
 
 
 def refresh(conn, view="pump_1m", start=None, end=None):
-    conn.execute(f"CALL refresh_continuous_aggregate('{view}', %s::timestamptz, %s::timestamptz)", (start, end))
+    """Jak refresh_all: zadanie polityki odświeżania w tle może akurat trwać (LockNotAvailable) – ponawiamy. E5-k2: po migracji 019
+    (dwa nowe zadania w tle) wyścig na świeżej bazie trafiał regularnie."""
+    import time
+
+    import psycopg
+
+    for attempt in range(10):
+        try:
+            conn.execute(f"CALL refresh_continuous_aggregate('{view}', %s::timestamptz, %s::timestamptz)", (start, end))
+            return
+        except psycopg.errors.LockNotAvailable:
+            if attempt == 9:
+                raise
+            time.sleep(1)
 
 
 def test_values_and_running_flag(pg, migrated_db):

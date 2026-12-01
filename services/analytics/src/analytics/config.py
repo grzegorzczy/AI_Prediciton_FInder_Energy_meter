@@ -1,5 +1,5 @@
 """Config analityki: progi stanów urządzeń (blok `analytics` w config/devices.yaml, D5) i dane zakładu (config/site.yaml, D6–D10);
-od etapu 5 także ocena stanu maszyn (blok `condition` przy pompie, sekcja `diagnostics` zakładu – condition_config.py).
+od etapu 5 także ocena stanu maszyn (blok `condition` przy pompie, sekcja `data_diagnostics` zakładu – condition_config.py).
 
 Usługa nie startuje z błędnym configiem (D13, E3-O1): każdy błąd = ConfigError z miejscem.
 Sprawdzenie bez bazy:  python -m analytics.config --check [--devices config/devices.yaml] [--site config/site.yaml] [--today YYYY-MM-DD]
@@ -42,7 +42,7 @@ class Site:
     timezone: ZoneInfo
     calendar: SiteCalendar
     tariff: Tariff
-    diagnostics: Diagnostics      # etap 5, D10: progi zdarzeń „diagnostyka danych”
+    data_diagnostics: Diagnostics      # etap 5, D10: progi zdarzeń „diagnostyka danych”
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ class AnalyticsConfig:
     site: Site
     fingerprint: str              # skrót progów i configu zakładu – zapisywany przy wynikach (zmiana bez recompute = WARNING)
     condition: dict[str, ConditionConfig]   # etap 5: ocena stanu (pompa) – progi, trend, Isolation Forest
-    condition_version: str        # skrót bloków `condition` i `diagnostics` (osobny od `fingerprint` energii)
+    condition_version: str        # skrót bloków `condition` i `data_diagnostics` (osobny od `fingerprint` energii)
 
 
 def _thresholds(dev: Any, source: str, where: str) -> DeviceThresholds:
@@ -99,13 +99,13 @@ def load_devices(raw: Any) -> dict[str, DeviceThresholds]:
 
 
 def load_site(raw: Any) -> Site:
-    no_unknown(raw, {"site", "timezone", "calendar", "tariff", "diagnostics"}, "site.yaml")
+    no_unknown(raw, {"site", "timezone", "calendar", "tariff", "data_diagnostics"}, "site.yaml")
     try:
         zone = ZoneInfo(str(need(raw, "timezone", "site.yaml")))
     except (ZoneInfoNotFoundError, ValueError):
         raise ConfigError(f"site.yaml: nieznana strefa czasowa {raw.get('timezone')!r}") from None
     return Site(str(need(raw, "site", "site.yaml")), zone, load_calendar(need(raw, "calendar", "site.yaml")),
-                load_tariff(need(raw, "tariff", "site.yaml")), load_diagnostics(need(raw, "diagnostics", "site.yaml")))
+                load_tariff(need(raw, "tariff", "site.yaml")), load_diagnostics(need(raw, "data_diagnostics", "site.yaml")))
 
 
 def _read(path: str | Path) -> Any:
@@ -119,8 +119,8 @@ def _read(path: str | Path) -> Any:
 def fingerprint(devices_raw: dict, site_raw: dict) -> str:
     blocks = {d["id"]: d.get("analytics") for d in (devices_raw.get("devices") or []) +
               list((devices_raw.get("simulator") or {}).get("devices") or []) if isinstance(d, dict) and "analytics" in d}
-    # etap 5: `diagnostics` (progi zdarzeń) nie wpływa na koszty – poza skrótem wyników energii (bez fałszywego „config zmieniony”)
-    site = {k: v for k, v in site_raw.items() if k != "diagnostics"} if isinstance(site_raw, dict) else site_raw
+    # etap 5: `data_diagnostics` (progi zdarzeń) nie wpływa na koszty – poza skrótem wyników energii (bez fałszywego „config zmieniony”)
+    site = {k: v for k, v in site_raw.items() if k != "data_diagnostics"} if isinstance(site_raw, dict) else site_raw
     text = json.dumps({"devices": blocks, "site": site}, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
@@ -158,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     for dev in cfg.devices.values():
         print(f"  {dev.device_id} ({dev.source}): {dev.calendar}, off < {dev.off_below_w:g} W, run >= {dev.run_above_w:g} W"
               + (f", strata idle po {dev.idle_waste_after_min} min" if dev.idle_waste_after_min else ""))
-    diag = cfg.site.diagnostics
+    diag = cfg.site.data_diagnostics
     print(f"  diagnostyka danych: PLC offline > {diag.plc_offline_after_min} min, błędy licznika > {diag.meter_error_share_max:.1%} doby, "
           f"bieg jałowy w pracy > {diag.idle_waste_info_after_min} min")
     for c in cfg.condition.values():

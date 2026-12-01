@@ -1,4 +1,4 @@
-"""E5-k1: config oceny stanu – blok `condition` przy pompie (D1–D7, K0-U1, K0-U2, P5) i `diagnostics` w site.yaml (D10).
+"""E5-k1: config oceny stanu – blok `condition` przy pompie (D1–D7, K0-U1, K0-U2, P5) i `data_diagnostics` w site.yaml (D10).
 Każdy błąd = ConfigError z miejscem; wersja wyników energii (etap 4) nie zmienia się od nowych bloków."""
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def test_repo_config_has_the_approved_condition_thresholds():
     assert a.features == ("vibration", "bearing_temperature", "motor_current", "flow", "speed")                # D5
     assert (a.train_from, a.train_to, a.quantile, a.min_train_coverage) == (date(2026, 9, 5), date(2026, 10, 5), 0.995, 0.9)
     assert a.info_after_min == 60
-    d = cfg.site.diagnostics                                                                                    # D10
+    d = cfg.site.data_diagnostics                                                                                    # D10
     assert (d.plc_offline_after_min, d.meter_error_share_max, d.idle_waste_info_after_min) == (5, 0.01, 30)
     assert len(cfg.condition_version) == 16
 
@@ -64,13 +64,13 @@ def test_energy_results_version_does_not_change_with_condition_or_diagnostics(ra
     devices, site = raws
     d0, s0 = copy.deepcopy(devices), copy.deepcopy(site)
     _pump(d0).pop("condition")
-    s0.pop("diagnostics")
+    s0.pop("data_diagnostics")
     assert fingerprint(devices, site) == fingerprint(d0, s0)
     cfg = load_config_dicts(devices, site)
     d2 = copy.deepcopy(devices)
     _pump(d2)["condition"]["vibration"]["warn_mm_s"] = 2.0
     s2 = copy.deepcopy(site)
-    s2["diagnostics"]["plc_offline_after_min"] = 10
+    s2["data_diagnostics"]["plc_offline_after_min"] = 10
     assert load_config_dicts(d2, site).fingerprint == cfg.fingerprint == load_config_dicts(devices, s2).fingerprint
     versions = {cfg.condition_version, load_config_dicts(d2, site).condition_version, load_config_dicts(devices, s2).condition_version}
     assert len(versions) == 3                                                       # wersja oceny stanu zmienia się z progami
@@ -119,10 +119,10 @@ def _c(d):
     (lambda d, s: _c(d)["anomaly"].update(quantile=0.4), "quantile"),
     (lambda d, s: _c(d)["anomaly"].update(train_days=3), "train_days"),
     (lambda d, s: d["devices"][0].update(condition=copy.deepcopy(_c(d))), "ocena stanu tylko dla pump"),
-    (lambda d, s: s.pop("diagnostics"), "site.yaml: brak pola 'diagnostics'"),
-    (lambda d, s: s["diagnostics"].update(meter_error_share_max=1), "meter_error_share_max"),
-    (lambda d, s: s["diagnostics"].update(plc_offline_after_min=0), "plc_offline_after_min"),
-    (lambda d, s: s["diagnostics"].update(typo=1), "nieznane klucze"),
+    (lambda d, s: s.pop("data_diagnostics"), "site.yaml: brak pola 'data_diagnostics'"),
+    (lambda d, s: s["data_diagnostics"].update(meter_error_share_max=1), "meter_error_share_max"),
+    (lambda d, s: s["data_diagnostics"].update(plc_offline_after_min=0), "plc_offline_after_min"),
+    (lambda d, s: s["data_diagnostics"].update(typo=1), "nieznane klucze"),
 ])
 def test_condition_and_diagnostics_errors_name_the_place(raws, mutate, message):
     devices, site = copy.deepcopy(raws[0]), copy.deepcopy(raws[1])

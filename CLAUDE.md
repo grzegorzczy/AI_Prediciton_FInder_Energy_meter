@@ -24,7 +24,8 @@ MQTT. Temat: zaklad/linia/urzadzenie/metryka, ładunek JSON
 Usługi: Python 3.12, każda w osobnym kontenerze, Docker Compose.
 Baza: measurements (hypertable, kompresja po 1 dniu, retencja 90 dni),
 agregaty ciągłe energy_1m, energy_1h, pump_1m; tabele devices,
-energy_state_1m, energy_daily, anomaly_scores, events, tariffs, chat_log;
+energy_state_1m, energy_daily, anomaly_scores, anomaly_models, trend_daily, events,
+tariffs, chat_log;
 machine_states to funkcja nad energy_state_1m (przedziały stanów).
 Model lokalny: Ollama. Model w chmurze: za wspólnym interfejsem LLMProvider.
 Kontrakt z PLC: docs/modbus-map.md. Nie zmieniaj go, zgłoś potrzebę zmiany.

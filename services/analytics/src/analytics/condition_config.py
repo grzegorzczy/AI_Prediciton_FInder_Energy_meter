@@ -1,4 +1,4 @@
-"""Config oceny stanu maszyn (etap 5): blok `condition` przy urządzeniu w config/devices.yaml (D1–D7) i sekcja `diagnostics`
+"""Config oceny stanu maszyn (etap 5): blok `condition` przy urządzeniu w config/devices.yaml (D1–D7) i sekcja `data_diagnostics`
 w config/site.yaml (D10). Wszystkie progi i okna w configu, nie w kodzie; błąd = ConfigError z miejscem (jak E3-O1).
 
 Język (zasada twarda 8): trend daje „szacowaną liczbę dni (kalendarzowych) do przekroczenia progu” z przedziałem; Isolation Forest
@@ -225,7 +225,7 @@ def load_conditions(raw: dict, timezone: ZoneInfo) -> dict[str, ConditionConfig]
     return out
 
 
-def load_diagnostics(raw: Any, where: str = "site.diagnostics") -> Diagnostics:
+def load_diagnostics(raw: Any, where: str = "site.data_diagnostics") -> Diagnostics:
     no_unknown(raw, {"plc_offline_after_min", "meter_error_share_max", "idle_waste_info_after_min"}, where)
     return Diagnostics(integer(need(raw, "plc_offline_after_min", where), f"{where}.plc_offline_after_min", 1, 24 * 60),
                        _fraction(need(raw, "meter_error_share_max", where), f"{where}.meter_error_share_max"),
@@ -233,9 +233,9 @@ def load_diagnostics(raw: Any, where: str = "site.diagnostics") -> Diagnostics:
 
 
 def condition_fingerprint(devices_raw: dict, site_raw: dict) -> str:
-    """Wersja configu oceny stanu (bloki `condition` i `diagnostics`) – osobna od wersji wyników energii (`fingerprint`),
+    """Wersja configu oceny stanu (bloki `condition` i `data_diagnostics`) – osobna od wersji wyników energii (`fingerprint`),
     żeby zmiana progów alarmów nie unieważniała kosztów etapu 4."""
     blocks = {d["id"]: d.get("condition") for d in (devices_raw.get("devices") or []) +
               list((devices_raw.get("simulator") or {}).get("devices") or []) if isinstance(d, dict) and "condition" in d}
-    text = json.dumps({"condition": blocks, "diagnostics": site_raw.get("diagnostics")}, sort_keys=True, ensure_ascii=False, default=str)
+    text = json.dumps({"condition": blocks, "data_diagnostics": site_raw.get("data_diagnostics")}, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]

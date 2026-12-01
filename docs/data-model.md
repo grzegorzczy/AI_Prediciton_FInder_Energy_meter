@@ -240,29 +240,69 @@ widoki `energy_1m_calc` i `reactive_1h_calc`, ale `LAG` liczony tylko w zakresie
 licznika przed `p_from`). Widoki usunięte migracją **018** (E4-k6, 1.12.2026) po sprawdzeniu, że nic od nich nie zależy; zgodność
 funkcji z dawną definicją widoków sprawdza test (widoki tymczasowe z definicji 003 i 008).
 
-### `anomaly_scores`
+### `anomaly_scores` (migracja 019, etap 5)
+
+Odchylenie od stanu zdrowego (Isolation Forest) **na minutę oceny** × urządzenie (odpowiedź 2 review E5-k0; wcześniej planowane
+okno 10 min). Tylko minuty do oceny (D3: praca, bez 30 min od startu, bez braków danych) – brak wiersza = minuta nie oceniana,
+nigdy „zdrowa”. Hypertable, kompresja po 14 dniach, retencja 1 rok.
 
 | Kolumna | Typ | Opis |
 | --- | --- | --- |
-| time | TIMESTAMPTZ | koniec okna 10-minutowego |
-| device_id | TEXT | |
-| model_version | TEXT | |
-| score | DOUBLE PRECISION | wynik Isolation Forest |
-| is_anomaly | BOOLEAN | |
-| features | JSONB | cechy okna (do objaśnień) |
+| bucket | TIMESTAMPTZ | początek minuty (UTC); PK z `device_id` |
+| device_id | TEXT | FK `devices` |
+| model_version | TEXT | `anomaly_models.model_version` |
+| score | DOUBLE PRECISION | `score_samples` – niżej = dalej od stanu zdrowego |
+| threshold | DOUBLE PRECISION | próg modelu: kwantyl **0,005** `score_samples` okresu nauki (99,5 % minut nauki ma wynik wyższy; w configu `quantile: 0.995`) |
+| is_outside | BOOLEAN | `score < threshold` (CHECK) |
+| features | JSONB | cechy minuty (mediana krocząca 15 min pracy – odpowiedź 4) |
+| source | TEXT | `live` / `replay` (przebieg wsteczny) |
 
-### `events`
+### `anomaly_models` (019)
+
+Metadane modelu IF; **modelu nie zapisujemy w pliku** – nauka deterministyczna przy starcie z okna nauki (odpowiedź 3).
+`model_version` = skrót bloku `anomaly`, okna nauki i wersji scikit-learn (K1R-U4); PK `(device_id, model_version)`, FK z
+`anomaly_scores`; usługa tylko dopisuje (nowa wersja = nowy wiersz). Kolumny: zakres nauki `[train_from, train_to)`,
+`train_minutes`, `expected_minutes` (K0-U4: pokrycie < 90 % – IF wyłączony), `features`, `quantile`, `threshold`, `n_estimators`,
+`random_state`, `sklearn_version`, `config_version`.
+
+### `trend_daily` (019)
+
+**Szacowana liczba dni (kalendarzowych) do przekroczenia progu** z przedziałem, na dobę lokalną × urządzenie × wielkość (D4,
+odpowiedź 1). PK `(device_id, metric, local_day)`.
+
+| Kolumna | Opis |
+| --- | --- |
+| metric, target | wielkość (`vibration`) i próg (np. 4,5 mm/s) |
+| day_median, eval_minutes | mediana doby z minut do oceny, ich liczba (NULL / 0: doba bez pracy) |
+| window_from, window_days | okno: ostatnie 14 dób pracy |
+| slope_per_day, r2, fitted | dopasowanie `ln(mediana)` liniowo |
+| days_to_target, days_lower, days_upper | wynik i przedział 80 % (bootstrap reszt); `days_lower` – pesymistycznie (Alarm D6), zawsze skończona; `days_upper` = `Infinity`, gdy część losowań nie ma wzrostu (przedział otwarty z góry) |
+| interval_floor_applied | przedział poszerzony do ± max(10 % liczby dni, 1 doba) (P5) |
+| status, reason | `ok` (liczba dni z przedziałem); `no_trend` z powodem `slope` / `too_few_days` / `weak_fit` – bez liczb; `target_reached` – mediana doby już ≥ progu (prognoza straciła sens) – bez liczb (CHECK) |
+| source | `live` / `replay` |
+
+### `events` (019)
+
+Zdarzenia z cyklem życia (D6, D7). **Jedno otwarte zdarzenie na urządzenie × rodzaj** (indeks unikalny częściowy); eskalacja
+(np. drgania 1,8 → 4,5 mm/s) w tym samym wierszu – `severity` = najwyższy osiągnięty poziom, przejścia w `details.transitions`
+(K0-U1). Zamknięcie z histerezą (D7; trend – K0-U2), powód w `details.close_reason`. Pochodzenie w kolumnie `source`
+(`live` / `replay`, odpowiedź 7). **Przebieg wsteczny liczy zakres od nowa** (W1 review k2, wariant a): usuwa wiersze zakresu
+w `anomaly_scores`, `trend_daily`, `events` (obu pochodzeń) i wstawia wyliczone – indeks „jedno otwarte” obejmuje oba pochodzenia.
 
 | Kolumna | Typ | Opis |
 | --- | --- | --- |
 | id | BIGSERIAL PK | |
-| time | TIMESTAMPTZ | |
-| device_id | TEXT | |
-| kind | TEXT | `threshold`, `anomaly`, `trend`, `comm_loss`, … |
-| severity | TEXT | `info` / `warning` / `alarm` |
-| message | TEXT | po polsku |
-| details | JSONB | np. szacowane dni do progu z przedziałem |
-| acknowledged_at | TIMESTAMPTZ NULL | |
+| device_id | TEXT | FK `devices` |
+| category | TEXT | `machine` (stan maszyny) / `data` (stan toru danych, D10) – błąd komunikacji nigdy nie jest `machine` (CHECK) |
+| kind | TEXT | `vibration`, `temperature`, `trend`, `anomaly` (machine); `model_unavailable`, `plc_offline`, `meter_errors`, `idle_waste` (data) |
+| severity | TEXT | `info` / `warning` / `alarm` / `critical` |
+| opened_at, updated_at, closed_at | TIMESTAMPTZ | `closed_at` NULL = otwarte |
+| value_worst, threshold, unit | | najgorsza wartość i próg najwyższego poziomu |
+| message | TEXT | po polsku („szacowana liczba dni (kalendarzowych) do przekroczenia progu”, „odchylenie od stanu zdrowego”) |
+| details | JSONB | np. dni do progu z przedziałem, `transitions`, `close_reason`, `cause` (`link_status` / `no_rows` – K1R-U3) |
+| acknowledged_at | TIMESTAMPTZ NULL | potwierdzenie – etap 6/7 |
+| source | TEXT | `live` / `replay` |
+| config_version | TEXT | wersja configu oceny stanu |
 
 ### `chat_log`
 
