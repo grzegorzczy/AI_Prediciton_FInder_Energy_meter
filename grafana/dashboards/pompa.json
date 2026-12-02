@@ -758,8 +758,6 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "axisSoftMax": 5,
-            "axisSoftMin": 0,
             "drawStyle": "line",
             "fillOpacity": 0,
             "lineWidth": 2,
@@ -826,6 +824,14 @@
                   "fixedColor": "blue",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "custom.axisSoftMin",
+                "value": 0
+              },
+              {
+                "id": "custom.axisSoftMax",
+                "value": 5
               }
             ]
           },
@@ -841,6 +847,14 @@
                   "fixedColor": "text",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "custom.axisSoftMin",
+                "value": 0
+              },
+              {
+                "id": "custom.axisSoftMax",
+                "value": 5
               }
             ]
           },
@@ -868,6 +882,14 @@
                   "fixedColor": "orange",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "custom.axisSoftMin",
+                "value": 0
+              },
+              {
+                "id": "custom.axisSoftMax",
+                "value": 5
               }
             ]
           },
@@ -887,6 +909,14 @@
                   "fixedColor": "orange",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "custom.axisSoftMin",
+                "value": 0
+              },
+              {
+                "id": "custom.axisSoftMax",
+                "value": 5
               }
             ]
           },
@@ -914,6 +944,14 @@
                   "fixedColor": "red",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "custom.axisSoftMin",
+                "value": 0
+              },
+              {
+                "id": "custom.axisSoftMax",
+                "value": 5
               }
             ]
           }
@@ -1101,7 +1139,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Odchylenie = próg modelu − wynik Isolation Forest dla minuty do oceny (bez jednostki): 0 = próg, powyżej 0 = minuta poza stanem zdrowym; średnia w kroku wykresu. Słupki (prawa oś): odsetek minut poza progiem w dobie lokalnej. Isolation Forest uczony na 30 dobach po montażu łożyska (stan zdrowy). Potwierdza dryf wielu cech naraz, ale nie wyprzedza progów i nie ekstrapoluje zmiany jednej cechy (K3R-U3) – o przekroczeniu progu mówią drgania i trend.",
+      "description": "Odchylenie = próg modelu − wynik Isolation Forest dla minuty do oceny (bez jednostki): 0 = próg, powyżej 0 = minuta poza stanem zdrowym; średnia w kroku wykresu; postoje (brak minut do oceny) przerywają linię. Słupki (prawa oś): odsetek minut poza progiem w dobie lokalnej. Isolation Forest uczony na 30 dobach po montażu łożyska (stan zdrowy). Potwierdza dryf wielu cech naraz, ale nie wyprzedza progów i nie ekstrapoluje zmiany jednej cechy (K3R-U3) – o przekroczeniu progu mówią drgania i trend.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1212,7 +1250,7 @@
           "format": "time_series",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(threshold - score) AS \"Odchylenie od stanu zdrowego\" FROM anomaly_scores WHERE $__timeFilter(bucket) AND device_id = '$pump' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval, NULL), avg(threshold - score) AS \"Odchylenie od stanu zdrowego\" FROM anomaly_scores WHERE $__timeFilter(bucket) AND device_id = '$pump' GROUP BY 1 ORDER BY 1",
           "refId": "A"
         },
         {

@@ -85,7 +85,7 @@ def test_every_severity_kind_and_reason_has_a_polish_label():
 
 
 def test_data_events_are_never_red_and_replay_is_visible():
-    """K6-U3: kategoria `data` fioletowa (pierwsza reguła koloru), źródło „przy wdrożeniu (przebieg wsteczny)” w każdej tabeli."""
+    """K6-U3: kategoria `data` fioletowa (pierwsza reguła koloru), źródło „przebieg wsteczny” w każdej tabeli (k6b V3: krótko)."""
     generator = load_generator()
     rules = [m["options"] for m in generator.level_mappings()]
     assert rules[0]["result"]["color"] == generator.DATA_COLOR != "red" and re.match(rules[0]["pattern"], "Alarm krytyczny (dane)")
@@ -94,7 +94,7 @@ def test_data_events_are_never_red_and_replay_is_visible():
     assert [s["color"] for s in data_tile] == ["green", generator.DATA_COLOR]
     for title in ("Otwarte zdarzenia – maszyna", "Otwarte zdarzenia – diagnostyka danych", "Historia przejść", "Zamknięte w zakresie"):
         sql = A[title]["targets"][0]["rawSql"]
-        assert "przy wdrożeniu (przebieg wsteczny)" in sql and "na żywo" in sql, title
+        assert "'przebieg wsteczny'" in sql and "'na żywo'" in sql, title
         assert "' (dane)'" in sql, title
         level = next(o for o in A[title]["fieldConfig"]["overrides"] if "oziom" in o["matcher"]["options"])
         assert {"id": "custom.cellOptions", "value": {"type": "color-background"}} in level["properties"], title
@@ -178,6 +178,79 @@ def test_forecast_and_deviation_panels_are_described_honestly():
     days = find("Szacowana liczba dni do przekroczenia progu 4,5 mm/s – historia")
     assert [s["value"] for s in days["fieldConfig"]["defaults"]["thresholds"]["steps"]] == [None, 14, 30]
     assert "Infinity" in days["targets"][0]["rawSql"]                                     # górna otwarta – bez nieskończoności
+
+
+def field_config(panel: dict, name: str) -> dict:
+    """Konfiguracja pola tak, jak ją złoży Grafana: `defaults` + nadpisania pasujące do nazwy (byName, byRegexp)."""
+    cfg = copy.deepcopy(panel["fieldConfig"]["defaults"])
+    for o in panel["fieldConfig"]["overrides"]:
+        m = o["matcher"]
+        if (m["id"] == "byName" and m["options"] == name) or (m["id"] == "byRegexp" and re.fullmatch(m["options"], name)):
+            for prop in o["properties"]:
+                key = prop["id"]
+                if key.startswith("custom."):
+                    cfg.setdefault("custom", {})[key[len("custom."):]] = prop["value"]
+                else:
+                    cfg[key] = prop["value"]
+    return cfg
+
+
+def test_forecast_x_axis_has_no_value_axis_limits():
+    """k6b V1: w panelu „trend” oś X (pole „Data”, ms) bierze min/max i axisSoftMin/Max pola X – miękkie minimum 0 z osi wartości
+    dawało oś od 1.01.1970 i wykres ściśnięty w kreskę. Granice osi Y tylko na seriach wartości."""
+    forecast = find("Trend drgań do progu")
+    x = field_config(forecast, "Data")
+    assert x["unit"] == "time: DD.MM"
+    assert not {"min", "max"} & set(x), x
+    assert not {"axisSoftMin", "axisSoftMax", "axisCenteredZero", "scaleDistribution", "axisPlacement"} & set(x.get("custom", {})), \
+        x["custom"]
+    generator = load_generator()
+    crit = generator.pump_condition(generator.DEVICES)["vib_crit"]
+    series = [n for n in re.findall(r'AS "([^"]+)"', forecast["targets"][0]["rawSql"]) if n != "Data"]
+    assert len(series) == 5
+    for name in series:                                          # każda seria (także nowa) na tej samej osi Y z progiem
+        y = field_config(forecast, name)
+        assert (y["unit"], y["custom"]["axisSoftMin"], y["custom"]["axisSoftMax"]) == (
+            "suffix: mm/s", 0, generator.nice_ceil(crit * 1.1)), name
+        assert y["custom"]["axisSoftMax"] >= crit, name
+
+
+def test_alarm_tiles_take_their_colour_from_the_count():
+    """k6b V2: kolor z progów (0 – zielony, ≥ 1 – kolor poziomu; dane – fioletowy), nie z palety (wszystkie były zielone)."""
+    generator = load_generator()
+    expected = {f"{level} – otwarte": color for level, color in generator.LEVEL_COLORS.items()}
+    expected["Diagnostyka danych – otwarte"] = generator.DATA_COLOR
+    for title, color in expected.items():
+        defaults = A[title]["fieldConfig"]["defaults"]
+        assert defaults["color"] == {"mode": "thresholds"}, title
+        assert defaults["thresholds"]["steps"] == [{"color": "green", "value": None}, {"color": color, "value": 1}], title
+        assert A[title]["options"]["colorMode"] == "background", title
+    assert expected["Alarm krytyczny – otwarte"] == "red" and expected["Diagnostyka danych – otwarte"] != "red"
+
+
+def test_alarm_table_columns_are_wide_enough():
+    """k6b V3: kolumny, w których teksty się ucinały – szersze; źródło krótkie („przebieg wsteczny”)."""
+    generator = load_generator()
+    minimum = {"Rodzaj": 270, "Próg": 190, "Źródło": 150, "Najgorsza wartość": 160, "Wartość": 160}
+    for title in ("Otwarte zdarzenia – maszyna", "Otwarte zdarzenia – diagnostyka danych", "Historia przejść", "Zamknięte w zakresie"):
+        panel = A[title]
+        columns = set(re.findall(r'AS "([^"]+)"', panel["targets"][0]["rawSql"]))
+        for name, width in minimum.items():
+            if name in columns:
+                assert field_config(panel, name)["custom"]["width"] >= width, (title, name)
+    assert max(len(t) for t in re.findall(r"'([^']*)'", generator.SOURCE_SQL) if t != "replay") <= 20
+    px = lambda text: len(text) * 7.5 + 16                                       # noqa: E731  ok. 7,5 px na znak + margines
+    assert px(max(generator.KIND_PL.values(), key=len)) <= minimum["Rodzaj"]
+    assert px("dolna granica ≤ 14 dni") <= minimum["Próg"] and px("-0,012 (odchylenie)") <= minimum["Wartość"]
+    history = A["Historia przejść"]
+    assert "width" not in field_config(history, "Zmiana").get("custom", {})        # bierze resztę wiersza
+
+
+def test_deviation_line_breaks_at_stops():
+    """k6b V4: puste kroki (postój – brak minut do oceny) jako NULL, przerwa w linii jak w innych panelach pompy."""
+    deviation = P["Odchylenie od stanu zdrowego (Isolation Forest)"]
+    assert "$__timeGroupAlias(bucket, $__interval, NULL)" in deviation["targets"][0]["rawSql"]
+    assert deviation["fieldConfig"]["defaults"]["custom"]["spanNulls"] == 150000
 
 
 # --- dane oceny stanu w bazie Grafany -------------------------------------------------------------------------------------------
@@ -316,7 +389,7 @@ def test_open_tables_list_machine_and_data_events_independent_of_the_range(condi
     machine = table_rows(run(A["Otwarte zdarzenia – maszyna"], now - timedelta(hours=1), now))
     assert [(r["Poziom"], r["Rodzaj"], r["Źródło"]) for r in machine] == [
         ("Alarm krytyczny", "Drgania łożyska", "na żywo"),
-        ("Alarm", "Trend drgań do progu", "przy wdrożeniu (przebieg wsteczny)")]
+        ("Alarm", "Trend drgań do progu", "przebieg wsteczny")]
     assert machine[0]["Urządzenie"] == "Pompa testowa (SYMULACJA)"
     assert machine[0]["Najgorsza wartość"] == "4,8 mm/s" and machine[0]["Próg"] == "4,5 mm/s"
     assert machine[1]["Najgorsza wartość"] == "9,4 dni" and machine[1]["Czas trwania"].startswith("20 d ")
@@ -427,6 +500,29 @@ def test_forecast_curves_reach_the_threshold_on_the_interval_days(condition_data
         set_last_trend(condition_data, status="ok", days_to_target=t["d"], days_lower=t["lo"], days_upper=t["up"])
 
 
+def test_forecast_series_stay_between_the_window_start_and_the_upper_bound(condition_data):
+    """k6b V1 (przegląd wizualny): czas każdej serii panelu w [ostatnia doba − 15 dni, górna granica + 1 dzień] – bez punktów
+    z dawnych dat (np. 0 ms) i bez prognozy poza dniem górnej granicy; przy otwartej górnej granicy – do szacowanej liczby dni."""
+    now, last, t = condition_data["now"], condition_data["last"], condition_data["trend"][-1]
+    lo_ms = local_midnight(last - timedelta(days=15)).timestamp() * 1000
+    try:
+        for upper, end_days in ((t["up"], t["up"]), (math.inf, t["d"])):
+            set_last_trend(condition_data, days_upper=upper)
+            s = forecast_series(run(find("Trend drgań do progu"), now - timedelta(days=7), now))
+            hi_ms = ms(last, end_days + 1)
+            assert lo_ms <= min(s["Data"]) and max(s["Data"]) <= hi_ms, (upper, min(s["Data"]), max(s["Data"]))
+            for name, values in s.items():
+                if name == "Data":
+                    continue
+                xs = [xi for xi, v in zip(s["Data"], values) if v is not None]
+                if name == "Pas 80 % – górna granica dni" and upper == math.inf:
+                    assert not xs                                                 # otwarta górna granica – bez krzywej
+                    continue
+                assert xs and lo_ms <= min(xs) and max(xs) <= hi_ms, (upper, name)
+    finally:
+        set_last_trend(condition_data, days_upper=t["up"])
+
+
 def test_days_history_has_a_band_and_drops_an_open_upper_bound(condition_data):
     now = condition_data["now"]
     panel = find("Szacowana liczba dni do przekroczenia progu 4,5 mm/s – historia")
@@ -445,6 +541,20 @@ def test_deviation_is_threshold_minus_score_and_daily_share_matches(condition_da
     s = forecast_series(run(panel, now - timedelta(days=3), now, ref=0))
     values = [v for v in s["Odchylenie od stanu zdrowego"] if v is not None]
     assert min(values) >= -0.05 - 1e-9 and max(values) <= 0.02 + 1e-9
+    # k6b V4: między dniami (08:00–10:00, potem postój) jest NULL – linia się przerywa, nie łączy końca z początkiem następnej zmiany
+    times, line = next(iter(s.values())), s["Odchylenie od stanu zdrowego"]     # pole czasu – pierwsze w ramce (nazwa zależy od wypełnienia)
+    points = [i for i, v in enumerate(line) if v is not None]
+    step = min(b - a for a, b in zip(times, times[1:]))                          # krok wykresu ($__interval)
+    gaps = [(a, b) for a, b in zip(points, points[1:]) if times[b] - times[a] > 1.5 * step]
+    assert len(gaps) >= 2 and all(b - a > 1 for a, b in gaps), gaps[:3]         # w każdej luce co najmniej jeden NULL
+    assert all(times[b] - times[a] > 150000 for a, b in gaps)                    # luka dłuższa niż spanNulls – linia przerwana
+    # krótki zakres (krok < 1 min): NULL między minutami pracy przeskakiwane (odstęp 60 s < spanNulls) – linia zmiany ciągła
+    yesterday = condition_data["today"] - timedelta(days=1)
+    start = local_midnight(yesterday) + timedelta(hours=7, minutes=30)
+    short = forecast_series(run(panel, start, start + timedelta(hours=3), ref=0))
+    times, line = next(iter(short.values())), short["Odchylenie od stanu zdrowego"]
+    points = [t for t, v in zip(times, line) if v is not None]
+    assert len(points) == 120 and max(b - a for a, b in zip(points, points[1:])) < 150000
     daily = forecast_series(run(panel, now - timedelta(days=3), now, ref=1))["Minuty poza progiem (doba)"]
     expected = {}
     for bucket, score in scores:

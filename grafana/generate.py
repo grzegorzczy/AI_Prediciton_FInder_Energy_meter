@@ -1032,7 +1032,8 @@ CLOSE_PL = {"below_hysteresis": "poniżej histerezy zamknięcia", "threshold_exc
             "day_within_limit": "doba w normie", "work_resumed": "praca wznowiona", "model_trained": "model nauczony"}
 TREND_REASON_PL = {"slope": "drgania nie rosną", "too_few_days": "za mało dób pracy", "weak_fit": "słabe dopasowanie"}
 UNIT_PL = {"d": "dni", "min": "min", "mm/s": "mm/s", "°C": "°C", "%": "%"}       # „share” (ułamek doby) – ×100 i „%”
-SOURCE_SQL = "CASE e.source WHEN 'replay' THEN 'przy wdrożeniu (przebieg wsteczny)' ELSE 'na żywo' END"
+# k6b V3: krótko, żeby kolumna „Źródło” się nie ucinała; znaczenie „przebiegu wstecznego” w panelu „Jak czytać”
+SOURCE_SQL = "CASE e.source WHEN 'replay' THEN 'przebieg wsteczny' ELSE 'na żywo' END"
 DATA_SUFFIX = " (dane)"            # K6-U3: poziom zdarzenia toru danych – fioletowy, nigdy czerwony (jak „brak danych” w etapie 4)
 DATA_COLOR = "purple"
 LEVEL_COLORS = {"Alarm krytyczny": "red", "Alarm": "orange", "Ostrzeżenie": "yellow", "Informacja": "blue"}
@@ -1226,6 +1227,9 @@ def add_condition_panels(d: Dash, cond: dict) -> None:
     """„Pompa”: trend drgań do progu z prognozą i pasem, historia szacowanej liczby dni, odchylenie od stanu zdrowego (D11)."""
     crit = pl_number(cond["vib_crit"])
     pct = f"{cond['interval'] * 100:g} %"
+    # k6b V1: oś Y (0 … próg + 10 %) tylko na seriach wartości – w `defaults` działała też na polu X „Data” (oś liczbowa
+    # w panelu „trend” bierze min/max i axisSoftMin/Max pola X), a miękkie minimum 0 ms = 1.01.1970 ściskało wykres do kreski.
+    y_axis = [{"id": "custom.axisSoftMin", "value": 0}, {"id": "custom.axisSoftMax", "value": nice_ceil(cond["vib_crit"] * 1.1)}]
     forecast = _panel(
         "trend", f"Trend drgań do progu {crit} mm/s – prognoza z ostatniej doby",
         forecast_note(cond) + f" Punkty: mediana doby z minut do oceny (doby pracy okna dopasowania). Linia: dopasowanie ostatniej doby przedłużone do "
@@ -1236,24 +1240,24 @@ def add_condition_panels(d: Dash, cond: dict) -> None:
         [target(trend_forecast_sql(cond), "table")], unit="suffix: mm/s", decimals=2,
         thresholds=threshold_lines(cond["vib_warn"], cond["vib_crit"]),
         custom={"lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "spanNulls": True, "drawStyle": "line",
-                "thresholdsStyle": {"mode": "dashed"}, "axisSoftMin": 0, "axisSoftMax": nice_ceil(cond["vib_crit"] * 1.1)},
+                "thresholdsStyle": {"mode": "dashed"}},
         options={"xField": "Data", "legend": {"displayMode": "list", "placement": "bottom", "showLegend": True},
                  "tooltip": {"mode": "multi", "sort": "none"}},
         overrides=[
             {"matcher": {"id": "byName", "options": "Data"}, "properties": [{"id": "unit", "value": "time: DD.MM"}]},
             {"matcher": {"id": "byName", "options": "Mediana doby (praca)"}, "properties": [
                 {"id": "custom.showPoints", "value": "always"}, {"id": "custom.pointSize", "value": 7},
-                {"id": "custom.lineWidth", "value": 0}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]},
+                {"id": "custom.lineWidth", "value": 0}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}, *y_axis]},
             {"matcher": {"id": "byName", "options": "Dopasowanie i prognoza"}, "properties": [
-                {"id": "color", "value": {"mode": "fixed", "fixedColor": "text"}}]},
+                {"id": "color", "value": {"mode": "fixed", "fixedColor": "text"}}, *y_axis]},
             {"matcher": {"id": "byName", "options": "Pas 80 % – dolna granica dni"}, "properties": [
                 {"id": "custom.fillBelowTo", "value": "Pas 80 % – górna granica dni"}, {"id": "custom.fillOpacity", "value": 20},
-                {"id": "custom.lineWidth", "value": 1}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
+                {"id": "custom.lineWidth", "value": 1}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}, *y_axis]},
             {"matcher": {"id": "byName", "options": "Pas 80 % – górna granica dni"}, "properties": [
-                {"id": "custom.lineWidth", "value": 1}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
+                {"id": "custom.lineWidth", "value": 1}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}, *y_axis]},
             {"matcher": {"id": "byName", "options": "Przedział daty przekroczenia (80 %)"}, "properties": [
                 {"id": "custom.lineWidth", "value": 6}, {"id": "custom.showPoints", "value": "always"},
-                {"id": "custom.pointSize", "value": 10}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]}])
+                {"id": "custom.pointSize", "value": 10}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}, *y_axis]}])
     d.add(forecast, 14, 10, new_row=True)
     days = timeseries(
         f"Szacowana liczba dni do przekroczenia progu {crit} mm/s – historia",
@@ -1280,8 +1284,11 @@ def add_condition_panels(d: Dash, cond: dict) -> None:
     deviation = timeseries(
         "Odchylenie od stanu zdrowego (Isolation Forest)",
         "Odchylenie = próg modelu − wynik Isolation Forest dla minuty do oceny (bez jednostki): 0 = próg, powyżej 0 = minuta poza "
-        "stanem zdrowym; średnia w kroku wykresu. Słupki (prawa oś): odsetek minut poza progiem w dobie lokalnej. " + if_note(cond),
-        [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg(threshold - score) AS \"Odchylenie od stanu zdrowego\" "
+        "stanem zdrowym; średnia w kroku wykresu; postoje (brak minut do oceny) przerywają linię. Słupki (prawa oś): odsetek "
+        "minut poza progiem w dobie lokalnej. " + if_note(cond),
+        # k6b V4: wyniki IF są tylko dla minut pracy – bez wierszy w postoju linia łączyła koniec zmiany z początkiem następnej.
+        # Wypełnienie NULL pustych kroków (Grafana) daje nulle, a spanNulls 2,5 min przerywa linię jak w innych panelach pompy.
+        [target(f"SELECT $__timeGroupAlias(bucket, $__interval, NULL), avg(threshold - score) AS \"Odchylenie od stanu zdrowego\" "
                 f"FROM anomaly_scores WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1"),
          target(f"SELECT time_bucket('1 day', bucket, '{TZ}') AS time, avg(is_outside::int) AS \"Minuty poza progiem (doba)\" "
                 f"FROM anomaly_scores WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1", ref="B")],
@@ -1725,7 +1732,7 @@ ALARM_TEXT = (
     "**Poziomy (D6, " + COND["norm"] + "):** " + levels_text(COND) + ". Jedno otwarte zdarzenie na urządzenie i rodzaj; wzrost "
     "poziomu w tym samym zdarzeniu (historia przejść), zamknięcie z histerezą.\n\n"
     "**Diagnostyka danych (D10, fioletowa)** – PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu: stan toru danych, "
-    "nie maszyny. **„Przy wdrożeniu (przebieg wsteczny)”** – zdarzenie otwarte z historii przy wdrożeniu oceny stanu, z datą "
+    "nie maszyny. **Źródło „przebieg wsteczny”** – zdarzenie otwarte z historii przy wdrożeniu oceny stanu, z datą "
     "„jakby wtedy”; „na żywo” – otwarte przez pętlę. Szacowana liczba dni do przekroczenia progu to szacunek z trendu z przedziałem "
     "80 %, nie zapowiedź uszkodzenia; odchylenie od stanu zdrowego potwierdza dryf, nie wyprzedza progów (K3R-U3).")
 
@@ -1775,6 +1782,16 @@ def level_column(name: str = "Poziom") -> dict:
         {"id": "custom.width", "value": 150}]}
 
 
+def count_tile(title: str, description: str, where: str, color: str) -> dict:
+    """Kafelek liczby otwartych zdarzeń: 0 – zielony, ≥ 1 – kolor poziomu. k6b V2: kolor z progów (`color.mode` = thresholds);
+    przy domyślnym palette-classic kafelek brał pierwszy kolor palety (zielony) niezależnie od wartości."""
+    panel = stat(title, description,
+                 [target(f"SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND {where}", "table")],
+                 decimals=0, color_mode="background", thresholds=[{"color": "green", "value": None}, {"color": color, "value": 1}])
+    panel["fieldConfig"]["defaults"]["color"] = {"mode": "thresholds"}
+    return panel
+
+
 def time_columns(*names: str) -> list[dict]:
     return [{"matcher": {"id": "byName", "options": n}, "properties": [{"id": "unit", "value": "time: DD.MM.YYYY HH:mm"},
                                                                          {"id": "custom.width", "value": 135}]} for n in names]
@@ -1788,19 +1805,15 @@ def alarms() -> Dash:
     banner(d)
     for severity in ("critical", "alarm", "warning", "info"):
         color = LEVEL_COLORS[SEVERITY_PL[severity]]
-        d.add(stat(f"{SEVERITY_PL[severity]} – otwarte",
-                   f"Liczba otwartych zdarzeń maszyny na poziomie „{SEVERITY_PL[severity]}” (niezależnie od zakresu pulpitu).",
-                   [target(f"SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL "
-                           f"AND category = 'machine' AND severity = '{severity}'", "table")],
-                   decimals=0, color_mode="background",
-                   thresholds=[{"color": "green", "value": None}, {"color": color, "value": 1}]), 4, 4, new_row=(severity == "critical"))
-    d.add(stat("Diagnostyka danych – otwarte",
-               "Otwarte zdarzenia toru danych (PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu) – nie stan maszyny (D10).",
-               [target("SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND category = 'data'",
-                       "table")],
-               decimals=0, color_mode="background",
-               thresholds=[{"color": "green", "value": None}, {"color": DATA_COLOR, "value": 1}]), 8, 4)
-    widths = {"Urządzenie": 190, "Rodzaj": 210, "Czas trwania": 120, "Najgorsza wartość": 130, "Próg": 110, "Źródło": 230}
+        d.add(count_tile(f"{SEVERITY_PL[severity]} – otwarte",
+                         f"Liczba otwartych zdarzeń maszyny na poziomie „{SEVERITY_PL[severity]}” (niezależnie od zakresu pulpitu); "
+                         "0 – zielony, więcej – kolor poziomu.",
+                         f"category = 'machine' AND severity = '{severity}'", color), 4, 4, new_row=(severity == "critical"))
+    d.add(count_tile("Diagnostyka danych – otwarte",
+                     "Otwarte zdarzenia toru danych (PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu) – nie stan maszyny "
+                     "(D10); 0 – zielony, więcej – fioletowy.", "category = 'data'", DATA_COLOR), 8, 4)
+    # k6b V3: szersze kolumny, w których teksty się ucinały (Rodzaj „Odchylenie od stanu zdrowego (IF)”, Próg „dolna granica ≤ …”)
+    widths = {"Urządzenie": 190, "Rodzaj": 270, "Czas trwania": 120, "Najgorsza wartość": 160, "Próg": 190, "Źródło": 150}
     for category, title, desc in (
             ("machine", "Otwarte zdarzenia – maszyna",
              "Otwarte zdarzenia stanu maszyny od najwyższego poziomu (niezależnie od zakresu pulpitu). Odchylenie od stanu zdrowego: "
@@ -1814,14 +1827,15 @@ def alarms() -> Dash:
                 "Otwarcia, wzrosty poziomu (np. trend: Ostrzeżenie → Alarm) i zamknięcia w zakresie pulpitu, od najnowszych.",
                 [target(transitions_sql(), "table")],
                 overrides=[level_column(), *time_columns("Chwila"),
-                           *unit_overrides({}, widths={"Zmiana": 260, "Urządzenie": 190, "Rodzaj": 210, "Wartość": 130,
-                                                       "Źródło": 230, "Zdarzenie": 90})]), 24, table_height(10), new_row=True)
+                           # „Zmiana” bez stałej szerokości – bierze resztę wiersza (długi powód zamknięcia trendu)
+                           *unit_overrides({}, widths={"Urządzenie": 190, "Rodzaj": 270, "Wartość": 160,
+                                                       "Źródło": 150, "Zdarzenie": 90})]), 24, table_height(10), new_row=True)
     d.add(table("Zamknięte w zakresie",
                 "Zdarzenia zamknięte w zakresie pulpitu: czas trwania, najwyższy osiągnięty poziom, powód zamknięcia.",
                 [target(closed_events_sql(), "table")],
                 overrides=[level_column("Najwyższy poziom"), *time_columns("Od", "Do"),
-                           *unit_overrides({}, widths={"Czas trwania": 120, "Urządzenie": 190, "Rodzaj": 210,
-                                                       "Najgorsza wartość": 130, "Źródło": 230})]), 24, table_height(6), new_row=True)
+                           *unit_overrides({}, widths={"Czas trwania": 120, "Urządzenie": 190, "Rodzaj": 270,
+                                                       "Najgorsza wartość": 160, "Źródło": 150})]), 24, table_height(6), new_row=True)
     d.add(_panel("text", "Jak czytać", "Znaczenie poziomów i oznaczeń (zasada 8).", [],
                  options={"mode": "markdown", "content": ALARM_TEXT}), 24, 6, new_row=True)
     return d

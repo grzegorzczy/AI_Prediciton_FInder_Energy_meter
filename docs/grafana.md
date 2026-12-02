@@ -41,13 +41,15 @@ oraz zakres czasu. Pionowe oznaczenia na wykresach to **okna testów i przerw** 
 łożyska ≥ 70 °C albo górna granica szacowanej liczby dni ≤ 30; **Alarm** (pomarańczowy) – dolna granica szacowanej liczby dni
 do przekroczenia progu ≤ 14; **Alarm krytyczny** (czerwony) – drgania ≥ 4,5 mm/s albo temperatura ≥ 85 °C. Progi z `config/devices.yaml`
 (blok `condition`). Zdarzenia **diagnostyki danych** (PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu) mają dopisek
-„(dane)” i są **fioletowe** – to stan toru danych, nie maszyny. Źródło „przy wdrożeniu (przebieg wsteczny)” – zdarzenie otwarte
-z historii przy wdrożeniu oceny stanu, z datą „jakby wtedy”; „na żywo” – otwarte przez pętlę usługi.
+„(dane)” i są **fioletowe** – to stan toru danych, nie maszyny. Źródło „przebieg wsteczny” – zdarzenie otwarte
+z historii przy wdrożeniu oceny stanu, z datą „jakby wtedy”; „na żywo” – otwarte przez pętlę usługi. Kafelki liczby otwartych
+zdarzeń: 0 – zielony, więcej – kolor poziomu (diagnostyka danych – fioletowy).
 
 **Szacowana liczba dni do przekroczenia progu** (zasada 8) to szacunek z trendu drgań z przedziałem 80 %, nie zapowiedź uszkodzenia.
 Pas na wykresie „Trend drgań do progu” pochodzi z przedziału liczby dni (dwie krzywe dochodzą do progu w dniu dolnej i górnej granicy),
-nie z rozrzutu pomiarów. **Odchylenie od stanu zdrowego** = próg modelu − wynik Isolation Forest (0 = próg, powyżej 0 = poza progiem);
-potwierdza dryf wielu cech, ale nie wyprzedza progów.
+nie z rozrzutu pomiarów. Oś X tego wykresu to daty od początku okna dopasowania do dnia górnej granicy (najwyżej 60 dni naprzód),
+niezależnie od zakresu pulpitu. **Odchylenie od stanu zdrowego** = próg modelu − wynik Isolation Forest (0 = próg, powyżej 0 = poza progiem);
+potwierdza dryf wielu cech, ale nie wyprzedza progów; postoje przerywają linię.
 
 Pełna lista kodów i komunikatów: `docs/status-codes.md` (dashboardy biorą je z tego pliku). **„Brak danych z PLC”** pokazuje kafelek stanu licznika, gdy łącze z PLC
 nie działa (`link_status` inne niż 0) albo ostatni wpis o łączu jest starszy niż 10 sekund; wtedy stan licznika jest nieznany, a nie „dobry”.
