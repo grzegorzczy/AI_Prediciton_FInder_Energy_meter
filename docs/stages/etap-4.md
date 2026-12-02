@@ -41,8 +41,8 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 | 3 | `SELECT to_regclass('energy_1m_calc'), to_regclass('reactive_1h_calc')` | oba puste (widoki usunięte, 018) | OK |
 | 4 | `SELECT round(sum(cost_zl)::numeric, 4) FROM energy_daily WHERE local_day = '2026-11-25'` | **504,3412** (kryterium etapu) | OK: 504,3412 |
 | 5 | `SELECT device_id, max(bucket) FROM energy_state_1m GROUP BY 1` | 5 liczników, najnowsza minuta sprzed ≤ 5 min (znacznik = początek minuty; analityka czeka 2 min na spóźnione dane, pętla co 60 s) | OK: 5, 3 min 42 s |
-| 6 | `SELECT idle_waste_min, round(idle_waste_zl::numeric, 2) FROM energy_daily WHERE device_id = 'sim_pakowaczka' AND local_day = '2026-12-01'` | > 0 (postoje pakowaczki od 1.12) | OK: 42 min, 0,79 zł o 10:49 (2 z 6 postojów); **pełna doba 1.12: 6 postojów, 102 min, 1,551 kWh, 1,844 zł** (model 103,8 min; K6R-U3, raport k6) |
-| 7 | `SELECT local_day, round((100 * meter_error_s / day_seconds)::numeric, 3) FROM energy_daily WHERE device_id = 'finder_7m24_1' ORDER BY 1 DESC LIMIT 7` | udział błędów RS485 < 1 % (E2-PLC1) | OK: 25.11–30.11 od 0,366 do 0,569 %; 1.12 (w toku) 0,255 % |
+| 6 | `SELECT idle_waste_min, round(idle_waste_zl::numeric, 2) FROM energy_daily WHERE device_id = 'sim_pakowaczka' AND local_day = '2026-12-01'` | > 0 (postoje pakowaczki od 1.12) | OK: 42 min, 0,79 zł o 10:49 (2 z 6 postojów); **pełna doba 1.12: 6 postojów, 102 min, 1,551 kWh, 1,844 zł** (model 103,8 min, początki co do minuty; K6R-U3, raport k6); oś stanów z 6 postojami – [zrzut 08c](../images/etap4/08c-koszty-stany-pakowaczka-postoje-dzis.png) |
+| 7 | `SELECT local_day, round((100 * meter_error_s / day_seconds)::numeric, 3) FROM energy_daily WHERE device_id = 'finder_7m24_1' ORDER BY 1 DESC LIMIT 7` | udział błędów RS485 < 1 % (E2-PLC1) | OK: 25.11–30.11 od 0,366 do 0,569 %; pełna doba 1.12: **0,35 %** (300 s) |
 | 8 | `docker compose logs --since 1h analytics \| grep -i stawki` | WARNING o końcu stawek dystrybucji i jakościowej (31.12.2026) – reguła ≤ 30 dni | OK: oba WARNING od 1.12 |
 | 9 | `docker stats --no-stream` i `memory.peak` Grafany | każdy kontener poniżej limitu; Grafana szczyt ≤ 80 % | OK: Grafana 373 MiB (73 %) szczyt po zrzutach k5, po k6 180 MiB; analytics 25/128 MiB, TimescaleDB 519 MiB / 1,5 GiB |
 | 10 | Grafana → „Koszty i stany”, dziś i 7 dni | kafelki kosztu, rozbicia, oś stanów z trwającymi przedziałami do teraz (K6-U1), status cennika żółty (stawki 2027) | OK (Grzegorz, 1.12): [03](../images/etap4/03-koszty-dzis-koszt.png)–[07](../images/etap4/07-koszty-7d-jakosc-bledy-finder.png); oś stanów 24 h [08a](../images/etap4/08a-koszty-stany-24h.png) i 7 dni [08b](../images/etap4/08b-koszty-stany-7d.png) – Finder i pasteryzator ciągłe do prawej krawędzi (K6-U1 potwierdzone); status cennika żółty [09](../images/etap4/09-koszty-status-cennika-zolty.png) |
@@ -70,7 +70,9 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 - Restarty przy wdrożeniu (k4): luka real 3,2 s (collector), ingest bez luki, start symulatora 54 s (luka uzupełniona `--fill-gaps`).
 - Baza po wdrożeniu analityki: 1 535 → 1 661 MB (`energy_state_1m` ok. 40 MB przed kompresją).
 - Grafana: szczyt 373 MiB (73 %) po pracy z nowym pulpitem w przeglądarce; zapytania paneli „Koszty i stany” ≤ 0,45 s (produkcja).
-- E2-PLC1 (udział błędów RS485 Findera w dobie): 25.11 0,39 %, 29.11 0,42 %, 30.11 0,57 %.
+- E2-PLC1 (udział błędów RS485 Findera w dobie): 25.11 0,39 %, 29.11 0,42 %, 30.11 0,57 %, 1.12 0,35 %.
+- Postoje pakowaczki, pełna doba 1.12 (K6R-U3): 6 postojów (08:04, 08:45, 11:21, 16:19, 18:15, 20:58), 102 min,
+  1,551 kWh, 1,844 zł; model symulatora 103,8 min, początki postojów co do minuty.
 
 ## Zrzuty ekranu (docs/images/etap4)
 
@@ -80,6 +82,7 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
   błędy Findera 7 dni z linią 1 % [07](../images/etap4/07-koszty-7d-jakosc-bledy-finder.png).
 - k6: doba kontrolna 25.11 na pulpicie – kryterium etapu [11](../images/etap4/11-koszty-doba-kontrolna-2026-11-25.png).
 - k6 (Grzegorz, 1.12 po wdrożeniu): oś stanów „All” 24 h [08a](../images/etap4/08a-koszty-stany-24h.png) i 7 dni [08b](../images/etap4/08b-koszty-stany-7d.png),
+  doba 1.12 z 6 postojami pakowaczki (strata biegu jałowego – pomarańczowe) [08c](../images/etap4/08c-koszty-stany-pakowaczka-postoje-dzis.png),
   status cennika żółty [09](../images/etap4/09-koszty-status-cennika-zolty.png), „Licznik na żywo” – Finder [10a](../images/etap4/10a-licznik-na-zywo-finder.png),
   wiersz zwinięty [10b](../images/etap4/10b-licznik-na-zywo-finder-wiersz-zwiniety.png) i rozwinięty [10c](../images/etap4/10c-licznik-na-zywo-finder-wiersz-rozwiniety.png).
 - Błąd K6-U1 przed poprawką: [20](../images/etap4/20-blad-os-stanow-dzis-trwajacy-stan.png), [21](../images/etap4/21-blad-os-stanow-7d-finder.png) (sekcja „Typowe problemy”).
@@ -111,5 +114,5 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 ## Warunek zamknięcia
 
 Punkty 1–9 i 12 sprawdzone przez Claude Code na produkcji i `aip-test`, punkty 10–11 i 13 – zrzuty Grzegorza (13: doba 25.11 na pulpicie,
-ręczny arkusz pominięty decyzją Grzegorza), 14 – polecenie OOM (Grzegorz, brak wpisów); pełna doba postojów pakowaczki 1.12 (K6R-U3) dopisana po północy; akceptacja Grzegorza.
+ręczny arkusz pominięty decyzją Grzegorza), 14 – polecenie OOM (Grzegorz, brak wpisów); pełna doba postojów pakowaczki 1.12 (K6R-U3) dopisana (punkt 6, zrzut 08c); akceptacja Grzegorza.
 Potem: `docs/plan.md` – etap 4 „Zakończony”; dokumentacja Word v4 (architekt).
