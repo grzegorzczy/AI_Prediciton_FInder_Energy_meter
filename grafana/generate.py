@@ -273,10 +273,21 @@ def timeseries(title, description, targets, unit="", span_ms=5000, bars=False, *
     return _panel("timeseries", title, description, targets, unit, options=options, custom=custom, **kw)
 
 
+# E5-k6c (review k6c, W1): brak odczytu w oknie zapytania (1 h) = NULL; bez mapowania Grafana barwi NULL kolorem pierwszego
+# progu (zielonym), czyli wiele godzin bez danych wyglądało spokojnie. Mapowanie ma pierwszeństwo przed progami.
+NO_READING_MAP = [{"type": "special", "options": {"match": "null", "result": {"text": "brak odczytu od ponad 1 h", "color": "red",
+                                                                              "index": 0}}}]
+
+
 def stat(title, description, targets, unit="", calc="lastNotNull", color_mode="value", **kw):
     options = {"reduceOptions": {"calcs": [calc], "fields": "", "values": False}, "colorMode": color_mode,
                "graphMode": "none", "textMode": "auto", "justifyMode": "center"}
-    return _panel("stat", title, description, targets, unit, options=options, **kw)
+    panel = _panel("stat", title, description, targets, unit, options=options, **kw)
+    # E5-k6c (jak k6b V2): przy kilku progach kolor z progów – domyślny palette-classic daje zawsze pierwszy kolor palety (zielony),
+    # np. „Wiek ostatniego odczytu” pokazywał stare dane jak świeże. Jeden próg = kolor z mapowań, bez zmian.
+    if len(kw.get("thresholds") or []) > 1:
+        panel["fieldConfig"]["defaults"]["color"] = {"mode": "thresholds"}
+    return panel
 
 
 def table(title, description, targets, **kw):
@@ -397,6 +408,7 @@ def overview() -> Dash:
                "Ile sekund minęło od ostatniego pomiaru tego licznika w bazie. Powyżej progu „Dane uznane za stare po” oznacza brak świeżych danych.",
                [target(f"SELECT now() AS time, extract(epoch FROM now() - max(time)) AS \"Wiek odczytu\" FROM measurements "
                        f"WHERE {DEV} AND time > now() - interval '1 hour'", "table")], unit="s", decimals=0,
+               mappings=NO_READING_MAP,
                thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 10}, {"color": "red", "value": 60}]), 6, 4)
 
     day = "(now() AT TIME ZONE 'Europe/Warsaw')::date"
@@ -1783,13 +1795,10 @@ def level_column(name: str = "Poziom") -> dict:
 
 
 def count_tile(title: str, description: str, where: str, color: str) -> dict:
-    """Kafelek liczby otwartych zdarzeń: 0 – zielony, ≥ 1 – kolor poziomu. k6b V2: kolor z progów (`color.mode` = thresholds);
-    przy domyślnym palette-classic kafelek brał pierwszy kolor palety (zielony) niezależnie od wartości."""
-    panel = stat(title, description,
-                 [target(f"SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND {where}", "table")],
-                 decimals=0, color_mode="background", thresholds=[{"color": "green", "value": None}, {"color": color, "value": 1}])
-    panel["fieldConfig"]["defaults"]["color"] = {"mode": "thresholds"}
-    return panel
+    """Kafelek liczby otwartych zdarzeń: 0 – zielony, ≥ 1 – kolor poziomu (k6b V2; kolor z progów ustawia `stat()`, k6c)."""
+    return stat(title, description,
+                [target(f"SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND {where}", "table")],
+                decimals=0, color_mode="background", thresholds=[{"color": "green", "value": None}, {"color": color, "value": 1}])
 
 
 def time_columns(*names: str) -> list[dict]:

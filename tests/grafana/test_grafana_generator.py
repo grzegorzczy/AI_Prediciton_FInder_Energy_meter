@@ -376,13 +376,30 @@ def test_stage2_dashboards_change_only_the_device_label_and_links():
     import json
 
     generator = load_generator()
+    recoloured = []
     for name, expected in STAGE2_FINGERPRINTS.items():
         dash = dashboards()[name]
         rest = [v for v in dash["templating"]["list"] if v["name"] != "device"]
-        digest = hashlib.sha256(json.dumps([dash["panels"], rest, dash["annotations"]], sort_keys=True, ensure_ascii=False)
+        # E5-k6c: kafelki z kilkoma progami mają kolor z progów (wcześniej palette-classic ignorował progi). Odcisk liczony po
+        # cofnięciu TYLKO tej zmiany – zgodność z odciskiem sprzed k6c = zapytania, progi i reszta paneli bez zmian.
+        panels = json.loads(json.dumps(dash["panels"]))
+        for panel in panels:
+            defaults = panel.get("fieldConfig", {}).get("defaults", {})
+            if (panel.get("type") == "stat" and defaults.get("color") == {"mode": "thresholds"}
+                    and len((defaults.get("thresholds") or {}).get("steps") or []) > 1):
+                defaults["color"] = {"mode": "palette-classic"}
+                recoloured.append((name, panel["title"]))
+                if defaults.get("mappings") == generator.NO_READING_MAP:      # k6c W1: brak odczytu > 1 h na czerwono
+                    del defaults["mappings"]
+                    recoloured.append((name, "brak odczytu: " + panel["title"]))
+        digest = hashlib.sha256(json.dumps([panels, rest, dash["annotations"]], sort_keys=True, ensure_ascii=False)
                                 .encode()).hexdigest()[:16]
         assert digest == expected, f"{name}: zmieniły się panele etapu 2"
-        device = dash["templating"]["list"][0]
+    assert set(recoloured) == {("jakosc", "Poza pasmem U [min]"), ("przeglad", "Epizody błędu licznika dziś"),
+                               ("przeglad", "Pokrycie danych od północy"), ("przeglad", "Wiek ostatniego odczytu"),
+                               ("przeglad", "brak odczytu: Wiek ostatniego odczytu")} and len(recoloured) == 5
+    for name in STAGE2_FINGERPRINTS:
+        device = dashboards()[name]["templating"]["list"][0]
         assert device["query"].startswith("SELECT device_id AS __value, " + generator.SIM_LABEL + " AS __text"), name
 
 
