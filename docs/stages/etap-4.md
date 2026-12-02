@@ -1,6 +1,6 @@
 # Etap 4 – analityka energii: stany maszyn, koszty, zmiany, pobór poza pracą
 
-Stan: **DO AKCEPTACJI** (1.12.2026, k6). Plan i przebieg: `docs/handoff/e4-decyzje.md`, `e4-k0-plan.md` … `e4-k6-report.md`.
+Stan: **ZAKOŃCZONY** (2.12.2026; checklista 14/14 zaakceptowana przez Grzegorza, dokumentacja Word v4: `AI_Predykcja_dokumentacja_v4.docx`). Plan i przebieg: `docs/handoff/e4-decyzje.md`, `e4-k0-plan.md` … `e4-k6-report.md`.
 Decyzje: [`docs/decisions.md`](../decisions.md). Eksploatacja: [`docs/ops/jumo-ipc-setup.md`](../ops/jumo-ipc-setup.md),
 Grafana: [`docs/grafana.md`](../grafana.md), model danych: [`docs/data-model.md`](../data-model.md).
 
@@ -115,4 +115,4 @@ Grafana: `http://jumo-ipc:3000` (w tailnecie) albo `http://192.168.0.215:3000` (
 
 Punkty 1–9 i 12 sprawdzone przez Claude Code na produkcji i `aip-test`, punkty 10–11 i 13 – zrzuty Grzegorza (13: doba 25.11 na pulpicie,
 ręczny arkusz pominięty decyzją Grzegorza), 14 – polecenie OOM (Grzegorz, brak wpisów); pełna doba postojów pakowaczki 1.12 (K6R-U3) dopisana (punkt 6, zrzut 08c); akceptacja Grzegorza.
-Potem: `docs/plan.md` – etap 4 „Zakończony”; dokumentacja Word v4 (architekt).
+Spełniony 2.12.2026: akceptacja Grzegorza, `docs/plan.md` – etap 4 „Zakończony”, dokumentacja Word v4 (architekt, rozdział 4.4, zrzuty 01–21 jako Rys. 48–64).
