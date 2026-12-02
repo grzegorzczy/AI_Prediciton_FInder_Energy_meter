@@ -59,7 +59,7 @@ Bez zmian: usługi, config, schemat bazy, `docker-compose.yml` (Grafana 512 MiB)
 
 **Panele przez API Grafany (konto `app_reader`):** dane testowe wpisane SQL-em do `events`, `trend_daily`, `anomaly_scores`, `anomaly_models`:
 - zdarzenia: otwarte i zamknięte, `machine` i `data`, `live` i `replay`, każdy poziom; przejścia (trend: Ostrzeżenie → Alarm); zamknięte przed zakresem nie wchodzą, otwarte sprzed zakresu wchodzą;
-- trend: doba z `interval_floor_applied`, doba z `interval_clamped`, doba z `days_upper` = NULL (górna granica bez końca, W1 review k3 – kafelek „ponad …” i pas bez nieskończoności), doba `status ≠ ok` z powodem; prognoza kończy się na progu w dniu dolnej / górnej granicy (± 1 h);
+- trend: doba z `interval_floor_applied`, doba z `interval_clamped`, doba z `days_upper` = 'Infinity' (górna granica otwarta – kafelek „ponad …”, pas i oś bez nieskończoności), doba `status ≠ ok` z powodem; prognoza kończy się na progu w dniu dolnej / górnej granicy (± 1 h);
 - IF: wynik i próg w kroku wykresu, odsetek dobowy = ręczne przeliczenie;
 - każde zapytanie < 1 s (jak „Koszty i stany”); zakresy 24 h, 7 d, 30 d, 90 d.
 
