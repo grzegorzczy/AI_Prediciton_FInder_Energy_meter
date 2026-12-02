@@ -330,7 +330,7 @@ def textbox(name: str, label: str) -> dict:
 def nav_links() -> list[dict]:
     items = [("Przegląd", "aip-przeglad"), ("Licznik na żywo", "aip-na-zywo"), ("Jakość energii", "aip-jakosc"),
              ("Energia i profil", "aip-energia"), ("Stan i diagnostyka", "aip-diagnostyka"), ("Flota", "aip-flota"),
-             ("Pompa", "aip-pompa"), ("Koszty i stany", "aip-koszty")]
+             ("Pompa", "aip-pompa"), ("Koszty i stany", "aip-koszty"), ("Alarmy", "aip-alarmy")]
     return [{"type": "link", "title": title, "url": f"/d/{uid}", "icon": "dashboard", "includeVars": True,
              "keepTime": True, "targetBlank": False, "asDropdown": False} for title, uid in items]
 
@@ -1018,15 +1018,312 @@ RUN_NOTE = ("Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; min
 
 NO_RUN_TEXT = "Brak minut pracy w zakresie"
 
+# --- ocena stanu (etap 5, D11): słowniki i progi wspólne dla „Pompy” i „Alarmów” ---------------------------------------------
+# Zasada 8: „szacowana liczba dni do przekroczenia progu” z przedziałem, „odchylenie od stanu zdrowego” – nigdy „awaria za …”.
+
+SEVERITY_PL = {"info": "Informacja", "warning": "Ostrzeżenie", "alarm": "Alarm", "critical": "Alarm krytyczny"}
+SEVERITY_RANK = {"info": 1, "warning": 2, "alarm": 3, "critical": 4}
+KIND_PL = {"vibration": "Drgania łożyska", "temperature": "Temperatura łożyska", "trend": "Trend drgań do progu",
+           "anomaly": "Odchylenie od stanu zdrowego (IF)", "model_unavailable": "Model IF niedostępny", "plc_offline": "PLC offline",
+           "meter_errors": "Błędy licznika", "idle_waste": "Bieg jałowy w pracy"}
+# Powody zamknięcia (events.py `_close`); „below_hysteresis” zależy od rodzaju i parametrów configu – close_reason_sql().
+CLOSE_PL = {"below_hysteresis": "poniżej histerezy zamknięcia", "threshold_exceeded": "próg przekroczony (prognoza bez sensu)",
+            "no_trend": "brak trendu", "back_within_threshold": "wynik IF wrócił w próg", "data_back": "dane wróciły",
+            "day_within_limit": "doba w normie", "work_resumed": "praca wznowiona", "model_trained": "model nauczony"}
+TREND_REASON_PL = {"slope": "drgania nie rosną", "too_few_days": "za mało dób pracy", "weak_fit": "słabe dopasowanie"}
+UNIT_PL = {"d": "dni", "min": "min", "mm/s": "mm/s", "°C": "°C", "%": "%"}       # „share” (ułamek doby) – ×100 i „%”
+SOURCE_SQL = "CASE e.source WHEN 'replay' THEN 'przy wdrożeniu (przebieg wsteczny)' ELSE 'na żywo' END"
+DATA_SUFFIX = " (dane)"            # K6-U3: poziom zdarzenia toru danych – fioletowy, nigdy czerwony (jak „brak danych” w etapie 4)
+DATA_COLOR = "purple"
+LEVEL_COLORS = {"Alarm krytyczny": "red", "Alarm": "orange", "Ostrzeżenie": "yellow", "Informacja": "blue"}
+
+
+def forecast_note(cond: dict) -> str:
+    return (f"Szacowana liczba dni (kalendarzowych) do przekroczenia progu – z dopasowania ln(mediana doby drgań) do "
+            f"{cond['window_days']} dób pracy, z przedziałem {pl_number(cond['interval'] * 100)} % (bootstrap reszt, co najmniej "
+            f"± max({pl_number(cond['min_interval_ratio'] * 100)} %, {pl_number(cond['min_interval_days'])} doba)). Liczba dni od środka "
+            "doby obliczenia (ostatnia zakończona doba). To szacunek z trendu, nie zapowiedź uszkodzenia.")
+
+
+def if_note(cond: dict) -> str:
+    return (f"Isolation Forest uczony na {cond['train_days']} dobach po montażu łożyska (stan zdrowy). Potwierdza dryf wielu cech "
+            "naraz, ale nie wyprzedza progów i nie ekstrapoluje zmiany jednej cechy (K3R-U3) – o przekroczeniu progu mówią drgania i trend.")
+
+
+def levels_text(cond: dict) -> str:
+    """Poziomy D6 z parametrami z configu (opis „Stanu oceny” i panelu „Jak czytać”)."""
+    return (f"Informacja – odchylenie od stanu zdrowego (Isolation Forest) przez co najmniej {pl_number(cond['info_after_min'])} min "
+            f"pracy; Ostrzeżenie – drgania ≥ {pl_number(cond['vib_warn'])} mm/s (mediana {cond['median_window_min']} min pracy), "
+            f"temperatura łożyska ≥ {pl_number(cond['temp_warn'])} °C albo górna granica szacowanej liczby dni ≤ "
+            f"{pl_number(cond['warn_days'])}; Alarm – dolna granica szacowanej liczby dni do przekroczenia progu ≤ "
+            f"{pl_number(cond['alarm_days'])}; Alarm krytyczny – drgania ≥ {pl_number(cond['vib_crit'])} mm/s albo temperatura ≥ "
+            f"{pl_number(cond['temp_crit'])} °C")
+
+
+def close_reason_sql(cond: dict, default: str) -> str:
+    """Powód zamknięcia po polsku; „below_hysteresis” – inny dla trendu (granice dni przez N obliczeń dobowych, K0-U2) niż dla
+    progów (wartość < ratio × próg ostrzeżenia przez N min pracy) – review k6, pkt 3."""
+    trend = (f"przedział dni powyżej progów zamknięcia (dolna > {pl_number(cond['close_alarm_days'])}, górna > "
+             f"{pl_number(cond['close_warn_days'])}) przez {cond['close_after_runs']} doby")
+    level = (f"poniżej {pl_number(cond['close_ratio'] * 100)} % progu przez {pl_number(cond['close_after_min'])} min pracy")
+    reason = "(e.details ->> 'close_reason')"
+    return (f"CASE WHEN {reason} = 'below_hysteresis' AND e.kind = 'trend' THEN '{trend}' "
+            f"WHEN {reason} = 'below_hysteresis' THEN '{level}' ELSE {case_sql(reason, CLOSE_PL, default)} END")
+
+
+def case_sql(expr: str, mapping: dict[str, str], default: str | None = None) -> str:
+    whens = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in mapping.items())
+    return f"CASE {expr} {whens} ELSE {default or expr} END"
+
+
+def level_sql(severity: str, category: str) -> str:
+    """Poziom po polsku; zdarzenia toru danych z dopiskiem „(dane)” (kolor inny niż maszyna, K6-U3)."""
+    return f"({case_sql(severity, SEVERITY_PL)} || CASE WHEN {category} = 'data' THEN '{DATA_SUFFIX}' ELSE '' END)"
+
+
+def num_sql(expr: str, decimals: int = 2) -> str:
+    """Liczba z przecinkiem dziesiętnym (polski zapis), bez zer na końcu."""
+    return (f"replace(trim(trailing '.' FROM trim(trailing '0' FROM round(({expr})::numeric, {decimals})::text)), '.', ',')")
+
+
+def with_unit_sql(e: str, number: str) -> str:
+    """Liczba z jednostką zdarzenia; `share` (ułamek doby, błędy licznika) jako procent; bez jednostki – bez spacji na końcu."""
+    unit = case_sql(f"{e}.unit", UNIT_PL)
+    return (f"CASE WHEN {e}.unit = 'share' THEN {num_sql(f'100 * ({number})')} || ' %' "
+            f"ELSE concat_ws(' ', {num_sql(number)}, {unit}) END")
+
+
+def value_sql(e: str, value: str) -> str:
+    """Wartość zdarzenia z jednostką; dla IF – odchylenie = próg − wynik (0 = próg modelu, > 0 = poza progiem); dla trendu –
+    szacowana liczba dni (najmniejsza w trakcie zdarzenia)."""
+    return (f"CASE WHEN {value} IS NULL THEN NULL WHEN {e}.kind = 'anomaly' THEN {num_sql(f'{e}.threshold - ({value})', 3)} || ' (odchylenie)' "
+            f"ELSE {with_unit_sql(e, value)} END")
+
+
+def threshold_sql(e: str) -> str:
+    """Próg najwyższego poziomu; trend – której granicy przedziału dotyczy (review k6, pkt 6: wynik 15,3 dnia przy Alarmie)."""
+    days = num_sql(f"{e}.threshold")
+    return (f"CASE WHEN {e}.threshold IS NULL THEN NULL WHEN {e}.kind = 'anomaly' THEN '0 (próg modelu)' "
+            f"WHEN {e}.kind = 'trend' THEN CASE WHEN {e}.severity = 'warning' THEN 'górna granica ≤ ' ELSE 'dolna granica ≤ ' END "
+            f"|| {days} || ' dni' ELSE {with_unit_sql(e, f'{e}.threshold')} END")
+
+
+def duration_sql(seconds: str) -> str:
+    s = f"greatest(0, ({seconds}))::bigint"
+    return (f"(CASE WHEN {s} >= 86400 THEN ({s} / 86400) || ' d ' ELSE '' END || (({s} % 86400) / 3600) || ' h ' "
+            f"|| lpad((({s} % 3600) / 60)::text, 2, '0') || ' min')")
+
+
+def level_mappings() -> list[dict]:
+    """Kolor komórki „Poziom”: najpierw dane (fioletowy), potem poziomy maszyny od najwyższego."""
+    items = [(".*" + DATA_SUFFIX.replace("(", "\\(").replace(")", "\\)") + "$", DATA_COLOR)]
+    items += [(f"^{text}.*", color) for text, color in LEVEL_COLORS.items()]
+    items += [("^Bez otwartych zdarzeń.*", "green"), ("^Poniżej progów.*", "green"), ("^Próg .* przekroczony.*", "red")]
+    return [{"type": "regex", "options": {"pattern": p, "result": {"color": c, "index": i}}} for i, (p, c) in enumerate(items)]
+
+
+def pump_condition(devices: list[dict]) -> dict:
+    """Parametry oceny stanu pompy z blokiem `condition` (config/devices.yaml, D1–D7) – progi, teksty i zapytania „Pompy”
+    i „Alarmów” (zasada 3). Pulpit jest generowany statycznie, więc bierze PIERWSZĄ pompę z blokiem `condition` (dziś jedyną);
+    przy kilku pompach o różnych progach (etap 7) – progi z bazy (`events.threshold`) albo pulpit na pompę."""
+    for dev in devices:
+        cond = dev.get("condition")
+        if dev.get("kind") == "pump" and cond:
+            trend, ev, an, ev_cfg = cond["trend"], cond["evaluation"], cond["anomaly"], cond["events"]
+            return {"vib_warn": float(cond["vibration"]["warn_mm_s"]), "vib_crit": float(cond["vibration"]["crit_mm_s"]),
+                    "temp_warn": float(cond["temperature"]["warn_c"]), "temp_crit": float(cond["temperature"]["crit_c"]),
+                    "norm": str(cond.get("norm", "")), "alarm_days": float(trend["alarm_lower_days"]),
+                    "warn_days": float(trend["warn_upper_days"]), "interval": float(trend["interval"]),
+                    "window_days": int(trend["window_days"]), "min_eval_minutes": int(trend["min_eval_minutes"]),
+                    "min_interval_ratio": float(trend["min_interval_ratio"]), "min_interval_days": float(trend["min_interval_days"]),
+                    "close_alarm_days": float(trend["close_alarm_lower_days"]), "close_warn_days": float(trend["close_warn_upper_days"]),
+                    "close_after_runs": int(trend["close_after_runs"]), "median_window_min": int(ev["median_window_min"]),
+                    "train_days": int(an["train_days"]), "info_after_min": float(an["info_after_min"]),
+                    "close_ratio": float(ev_cfg["close_ratio"]), "close_after_min": float(ev_cfg["close_after_min"])}
+    raise ValueError("brak pompy z blokiem condition w config/devices.yaml")
+
+
+def pl_number(value: float) -> str:
+    return f"{value:g}".replace(".", ",")
+
+
+def threshold_lines(warn: float, crit: float) -> list[dict]:
+    return [{"color": "green", "value": None}, {"color": "yellow", "value": warn}, {"color": "red", "value": crit}]
+
+
+def with_threshold_lines(panel: dict, warn: float, crit: float) -> dict:
+    """Linie progów ostrzeżenia (żółta) i alarmu krytycznego (czerwona), przerywane; seria danych w swoim kolorze."""
+    defaults = panel["fieldConfig"]["defaults"]
+    defaults["thresholds"] = {"mode": "absolute", "steps": threshold_lines(warn, crit)}
+    defaults.setdefault("custom", {})["thresholdsStyle"] = {"mode": "dashed"}
+    soft = defaults["custom"].get("axisSoftMax")
+    defaults["custom"]["axisSoftMax"] = max(soft or 0, nice_ceil(crit * 1.1))     # czerwona linia zawsze widoczna
+    return panel
+
+
+# Umowa dat (review k6, pkt 4): x = 0 to ŚRODEK doby obliczenia (12:00 lokalnie) – mediana doby opisuje całą dobę; 1.12 + 12,9
+# dnia = 14.12 (jak w raportach k3/k5).
+NOON = "(t.local_day::timestamp + interval '12 hours')"
+
+
+def trend_status_sql(cond: dict) -> str:
+    """Kafelek „Szacowana liczba dni”: ostatnia doba trend_daily; poziom tej DOBY wg D6 (dolna ≤ alarm, górna ≤ ostrzeżenie) –
+    zdarzenie ma histerezę, więc jego poziom pokazuje „Stan oceny” (review k6, pkt 5); po przekroczeniu progu – tekst
+    o przekroczeniu i odnośnik do Alarmu krytycznego (K6-U1)."""
+    day = "to_char(t.local_day, 'DD.MM.YYYY')"
+    at = lambda days: f"to_char({NOON} + ({days}) * interval '1 day', 'DD.MM')"   # noqa: E731
+    bounds = (f"CASE WHEN t.days_upper = 'Infinity' THEN 'co najmniej ' || {num_sql('t.days_lower', 1)} || ', przedział otwarty z góry' "
+              f"ELSE 'od ' || {num_sql('t.days_lower', 1)} || ' do ' || {num_sql('t.days_upper', 1)} END")
+    dates = (f"CASE WHEN t.days_upper = 'Infinity' THEN 'najwcześniej ' || {at('t.days_lower')} "
+             f"ELSE {at('t.days_lower')} || '–' || {at('t.days_upper')} END")
+    reason = case_sql("t.reason", TREND_REASON_PL)
+    return (
+        "WITH t AS (SELECT * FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' ORDER BY local_day DESC LIMIT 1) "
+        "SELECT now() AS time, coalesce((SELECT CASE "
+        f"WHEN t.status = 'target_reached' THEN 'Próg ' || {num_sql('t.target')} || ' mm/s przekroczony (mediana doby ' || {day} "
+        "|| ') – prognoza do progu nie ma już sensu; zob. Alarm krytyczny z drgań na pulpicie „Alarmy”' "
+        f"WHEN t.status = 'no_trend' THEN 'Brak trendu (' || {reason} || '), doba ' || {day} "
+        f"ELSE CASE WHEN t.days_lower <= {cond['alarm_days']} THEN 'Alarm' "
+        f"WHEN t.days_upper <= {cond['warn_days']} THEN 'Ostrzeżenie' ELSE 'Poniżej progów' END || ' (poziom doby): ' "
+        f"|| {num_sql('t.days_to_target', 1)} || ' dni (' || {bounds} || ') – ok. ' "
+        f"|| {at('t.days_to_target')} || ' (' || {dates} || ')' "
+        "|| CASE WHEN t.interval_floor_applied THEN '; przedział poszerzony do minimum' ELSE '' END "
+        "|| CASE WHEN t.interval_clamped THEN '; przedział domknięty do wyniku' ELSE '' END "
+        f"|| '; stan na ' || {day} END FROM t), 'Brak obliczeń trendu') AS \"Status\"")
+
+
+FORECAST_MAX_DAYS = 60            # oś prognozy najwyżej 60 dni naprzód (review k6, pkt 10: 14 dób historii nie znika)
+
+
+def trend_forecast_sql(cond: dict) -> str:
+    """Wykres „Trend drgań do progu” (oś liczbowa – data w ms, także przyszłość): mediany dób pracy z okna dopasowania, dopasowanie
+    ostatniej doby przedłużone do progu i pas 80 % – dwie krzywe wykładnicze z tego samego punktu (wartość dopasowania w dobie
+    obliczenia), które osiągają próg w dniu dolnej i górnej granicy (review k6, pyt. 2); odcinek na progu = przedział daty."""
+    ok = "t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target"
+    up = "CASE WHEN t.days_upper < 'Infinity' THEN t.days_upper END"
+    last = f"greatest(t.days_to_target, coalesce({up}, t.days_to_target))"
+    curve = lambda days: (f"CASE WHEN {ok} AND {days} > 0 AND p.x >= 0 AND p.x <= {days} "             # noqa: E731
+                          f"THEN t.fitted * exp(ln(t.target / t.fitted) / ({days}) * p.x) END")
+    return (
+        "WITH t AS (SELECT * FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' ORDER BY local_day DESC LIMIT 1), "
+        "p AS (SELECT k::float8 AS x FROM t, generate_series(coalesce(t.window_from - t.local_day, -14), 0) k "
+        f"UNION SELECT k / 4.0 FROM t, generate_series(1, CASE WHEN {ok} THEN floor(4 * least({last}, 365))::int ELSE 0 END) k "
+        f"UNION SELECT t.days_to_target FROM t WHERE {ok} UNION SELECT t.days_lower FROM t WHERE {ok} "
+        f"UNION SELECT {up} FROM t WHERE {ok} AND {up} IS NOT NULL) "
+        f"SELECT (extract(epoch FROM ({NOON} + p.x * interval '1 day') AT TIME ZONE '{TZ}') * 1000)::float8 AS \"Data\", "
+        "m.day_median AS \"Mediana doby (praca)\", "
+        f"CASE WHEN {ok} AND p.x <= t.days_to_target THEN t.fitted * exp(t.slope_per_day * p.x) END AS \"Dopasowanie i prognoza\", "
+        f"{curve('t.days_lower')} AS \"Pas 80 % – dolna granica dni\", {curve(up)} AS \"Pas 80 % – górna granica dni\", "
+        f"CASE WHEN {ok} AND p.x >= t.days_lower AND p.x <= coalesce({up}, t.days_lower) THEN t.target END "
+        "AS \"Przedział daty przekroczenia (80 %)\" "
+        "FROM p CROSS JOIN t LEFT JOIN trend_daily m ON m.device_id = t.device_id AND m.metric = 'vibration' "
+        "AND p.x <= 0 AND p.x = floor(p.x) AND m.local_day = t.local_day + p.x::int "
+        f"AND m.eval_minutes >= {cond['min_eval_minutes']} AND m.day_median > 0 "          # tylko doby z dopasowania (trend.py)
+        f"WHERE p.x <= {FORECAST_MAX_DAYS} ORDER BY 1")
+
+
+def add_condition_panels(d: Dash, cond: dict) -> None:
+    """„Pompa”: trend drgań do progu z prognozą i pasem, historia szacowanej liczby dni, odchylenie od stanu zdrowego (D11)."""
+    crit = pl_number(cond["vib_crit"])
+    pct = f"{cond['interval'] * 100:g} %"
+    forecast = _panel(
+        "trend", f"Trend drgań do progu {crit} mm/s – prognoza z ostatniej doby",
+        forecast_note(cond) + f" Punkty: mediana doby z minut do oceny (doby pracy okna dopasowania). Linia: dopasowanie ostatniej doby przedłużone do "
+        f"progu {crit} mm/s. **Pas {pct}: z przedziału szacowanej liczby dni, nie z rozrzutu pomiarów** – dwie krzywe z tego samego "
+        f"punktu dochodzą do progu w dniu dolnej i górnej granicy; gruby odcinek na linii {crit} mm/s = przedział daty przekroczenia "
+        "(przy otwartej górnej granicy tylko dolna krzywa). Oś: daty (także przyszłe, najwyżej " + str(FORECAST_MAX_DAYS) + " dni), "
+        "niezależnie od zakresu pulpitu.",
+        [target(trend_forecast_sql(cond), "table")], unit="suffix: mm/s", decimals=2,
+        thresholds=threshold_lines(cond["vib_warn"], cond["vib_crit"]),
+        custom={"lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "spanNulls": True, "drawStyle": "line",
+                "thresholdsStyle": {"mode": "dashed"}, "axisSoftMin": 0, "axisSoftMax": nice_ceil(cond["vib_crit"] * 1.1)},
+        options={"xField": "Data", "legend": {"displayMode": "list", "placement": "bottom", "showLegend": True},
+                 "tooltip": {"mode": "multi", "sort": "none"}},
+        overrides=[
+            {"matcher": {"id": "byName", "options": "Data"}, "properties": [{"id": "unit", "value": "time: DD.MM"}]},
+            {"matcher": {"id": "byName", "options": "Mediana doby (praca)"}, "properties": [
+                {"id": "custom.showPoints", "value": "always"}, {"id": "custom.pointSize", "value": 7},
+                {"id": "custom.lineWidth", "value": 0}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]},
+            {"matcher": {"id": "byName", "options": "Dopasowanie i prognoza"}, "properties": [
+                {"id": "color", "value": {"mode": "fixed", "fixedColor": "text"}}]},
+            {"matcher": {"id": "byName", "options": "Pas 80 % – dolna granica dni"}, "properties": [
+                {"id": "custom.fillBelowTo", "value": "Pas 80 % – górna granica dni"}, {"id": "custom.fillOpacity", "value": 20},
+                {"id": "custom.lineWidth", "value": 1}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
+            {"matcher": {"id": "byName", "options": "Pas 80 % – górna granica dni"}, "properties": [
+                {"id": "custom.lineWidth", "value": 1}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
+            {"matcher": {"id": "byName", "options": "Przedział daty przekroczenia (80 %)"}, "properties": [
+                {"id": "custom.lineWidth", "value": 6}, {"id": "custom.showPoints", "value": "always"},
+                {"id": "custom.pointSize", "value": 10}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]}])
+    d.add(forecast, 14, 10, new_row=True)
+    days = timeseries(
+        f"Szacowana liczba dni do przekroczenia progu {crit} mm/s – historia",
+        f"Dla każdej doby: szacowana liczba dni (linia) i przedział {pct} (pas). Linie: {pl_number(cond['warn_days'])} dni – "
+        f"Ostrzeżenie, gdy górna granica jest niżej; {pl_number(cond['alarm_days'])} dni – Alarm, gdy dolna granica jest niżej (D6). "
+        f"Oś przycięta do 60 dni; doby bez trendu (np. drgania nie rosły) są puste. Zakres {TREND_DAYS} dni od teraz, jak trend drgań.",
+        [target("SELECT (local_day::timestamp AT TIME ZONE '" + TZ + "') AS time, days_to_target AS \"Szacowana liczba dni\", "
+                "days_lower AS \"Dolna granica\", CASE WHEN days_upper < 'Infinity' THEN days_upper END AS \"Górna granica\" "
+                f"FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' AND local_day >= ({TREND_MARKER})::date "
+                "ORDER BY 1")],
+        unit="suffix: dni", span_ms=3 * 86400000, decimals=1, min_=0, max_=60,
+        thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": cond["alarm_days"]},
+                    {"color": "yellow", "value": cond["warn_days"]}],                    # Alarm pomarańczowy, Ostrzeżenie żółte
+        overrides=[{"matcher": {"id": "byName", "options": "Górna granica"}, "properties": [
+                        {"id": "custom.fillBelowTo", "value": "Dolna granica"}, {"id": "custom.fillOpacity", "value": 20},
+                        {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
+                   {"matcher": {"id": "byName", "options": "Dolna granica"}, "properties": [
+                        {"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
+                   {"matcher": {"id": "byName", "options": "Szacowana liczba dni"}, "properties": [
+                        {"id": "custom.lineWidth", "value": 2}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "text"}}]}])
+    days["fieldConfig"]["defaults"]["custom"]["thresholdsStyle"] = {"mode": "dashed"}
+    days["timeFrom"], days["hideTimeOverride"] = f"{TREND_DAYS}d", False
+    d.add(days, 10, 10)
+    deviation = timeseries(
+        "Odchylenie od stanu zdrowego (Isolation Forest)",
+        "Odchylenie = próg modelu − wynik Isolation Forest dla minuty do oceny (bez jednostki): 0 = próg, powyżej 0 = minuta poza "
+        "stanem zdrowym; średnia w kroku wykresu. Słupki (prawa oś): odsetek minut poza progiem w dobie lokalnej. " + if_note(cond),
+        [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg(threshold - score) AS \"Odchylenie od stanu zdrowego\" "
+                f"FROM anomaly_scores WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1"),
+         target(f"SELECT time_bucket('1 day', bucket, '{TZ}') AS time, avg(is_outside::int) AS \"Minuty poza progiem (doba)\" "
+                f"FROM anomaly_scores WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1", ref="B")],
+        span_ms=150000, decimals=3,
+        thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 0}],
+        overrides=[{"matcher": {"id": "byName", "options": "Minuty poza progiem (doba)"}, "properties": [
+            COVERAGE_AXIS, {"id": "unit", "value": "percentunit"}, {"id": "min", "value": 0}, {"id": "max", "value": 1},
+            {"id": "decimals", "value": 0}, {"id": "custom.drawStyle", "value": "bars"}, {"id": "custom.fillOpacity", "value": 25},
+            {"id": "custom.barAlignment", "value": 1}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}}]}])
+    deviation["fieldConfig"]["defaults"]["custom"]["thresholdsStyle"] = {"mode": "dashed"}
+    d.add(deviation, 24, 8, new_row=True)
+
 
 def pump() -> Dash:
     scale = pump_scales(DEVICES)
     d = Dash("aip-pompa", "Pompa",
-             "Stan pompy z agregatu minutowego pump_1m: drgania, temperatura łożyska, prąd, przepływ, obroty. Trend drgań liczony tylko "
-             "z minut pracy. Bez prognozy – szacowanie dni do przekroczenia progu to etap 5.", "1m", "now-7d")
+             "Stan pompy z agregatu minutowego pump_1m: drgania, temperatura łożyska, prąd, przepływ, obroty. Ocena stanu (etap 5): "
+             "progi drgań i temperatury, szacowana liczba dni do przekroczenia progu drgań z przedziałem, odchylenie od stanu zdrowego "
+             "(Isolation Forest); zdarzenia na pulpicie „Alarmy”.", "1m", "now-7d")
     d.variables = [device_variable("pump", "Pompa", "pump")]
     d.links = nav_links()
     banner(d)
+    cond = pump_condition(DEVICES)
+    d.add(text_stat("Stan oceny",
+                    "Najwyższy poziom otwartego zdarzenia maszyny tej pompy (drgania, temperatura, trend do progu, odchylenie od stanu "
+                    "zdrowego) i od kiedy (trend – od doby obliczenia; zdarzenie otwiera się na jej koniec); szczegóły i historia "
+                    "na pulpicie „Alarmy”. Poziomy (D6): " + levels_text(cond) + ".",
+                    "WITH o AS (SELECT e.*, " + case_sql("e.severity", {k: str(v) for k, v in SEVERITY_RANK.items()}, "0") + "::int AS rank "
+                    "FROM events e WHERE e.device_id = '$pump' AND e.category = 'machine' AND e.closed_at IS NULL) "
+                    "SELECT now() AS time, coalesce((SELECT " + case_sql("o.severity", SEVERITY_PL) + " || ': ' || "
+                    + case_sql("o.kind", KIND_PL) + " || CASE WHEN o.details ? 'opened_day' THEN ' (od doby ' "
+                    "|| to_char((o.details ->> 'opened_day')::date, 'DD.MM.YYYY') || ')' "
+                    f"ELSE ' (od ' || to_char(o.opened_at AT TIME ZONE '{TZ}', 'DD.MM.YYYY HH24:MI') || ')' END "
+                    "|| CASE WHEN (SELECT count(*) FROM o) > 1 THEN '; otwartych zdarzeń: ' || (SELECT count(*) FROM o) ELSE '' END "
+                    "FROM o ORDER BY o.rank DESC, o.opened_at LIMIT 1), 'Bez otwartych zdarzeń') AS \"Status\"",
+                    level_mappings()), 10, 4, new_row=True)
+    d.add(text_stat(f"Szacowana liczba dni do przekroczenia progu {pl_number(cond['vib_crit'])} mm/s",
+                    forecast_note(cond) + " W nawiasie przedział i daty. Poziom w tekście to poziom TEJ doby (D6); zdarzenie ma "
+                    "histerezę, więc jego poziom pokazuje „Stan oceny”. „Przedział poszerzony do minimum” – rozrzut bootstrapu węższy "
+                    "niż minimum; „domknięty do wyniku” – percentyle bootstrapu nie zawierały wyniku dopasowania; „przedział otwarty "
+                    "z góry” – część losowań bez wzrostu drgań.",
+                    trend_status_sql(cond), level_mappings()), 14, 4)
     d.add(stat("Drgania (ost. godz. pracy)",
                "Średnie drgania RMS [mm/s] z ostatnich 60 minut pracy (w ostatnich 7 dniach). " + RUN_NOTE,
                [target(f"SELECT now() AS time, avg(vibration_avg) AS \"Drgania\" FROM (SELECT vibration_avg FROM pump_1m_calc WHERE {PUMP} "
@@ -1061,9 +1358,11 @@ def pump() -> Dash:
     # K6R-V1: oś 90 dni przez `timeFrom` (działa przy względnym zakresie pulpitu), dane 90 dni w SQL (także przy bezwzględnym,
     # gdy Grafana pomija `timeFrom`; wtedy oś jest zakresem pulpitu).
     trend["timeFrom"], trend["hideTimeOverride"] = f"{TREND_DAYS}d", False
-    d.add(trend, 24, 9, new_row=True)
+    trend["description"] += f" Linie progów: {pl_number(cond['vib_warn'])} i {pl_number(cond['vib_crit'])} mm/s ({cond['norm']})."
+    d.add(with_threshold_lines(trend, cond["vib_warn"], cond["vib_crit"]), 24, 9, new_row=True)
+    add_condition_panels(d, cond)
     # W2: bez żadnej minuty pracy w zakresie zapytanie nie zwraca wierszy -> tekst zamiast pustej siatki z samych NULL-i.
-    d.add(timeseries("Drgania – minuty pracy",
+    d.add(with_threshold_lines(timeseries("Drgania – minuty pracy",
                      "Drgania RMS [mm/s] w kroku wykresu, średnia tylko z minut pracy; postoje i minuty częściowe są puste (przerwa w linii, nie zero). "
                      f"Bez minut pracy w zakresie: „{NO_RUN_TEXT}”. " + RUN_NOTE,
                      [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg(vibration_avg) FILTER (WHERE running) AS \"Drgania (praca)\" "
@@ -1071,7 +1370,7 @@ def pump() -> Dash:
                              f"AND EXISTS (SELECT 1 FROM pump_1m_calc r WHERE $__timeFilter(r.bucket) AND r.{PUMP} AND r.running) "
                              "GROUP BY 1 ORDER BY 1")],
                      unit="suffix: mm/s", span_ms=150000, decimals=2, min_=0, no_value=NO_RUN_TEXT,
-                     soft_max=scale.get("vibration")), 12, 8, new_row=True)
+                     soft_max=scale.get("vibration")), cond["vib_warn"], cond["vib_crit"]), 12, 8, new_row=True)
     d.add(timeseries("Obroty",
                      "Obroty [obr/min] w kroku wykresu, wszystkie minuty: 0 = postój. Pokazuje, kiedy pompa pracowała.",
                      [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg(speed_avg) AS \"Obroty\" "
@@ -1083,11 +1382,15 @@ def pump() -> Dash:
              scale.get("current")),
             ("Przepływ", "flow_avg", "suffix: m³/h", "Przepływ [m³/h], średnia w kroku wykresu, wszystkie minuty (0 = postój).",
              scale.get("flow"))):
-        d.add(timeseries(title, desc + " Luki dłuższe niż 2,5 min przerywają linię (brak danych, nie zero).",
-                         [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg({column}) AS \"{title}\" "
-                                 f"FROM pump_1m_calc WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1")],
-                         unit=unit, span_ms=150000, decimals=1, soft_max=soft_max), 8, 7,
-              new_row=(column == "bearing_temperature_avg"))
+        panel = timeseries(title, desc + " Luki dłuższe niż 2,5 min przerywają linię (brak danych, nie zero).",
+                           [target(f"SELECT $__timeGroupAlias(bucket, $__interval), avg({column}) AS \"{title}\" "
+                                   f"FROM pump_1m_calc WHERE $__timeFilter(bucket) AND {PUMP} GROUP BY 1 ORDER BY 1")],
+                           unit=unit, span_ms=150000, decimals=1, soft_max=soft_max)
+        if column == "bearing_temperature_avg":
+            panel["description"] += (f" Linie progów: ostrzeżenie {pl_number(cond['temp_warn'])} °C, alarm krytyczny "
+                                     f"{pl_number(cond['temp_crit'])} °C (D2).")
+            with_threshold_lines(panel, cond["temp_warn"], cond["temp_crit"])
+        d.add(panel, 8, 7, new_row=(column == "bearing_temperature_avg"))
     share = timeseries("Udział minut pracy na godzinę",
                        "Część minut każdej godziny, które były minutami pracy (0–100%). " + RUN_NOTE,
                        [target(f"SELECT time_bucket('1 hour', bucket) AS time, avg(running::int) AS \"Udział minut pracy\" "
@@ -1196,8 +1499,8 @@ STATUS_MAP = [{"type": "regex", "options": {"pattern": pattern, "result": {"colo
                                                     ("^Stawki wpisane.*|^Dni wolne wpisane.*", "green")))]
 
 
-def text_stat(title: str, description: str, sql: str) -> dict:
-    panel = stat(title, description, [target(sql, "table")], color_mode="background", mappings=STATUS_MAP)
+def text_stat(title: str, description: str, sql: str, mappings: list | None = None) -> dict:
+    panel = stat(title, description, [target(sql, "table")], color_mode="background", mappings=mappings or STATUS_MAP)
     panel["options"]["reduceOptions"]["fields"] = "/^Status$/"
     panel["options"]["textMode"] = "value"
     panel["fieldConfig"]["defaults"]["color"] = {"mode": "fixed", "fixedColor": "text"}
@@ -1410,8 +1713,122 @@ def costs() -> Dash:
     return d
 
 
+# --- 9. Alarmy (E5-k6, D11) ----------------------------------------------------------------------------------------------------
+# Źródło: `events` (usługa analytics, D7, D10). Grafana tylko czyta (bez Grafana Alerting, D8). Otwarte zdarzenia – zawsze,
+# niezależnie od zakresu; przejścia i zamknięcia – w zakresie [od, do). Kategoria `data` (tor danych) osobno i nigdy na czerwono.
+
+EV_FROM = "FROM events e JOIN devices d ON d.device_id = e.device_id"
+DEV_LABEL = f"d.name || CASE WHEN d.source = 'sim' THEN ' ({SIM_MARK})' ELSE '' END"
+EV_RANK = case_sql("e.severity", {k: str(v) for k, v in SEVERITY_RANK.items()}, "0") + "::int"
+COND = pump_condition(DEVICES)       # „Alarmy”: teksty z parametrów pompy z configu (zasada 3)
+ALARM_TEXT = (
+    "**Poziomy (D6, " + COND["norm"] + "):** " + levels_text(COND) + ". Jedno otwarte zdarzenie na urządzenie i rodzaj; wzrost "
+    "poziomu w tym samym zdarzeniu (historia przejść), zamknięcie z histerezą.\n\n"
+    "**Diagnostyka danych (D10, fioletowa)** – PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu: stan toru danych, "
+    "nie maszyny. **„Przy wdrożeniu (przebieg wsteczny)”** – zdarzenie otwarte z historii przy wdrożeniu oceny stanu, z datą "
+    "„jakby wtedy”; „na żywo” – otwarte przez pętlę. Szacowana liczba dni do przekroczenia progu to szacunek z trendu z przedziałem "
+    "80 %, nie zapowiedź uszkodzenia; odchylenie od stanu zdrowego potwierdza dryf, nie wyprzedza progów (K3R-U3).")
+
+
+def open_events_sql(category: str) -> str:
+    return (f"SELECT {level_sql('e.severity', 'e.category')} AS \"Poziom\", {DEV_LABEL} AS \"Urządzenie\", "
+            f"{case_sql('e.kind', KIND_PL)} AS \"Rodzaj\", e.opened_at AS \"Od\", "
+            f"{duration_sql('extract(epoch FROM now() - e.opened_at)')} AS \"Czas trwania\", "
+            f"{value_sql('e', 'e.value_worst')} AS \"Najgorsza wartość\", {threshold_sql('e')} AS \"Próg\", "
+            f"e.message AS \"Komunikat\", {SOURCE_SQL} AS \"Źródło\" {EV_FROM} "
+            f"WHERE e.closed_at IS NULL AND e.category = '{category}' ORDER BY {EV_RANK} DESC, e.opened_at")
+
+
+def transitions_sql() -> str:
+    """Historia: otwarcie i każdy wzrost poziomu (details.transitions) oraz zamknięcia – w zakresie pulpitu [od, do)."""
+    at = "(x.t ->> 'at')::timestamptz"
+    value = "(x.t ->> 'value')::float8"
+    severity = "(x.t ->> 'severity')"
+    reason = close_reason_sql(COND, "'bez powodu'")
+    # model_unavailable ma puste `transitions` (otwarcie bez przejścia) – wtedy otwarcie z opened_at (review k6, pkt 12)
+    trans = ("CASE WHEN jsonb_array_length(coalesce(e.details -> 'transitions', '[]'::jsonb)) > 0 THEN e.details -> 'transitions' "
+             "ELSE jsonb_build_array(jsonb_build_object('at', e.opened_at, 'severity', e.severity, 'value', e.value_worst)) END")
+    return (f"SELECT {at} AS \"Chwila\", CASE WHEN x.n = 1 THEN 'otwarcie' ELSE 'wzrost poziomu' END AS \"Zmiana\", "
+            f"{level_sql(severity, 'e.category')} AS \"Poziom\", "
+            f"{DEV_LABEL} AS \"Urządzenie\", {case_sql('e.kind', KIND_PL)} AS \"Rodzaj\", {value_sql('e', value)} AS \"Wartość\", "
+            f"{SOURCE_SQL} AS \"Źródło\", e.id AS \"Zdarzenie\" {EV_FROM} "
+            f"CROSS JOIN LATERAL jsonb_array_elements({trans}) WITH ORDINALITY AS x(t, n) "
+            f"WHERE {at} >= $__timeFrom() AND {at} < $__timeTo() "
+            f"UNION ALL SELECT e.closed_at, 'zamknięcie: ' || {reason}, "
+            f"{level_sql('e.severity', 'e.category')}, {DEV_LABEL}, {case_sql('e.kind', KIND_PL)}, NULL, {SOURCE_SQL}, e.id {EV_FROM} "
+            "WHERE e.closed_at >= $__timeFrom() AND e.closed_at < $__timeTo() ORDER BY 1 DESC, 8 DESC")
+
+
+def closed_events_sql() -> str:
+    reason = close_reason_sql(COND, "'–'")
+    return (f"SELECT e.opened_at AS \"Od\", e.closed_at AS \"Do\", "
+            f"{duration_sql('extract(epoch FROM e.closed_at - e.opened_at)')} AS \"Czas trwania\", "
+            f"{level_sql('e.severity', 'e.category')} AS \"Najwyższy poziom\", {DEV_LABEL} AS \"Urządzenie\", "
+            f"{case_sql('e.kind', KIND_PL)} AS \"Rodzaj\", {value_sql('e', 'e.value_worst')} AS \"Najgorsza wartość\", "
+            f"{reason} AS \"Powód zamknięcia\", {SOURCE_SQL} AS \"Źródło\" {EV_FROM} "
+            "WHERE e.closed_at >= $__timeFrom() AND e.closed_at < $__timeTo() ORDER BY e.closed_at DESC")
+
+
+def level_column(name: str = "Poziom") -> dict:
+    return {"matcher": {"id": "byName", "options": name}, "properties": [
+        {"id": "mappings", "value": level_mappings()}, {"id": "custom.cellOptions", "value": {"type": "color-background"}},
+        {"id": "custom.width", "value": 150}]}
+
+
+def time_columns(*names: str) -> list[dict]:
+    return [{"matcher": {"id": "byName", "options": n}, "properties": [{"id": "unit", "value": "time: DD.MM.YYYY HH:mm"},
+                                                                         {"id": "custom.width", "value": 135}]} for n in names]
+
+
+def alarms() -> Dash:
+    d = Dash("aip-alarmy", "Alarmy",
+             "Zdarzenia oceny stanu maszyn i diagnostyki toru danych (etap 5, D6, D7, D10, D11) z usługi analytics: otwarte, "
+             "historia przejść poziomów, zamknięte. Grafana tylko czyta tabelę events.", "1m", "now-90d")
+    d.links = nav_links()
+    banner(d)
+    for severity in ("critical", "alarm", "warning", "info"):
+        color = LEVEL_COLORS[SEVERITY_PL[severity]]
+        d.add(stat(f"{SEVERITY_PL[severity]} – otwarte",
+                   f"Liczba otwartych zdarzeń maszyny na poziomie „{SEVERITY_PL[severity]}” (niezależnie od zakresu pulpitu).",
+                   [target(f"SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL "
+                           f"AND category = 'machine' AND severity = '{severity}'", "table")],
+                   decimals=0, color_mode="background",
+                   thresholds=[{"color": "green", "value": None}, {"color": color, "value": 1}]), 4, 4, new_row=(severity == "critical"))
+    d.add(stat("Diagnostyka danych – otwarte",
+               "Otwarte zdarzenia toru danych (PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu) – nie stan maszyny (D10).",
+               [target("SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND category = 'data'",
+                       "table")],
+               decimals=0, color_mode="background",
+               thresholds=[{"color": "green", "value": None}, {"color": DATA_COLOR, "value": 1}]), 8, 4)
+    widths = {"Urządzenie": 190, "Rodzaj": 210, "Czas trwania": 120, "Najgorsza wartość": 130, "Próg": 110, "Źródło": 230}
+    for category, title, desc in (
+            ("machine", "Otwarte zdarzenia – maszyna",
+             "Otwarte zdarzenia stanu maszyny od najwyższego poziomu (niezależnie od zakresu pulpitu). Odchylenie od stanu zdrowego: "
+             "próg modelu − wynik (0 = próg, > 0 = poza progiem); trend: najmniejsza szacowana liczba dni."),
+            ("data", "Otwarte zdarzenia – diagnostyka danych",
+             "Otwarte zdarzenia toru danych (D10) – fioletowe, bo to nie stan maszyny.")):
+        d.add(table(title, desc, [target(open_events_sql(category), "table")],
+                    overrides=[level_column(), *time_columns("Od"), *unit_overrides({}, widths=widths)]),
+              24, table_height(4 if category == "machine" else 3), new_row=True)
+    d.add(table("Historia przejść",
+                "Otwarcia, wzrosty poziomu (np. trend: Ostrzeżenie → Alarm) i zamknięcia w zakresie pulpitu, od najnowszych.",
+                [target(transitions_sql(), "table")],
+                overrides=[level_column(), *time_columns("Chwila"),
+                           *unit_overrides({}, widths={"Zmiana": 260, "Urządzenie": 190, "Rodzaj": 210, "Wartość": 130,
+                                                       "Źródło": 230, "Zdarzenie": 90})]), 24, table_height(10), new_row=True)
+    d.add(table("Zamknięte w zakresie",
+                "Zdarzenia zamknięte w zakresie pulpitu: czas trwania, najwyższy osiągnięty poziom, powód zamknięcia.",
+                [target(closed_events_sql(), "table")],
+                overrides=[level_column("Najwyższy poziom"), *time_columns("Od", "Do"),
+                           *unit_overrides({}, widths={"Czas trwania": 120, "Urządzenie": 190, "Rodzaj": 210,
+                                                       "Najgorsza wartość": 130, "Źródło": 230})]), 24, table_height(6), new_row=True)
+    d.add(_panel("text", "Jak czytać", "Znaczenie poziomów i oznaczeń (zasada 8).", [],
+                 options={"mode": "markdown", "content": ALARM_TEXT}), 24, 6, new_row=True)
+    return d
+
+
 DASHBOARDS = {"przeglad": overview, "na-zywo": live, "jakosc": quality, "energia": energy, "diagnostyka": diagnostics,
-              "flota": fleet, "pompa": pump, "koszty": costs}
+              "flota": fleet, "pompa": pump, "koszty": costs, "alarmy": alarms}
 
 
 def render() -> dict[str, str]:

@@ -19,8 +19,9 @@ Grafana pokazuje dane, które zbieramy z PLC i licznika Finder 7M.24. Działa lo
 | **Jakość energii** | napięcie z pasmem orientacyjnym, minuty poza pasmem, histogram napięcia, odchyłka częstotliwości, współczynnik mocy PF z serią cos φ, stosunek Q/P, THD napięcia i prądu, kąt U–I (mapa v2) | ręczne |
 | **Energia i profil** | zużycie na minutę, godzinę i dobę z pokryciem, profil godzina × dzień tygodnia, porównania (doba i tydzień wcześniej), moc bazowa, kontrola z licznikiem wzorcowym; panele dobowe i profil mają własny zakres czasu (ostatnie 14 i 28 dni) | ręczne |
 | **Stan i diagnostyka** | oś stanów łącza z PLC i licznika, kody błędów komunikacji, liczniki błędów, wiek danych, sekundy bez pomiaru, wiersze na minutę, temperatura i czas pracy licznika (mapa v2) | ręczne |
-| **Flota**, **Pompa** | wszystkie liczniki naraz (real i SYMULACJA); stan pompy, drgania z minut pracy (etap 3) | 30 s / 1 min |
+| **Flota**, **Pompa** | wszystkie liczniki naraz (real i SYMULACJA); stan pompy, drgania z minut pracy (etap 3); na „Pompie” od etapu 5: **linie progów** drgań i temperatury, kafelki „Stan oceny” i „Szacowana liczba dni do przekroczenia progu”, trend drgań do progu z pasem, historia szacowanej liczby dni, odchylenie od stanu zdrowego (Isolation Forest) | 30 s / 1 min |
 | **Koszty i stany** (etap 4) | koszt zmienny energii netto dziś / wczoraj / 7 dób / miesiąc (doby lokalne), rozbicie na urządzenia, strefy, zmiany i składniki ceny, oś stanów maszyn (praca, bieg jałowy, strata, wyłączona, brak danych – szary), postoje w biegu jałowym, pobór poza pracą i moc bazowa, błędy licznika z linią 1 % (E2-PLC1), status cennika i kalendarza dni wolnych; wybór wielu liczników („All” = flota real + symulacja) | 1 min, domyślnie dziś |
+| **Alarmy** (etap 5) | zdarzenia oceny stanu maszyn i diagnostyki danych: kafelki otwartych zdarzeń wg poziomu, tabele otwartych (maszyna / dane osobno), historia przejść poziomów, zdarzenia zamknięte | 1 min, domyślnie 90 dni |
 
 U góry każdego dashboardu: wybór licznika (**Licznik**; kolejne liczniki z etapu 3 pojawią się tam same), linki do pozostałych dashboardów (zachowują czas i licznik)
 oraz zakres czasu. Pionowe oznaczenia na wykresach to **okna testów i przerw** (restart, zanik zasilania, testy, wdrożenia); najechanie kursorem pokazuje opis.
@@ -34,6 +35,19 @@ oraz zakres czasu. Pionowe oznaczenia na wykresach to **okna testów i przerw** 
 | pomarańczowy | licznik nie ma danych po starcie PLC lub nie ma świeżego statusu |
 | fioletowy | błąd konfiguracji: zła wersja mapy rejestrów lub inny licznik niż w `config/devices.yaml` |
 | szary „Brak danych” | luka w danych: collector zatrzymany, zanik zasilania, awaria zapisu |
+
+**Poziomy zdarzeń** (pulpity „Alarmy” i „Pompa”, etap 5, D6): **Informacja** (niebieski) – odchylenie od stanu zdrowego
+(Isolation Forest) przez co najmniej 60 min pracy; **Ostrzeżenie** (żółty) – drgania ≥ 1,8 mm/s (mediana 15 min pracy), temperatura
+łożyska ≥ 70 °C albo górna granica szacowanej liczby dni ≤ 30; **Alarm** (pomarańczowy) – dolna granica szacowanej liczby dni
+do przekroczenia progu ≤ 14; **Alarm krytyczny** (czerwony) – drgania ≥ 4,5 mm/s albo temperatura ≥ 85 °C. Progi z `config/devices.yaml`
+(blok `condition`). Zdarzenia **diagnostyki danych** (PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu) mają dopisek
+„(dane)” i są **fioletowe** – to stan toru danych, nie maszyny. Źródło „przy wdrożeniu (przebieg wsteczny)” – zdarzenie otwarte
+z historii przy wdrożeniu oceny stanu, z datą „jakby wtedy”; „na żywo” – otwarte przez pętlę usługi.
+
+**Szacowana liczba dni do przekroczenia progu** (zasada 8) to szacunek z trendu drgań z przedziałem 80 %, nie zapowiedź uszkodzenia.
+Pas na wykresie „Trend drgań do progu” pochodzi z przedziału liczby dni (dwie krzywe dochodzą do progu w dniu dolnej i górnej granicy),
+nie z rozrzutu pomiarów. **Odchylenie od stanu zdrowego** = próg modelu − wynik Isolation Forest (0 = próg, powyżej 0 = poza progiem);
+potwierdza dryf wielu cech, ale nie wyprzedza progów.
 
 Pełna lista kodów i komunikatów: `docs/status-codes.md` (dashboardy biorą je z tego pliku). **„Brak danych z PLC”** pokazuje kafelek stanu licznika, gdy łącze z PLC
 nie działa (`link_status` inne niż 0) albo ostatni wpis o łączu jest starszy niż 10 sekund; wtedy stan licznika jest nieznany, a nie „dobry”.

@@ -17,7 +17,12 @@ export TEST_POSTGRES_PASSWORD TEST_MQTT_COLLECTOR_PASSWORD TEST_MQTT_INGEST_PASS
 export TEST_APP_READER_PASSWORD TEST_GRAFANA_ADMIN_PASSWORD TEST_GRAFANA_SECRET_KEY
 
 COMPOSE="docker compose -p aip-test -f docker-compose.test.yml"
-cleanup() { $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true; }
+# K6R-U2 (E4) / E5-k6: przed sprzątaniem log bazy testowej (restart serwera w trakcie testów – przyczyna do ustalenia)
+DB_LOG="${AIP_TEST_DB_LOG:-$HOME/aip-test-db-last.log}"
+cleanup() {
+    $COMPOSE logs --no-color --timestamps db > "$DB_LOG" 2>&1 || true
+    $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 
 $COMPOSE build pytest

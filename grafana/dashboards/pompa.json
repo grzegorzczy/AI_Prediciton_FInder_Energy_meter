@@ -23,7 +23,7 @@
       }
     ]
   },
-  "description": "Stan pompy z agregatu minutowego pump_1m: drgania, temperatura łożyska, prąd, przepływ, obroty. Trend drgań liczony tylko z minut pracy. Bez prognozy – szacowanie dni do przekroczenia progu to etap 5.",
+  "description": "Stan pompy z agregatu minutowego pump_1m: drgania, temperatura łożyska, prąd, przepływ, obroty. Ocena stanu (etap 5): progi drgań i temperatury, szacowana liczba dni do przekroczenia progu drgań z przedziałem, odchylenie od stanu zdrowego (Isolation Forest); zdarzenia na pulpicie „Alarmy”.",
   "editable": true,
   "graphTooltip": 1,
   "links": [
@@ -106,6 +106,16 @@
       "title": "Koszty i stany",
       "type": "link",
       "url": "/d/aip-koszty"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Alarmy",
+      "type": "link",
+      "url": "/d/aip-alarmy"
     }
   ],
   "panels": [
@@ -144,6 +154,276 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
+      "description": "Najwyższy poziom otwartego zdarzenia maszyny tej pompy (drgania, temperatura, trend do progu, odchylenie od stanu zdrowego) i od kiedy (trend – od doby obliczenia; zdarzenie otwiera się na jej koniec); szczegóły i historia na pulpicie „Alarmy”. Poziomy (D6): Informacja – odchylenie od stanu zdrowego (Isolation Forest) przez co najmniej 60 min pracy; Ostrzeżenie – drgania ≥ 1,8 mm/s (mediana 15 min pracy), temperatura łożyska ≥ 70 °C albo górna granica szacowanej liczby dni ≤ 30; Alarm – dolna granica szacowanej liczby dni do przekroczenia progu ≤ 14; Alarm krytyczny – drgania ≥ 4,5 mm/s albo temperatura ≥ 85 °C.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "text",
+            "mode": "fixed"
+          },
+          "mappings": [
+            {
+              "options": {
+                "pattern": ".* \\(dane\\)$",
+                "result": {
+                  "color": "purple",
+                  "index": 0
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Alarm krytyczny.*",
+                "result": {
+                  "color": "red",
+                  "index": 1
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Alarm.*",
+                "result": {
+                  "color": "orange",
+                  "index": 2
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Ostrzeżenie.*",
+                "result": {
+                  "color": "yellow",
+                  "index": 3
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Informacja.*",
+                "result": {
+                  "color": "blue",
+                  "index": 4
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Bez otwartych zdarzeń.*",
+                "result": {
+                  "color": "green",
+                  "index": 5
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Poniżej progów.*",
+                "result": {
+                  "color": "green",
+                  "index": 6
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Próg .* przekroczony.*",
+                "result": {
+                  "color": "red",
+                  "index": 7
+                }
+              },
+              "type": "regex"
+            }
+          ],
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 10,
+        "x": 0,
+        "y": 3
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Status$/",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "WITH o AS (SELECT e.*, CASE e.severity WHEN 'info' THEN '1' WHEN 'warning' THEN '2' WHEN 'alarm' THEN '3' WHEN 'critical' THEN '4' ELSE 0 END::int AS rank FROM events e WHERE e.device_id = '$pump' AND e.category = 'machine' AND e.closed_at IS NULL) SELECT now() AS time, coalesce((SELECT CASE o.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE o.severity END || ': ' || CASE o.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE o.kind END || CASE WHEN o.details ? 'opened_day' THEN ' (od doby ' || to_char((o.details ->> 'opened_day')::date, 'DD.MM.YYYY') || ')' ELSE ' (od ' || to_char(o.opened_at AT TIME ZONE 'Europe/Warsaw', 'DD.MM.YYYY HH24:MI') || ')' END || CASE WHEN (SELECT count(*) FROM o) > 1 THEN '; otwartych zdarzeń: ' || (SELECT count(*) FROM o) ELSE '' END FROM o ORDER BY o.rank DESC, o.opened_at LIMIT 1), 'Bez otwartych zdarzeń') AS \"Status\"",
+          "refId": "A"
+        }
+      ],
+      "title": "Stan oceny",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Szacowana liczba dni (kalendarzowych) do przekroczenia progu – z dopasowania ln(mediana doby drgań) do 14 dób pracy, z przedziałem 80 % (bootstrap reszt, co najmniej ± max(10 %, 1 doba)). Liczba dni od środka doby obliczenia (ostatnia zakończona doba). To szacunek z trendu, nie zapowiedź uszkodzenia. W nawiasie przedział i daty. Poziom w tekście to poziom TEJ doby (D6); zdarzenie ma histerezę, więc jego poziom pokazuje „Stan oceny”. „Przedział poszerzony do minimum” – rozrzut bootstrapu węższy niż minimum; „domknięty do wyniku” – percentyle bootstrapu nie zawierały wyniku dopasowania; „przedział otwarty z góry” – część losowań bez wzrostu drgań.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "text",
+            "mode": "fixed"
+          },
+          "mappings": [
+            {
+              "options": {
+                "pattern": ".* \\(dane\\)$",
+                "result": {
+                  "color": "purple",
+                  "index": 0
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Alarm krytyczny.*",
+                "result": {
+                  "color": "red",
+                  "index": 1
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Alarm.*",
+                "result": {
+                  "color": "orange",
+                  "index": 2
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Ostrzeżenie.*",
+                "result": {
+                  "color": "yellow",
+                  "index": 3
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Informacja.*",
+                "result": {
+                  "color": "blue",
+                  "index": 4
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Bez otwartych zdarzeń.*",
+                "result": {
+                  "color": "green",
+                  "index": 5
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Poniżej progów.*",
+                "result": {
+                  "color": "green",
+                  "index": 6
+                }
+              },
+              "type": "regex"
+            },
+            {
+              "options": {
+                "pattern": "^Próg .* przekroczony.*",
+                "result": {
+                  "color": "red",
+                  "index": 7
+                }
+              },
+              "type": "regex"
+            }
+          ],
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 14,
+        "x": 10,
+        "y": 3
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Status$/",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "WITH t AS (SELECT * FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' ORDER BY local_day DESC LIMIT 1) SELECT now() AS time, coalesce((SELECT CASE WHEN t.status = 'target_reached' THEN 'Próg ' || replace(trim(trailing '.' FROM trim(trailing '0' FROM round((t.target)::numeric, 2)::text)), '.', ',') || ' mm/s przekroczony (mediana doby ' || to_char(t.local_day, 'DD.MM.YYYY') || ') – prognoza do progu nie ma już sensu; zob. Alarm krytyczny z drgań na pulpicie „Alarmy”' WHEN t.status = 'no_trend' THEN 'Brak trendu (' || CASE t.reason WHEN 'slope' THEN 'drgania nie rosną' WHEN 'too_few_days' THEN 'za mało dób pracy' WHEN 'weak_fit' THEN 'słabe dopasowanie' ELSE t.reason END || '), doba ' || to_char(t.local_day, 'DD.MM.YYYY') ELSE CASE WHEN t.days_lower <= 14.0 THEN 'Alarm' WHEN t.days_upper <= 30.0 THEN 'Ostrzeżenie' ELSE 'Poniżej progów' END || ' (poziom doby): ' || replace(trim(trailing '.' FROM trim(trailing '0' FROM round((t.days_to_target)::numeric, 1)::text)), '.', ',') || ' dni (' || CASE WHEN t.days_upper = 'Infinity' THEN 'co najmniej ' || replace(trim(trailing '.' FROM trim(trailing '0' FROM round((t.days_lower)::numeric, 1)::text)), '.', ',') || ', przedział otwarty z góry' ELSE 'od ' || replace(trim(trailing '.' FROM trim(trailing '0' FROM round((t.days_lower)::numeric, 1)::text)), '.', ',') || ' do ' || replace(trim(trailing '.' FROM trim(trailing '0' FROM round((t.days_upper)::numeric, 1)::text)), '.', ',') END || ') – ok. ' || to_char((t.local_day::timestamp + interval '12 hours') + (t.days_to_target) * interval '1 day', 'DD.MM') || ' (' || CASE WHEN t.days_upper = 'Infinity' THEN 'najwcześniej ' || to_char((t.local_day::timestamp + interval '12 hours') + (t.days_lower) * interval '1 day', 'DD.MM') ELSE to_char((t.local_day::timestamp + interval '12 hours') + (t.days_lower) * interval '1 day', 'DD.MM') || '–' || to_char((t.local_day::timestamp + interval '12 hours') + (t.days_upper) * interval '1 day', 'DD.MM') END || ')' || CASE WHEN t.interval_floor_applied THEN '; przedział poszerzony do minimum' ELSE '' END || CASE WHEN t.interval_clamped THEN '; przedział domknięty do wyniku' ELSE '' END || '; stan na ' || to_char(t.local_day, 'DD.MM.YYYY') END FROM t), 'Brak obliczeń trendu') AS \"Status\"",
+          "refId": "A"
+        }
+      ],
+      "title": "Szacowana liczba dni do przekroczenia progu 4,5 mm/s",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
       "description": "Średnie drgania RMS [mm/s] z ostatnich 60 minut pracy (w ostatnich 7 dniach). Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; minuty postoju i częściowe (start, koniec zmiany) nie wchodzą do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska.",
       "fieldConfig": {
         "defaults": {
@@ -159,9 +439,9 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 3
+        "y": 7
       },
-      "id": 2,
+      "id": 4,
       "options": {
         "colorMode": "none",
         "graphMode": "none",
@@ -212,9 +492,9 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 3
+        "y": 7
       },
-      "id": 3,
+      "id": 5,
       "options": {
         "colorMode": "none",
         "graphMode": "none",
@@ -265,9 +545,9 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 3
+        "y": 7
       },
-      "id": 4,
+      "id": 6,
       "options": {
         "colorMode": "none",
         "graphMode": "none",
@@ -318,9 +598,9 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 3
+        "y": 7
       },
-      "id": 5,
+      "id": 7,
       "options": {
         "colorMode": "none",
         "graphMode": "none",
@@ -356,22 +636,43 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Średnia dobowa drgań RMS [mm/s] tylko z minut pracy (doba lokalna) i liczba minut pracy w dobie (prawa oś, pokrycie). Oś 90 dni od teraz; przy zaznaczeniu fragmentu wykresu oś idzie za pulpitem (dane nadal 90 dni, liczone od teraz, niezależnie od zakresu pulpitu). Doby bez pracy (np. niedziele) są puste. Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; minuty postoju i częściowe (start, koniec zmiany) nie wchodzą do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska.",
+      "description": "Średnia dobowa drgań RMS [mm/s] tylko z minut pracy (doba lokalna) i liczba minut pracy w dobie (prawa oś, pokrycie). Oś 90 dni od teraz; przy zaznaczeniu fragmentu wykresu oś idzie za pulpitem (dane nadal 90 dni, liczone od teraz, niezależnie od zakresu pulpitu). Doby bez pracy (np. niedziele) są puste. Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; minuty postoju i częściowe (start, koniec zmiany) nie wchodzą do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska. Linie progów: 1,8 i 4,5 mm/s (ISO 10816-1 (ISO 20816-1), klasa I – maszyny do ok. 15 kW).",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
+            "axisSoftMax": 5,
             "barAlignment": 0,
             "drawStyle": "line",
             "fillOpacity": 0,
             "lineWidth": 1,
             "showPoints": "always",
-            "spanNulls": 90000000
+            "spanNulls": 90000000,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
           },
           "decimals": 2,
           "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1.8
+              },
+              {
+                "color": "red",
+                "value": 4.5
+              }
+            ]
+          },
           "unit": "suffix: mm/s"
         },
         "overrides": [
@@ -412,10 +713,10 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 7
+        "y": 11
       },
       "hideTimeOverride": false,
-      "id": 6,
+      "id": 8,
       "options": {
         "legend": {
           "displayMode": "list",
@@ -450,6 +751,491 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
+      "description": "Szacowana liczba dni (kalendarzowych) do przekroczenia progu – z dopasowania ln(mediana doby drgań) do 14 dób pracy, z przedziałem 80 % (bootstrap reszt, co najmniej ± max(10 %, 1 doba)). Liczba dni od środka doby obliczenia (ostatnia zakończona doba). To szacunek z trendu, nie zapowiedź uszkodzenia. Punkty: mediana doby z minut do oceny (doby pracy okna dopasowania). Linia: dopasowanie ostatniej doby przedłużone do progu 4,5 mm/s. **Pas 80 %: z przedziału szacowanej liczby dni, nie z rozrzutu pomiarów** – dwie krzywe z tego samego punktu dochodzą do progu w dniu dolnej i górnej granicy; gruby odcinek na linii 4,5 mm/s = przedział daty przekroczenia (przy otwartej górnej granicy tylko dolna krzywa). Oś: daty (także przyszłe, najwyżej 60 dni), niezależnie od zakresu pulpitu.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMax": 5,
+            "axisSoftMin": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1.8
+              },
+              {
+                "color": "red",
+                "value": 4.5
+              }
+            ]
+          },
+          "unit": "suffix: mm/s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Data"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mediana doby (praca)"
+            },
+            "properties": [
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 7
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Dopasowanie i prognoza"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "text",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pas 80 % – dolna granica dni"
+            },
+            "properties": [
+              {
+                "id": "custom.fillBelowTo",
+                "value": "Pas 80 % – górna granica dni"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 20
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pas 80 % – górna granica dni"
+            },
+            "properties": [
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Przedział daty przekroczenia (80 %)"
+            },
+            "properties": [
+              {
+                "id": "custom.lineWidth",
+                "value": 6
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 10
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 14,
+        "x": 0,
+        "y": 20
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "xField": "Data"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "WITH t AS (SELECT * FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' ORDER BY local_day DESC LIMIT 1), p AS (SELECT k::float8 AS x FROM t, generate_series(coalesce(t.window_from - t.local_day, -14), 0) k UNION SELECT k / 4.0 FROM t, generate_series(1, CASE WHEN t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target THEN floor(4 * least(greatest(t.days_to_target, coalesce(CASE WHEN t.days_upper < 'Infinity' THEN t.days_upper END, t.days_to_target)), 365))::int ELSE 0 END) k UNION SELECT t.days_to_target FROM t WHERE t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target UNION SELECT t.days_lower FROM t WHERE t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target UNION SELECT CASE WHEN t.days_upper < 'Infinity' THEN t.days_upper END FROM t WHERE t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target AND CASE WHEN t.days_upper < 'Infinity' THEN t.days_upper END IS NOT NULL) SELECT (extract(epoch FROM ((t.local_day::timestamp + interval '12 hours') + p.x * interval '1 day') AT TIME ZONE 'Europe/Warsaw') * 1000)::float8 AS \"Data\", m.day_median AS \"Mediana doby (praca)\", CASE WHEN t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target AND p.x <= t.days_to_target THEN t.fitted * exp(t.slope_per_day * p.x) END AS \"Dopasowanie i prognoza\", CASE WHEN t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target AND t.days_lower > 0 AND p.x >= 0 AND p.x <= t.days_lower THEN t.fitted * exp(ln(t.target / t.fitted) / (t.days_lower) * p.x) END AS \"Pas 80 % – dolna granica dni\", CASE WHEN t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target AND CASE WHEN t.days_upper < 'Infinity' THEN t.days_upper END > 0 AND p.x >= 0 AND p.x <= CASE WHEN t.days_upper < 'Infinity' THEN t.days_upper END THEN t.fitted * exp(ln(t.target / t.fitted) / (CASE WHEN t.days_upper < 'Infinity' THEN t.days_upper END) * p.x) END AS \"Pas 80 % – górna granica dni\", CASE WHEN t.status = 'ok' AND t.fitted > 0 AND t.fitted < t.target AND p.x >= t.days_lower AND p.x <= coalesce(CASE WHEN t.days_upper < 'Infinity' THEN t.days_upper END, t.days_lower) THEN t.target END AS \"Przedział daty przekroczenia (80 %)\" FROM p CROSS JOIN t LEFT JOIN trend_daily m ON m.device_id = t.device_id AND m.metric = 'vibration' AND p.x <= 0 AND p.x = floor(p.x) AND m.local_day = t.local_day + p.x::int AND m.eval_minutes >= 60 AND m.day_median > 0 WHERE p.x <= 60 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Trend drgań do progu 4,5 mm/s – prognoza z ostatniej doby",
+      "type": "trend"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Dla każdej doby: szacowana liczba dni (linia) i przedział 80 % (pas). Linie: 30 dni – Ostrzeżenie, gdy górna granica jest niżej; 14 dni – Alarm, gdy dolna granica jest niżej (D6). Oś przycięta do 60 dni; doby bez trendu (np. drgania nie rosły) są puste. Zakres 90 dni od teraz, jak trend drgań.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": 259200000,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "decimals": 1,
+          "max": 60,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 14.0
+              },
+              {
+                "color": "yellow",
+                "value": 30.0
+              }
+            ]
+          },
+          "unit": "suffix: dni"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Górna granica"
+            },
+            "properties": [
+              {
+                "id": "custom.fillBelowTo",
+                "value": "Dolna granica"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 20
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Dolna granica"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Szacowana liczba dni"
+            },
+            "properties": [
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "text",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 10,
+        "x": 14,
+        "y": 20
+      },
+      "hideTimeOverride": false,
+      "id": 10,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT (local_day::timestamp AT TIME ZONE 'Europe/Warsaw') AS time, days_to_target AS \"Szacowana liczba dni\", days_lower AS \"Dolna granica\", CASE WHEN days_upper < 'Infinity' THEN days_upper END AS \"Górna granica\" FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' AND local_day >= (now() - interval '90 days')::date ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "timeFrom": "90d",
+      "title": "Szacowana liczba dni do przekroczenia progu 4,5 mm/s – historia",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Odchylenie = próg modelu − wynik Isolation Forest dla minuty do oceny (bez jednostki): 0 = próg, powyżej 0 = minuta poza stanem zdrowym; średnia w kroku wykresu. Słupki (prawa oś): odsetek minut poza progiem w dobie lokalnej. Isolation Forest uczony na 30 dobach po montażu łożyska (stan zdrowy). Potwierdza dryf wielu cech naraz, ale nie wyprzedza progów i nie ekstrapoluje zmiany jednej cechy (K3R-U3) – o przekroczeniu progu mówią drgania i trend.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": 150000,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
+              }
+            ]
+          },
+          "unit": ""
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Minuty poza progiem (doba)"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 25
+              },
+              {
+                "id": "custom.barAlignment",
+                "value": 1
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "purple",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "id": 11,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(threshold - score) AS \"Odchylenie od stanu zdrowego\" FROM anomaly_scores WHERE $__timeFilter(bucket) AND device_id = '$pump' GROUP BY 1 ORDER BY 1",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT time_bucket('1 day', bucket, 'Europe/Warsaw') AS time, avg(is_outside::int) AS \"Minuty poza progiem (doba)\" FROM anomaly_scores WHERE $__timeFilter(bucket) AND device_id = '$pump' GROUP BY 1 ORDER BY 1",
+          "refId": "B"
+        }
+      ],
+      "title": "Odchylenie od stanu zdrowego (Isolation Forest)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
       "description": "Drgania RMS [mm/s] w kroku wykresu, średnia tylko z minut pracy; postoje i minuty częściowe są puste (przerwa w linii, nie zero). Bez minut pracy w zakresie: „Brak minut pracy w zakresie”. Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; minuty postoju i częściowe (start, koniec zmiany) nie wchodzą do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska.",
       "fieldConfig": {
         "defaults": {
@@ -463,11 +1249,31 @@
             "fillOpacity": 0,
             "lineWidth": 1,
             "showPoints": "never",
-            "spanNulls": 150000
+            "spanNulls": 150000,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
           },
           "decimals": 2,
           "min": 0,
           "noValue": "Brak minut pracy w zakresie",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1.8
+              },
+              {
+                "color": "red",
+                "value": 4.5
+              }
+            ]
+          },
           "unit": "suffix: mm/s"
         },
         "overrides": []
@@ -476,9 +1282,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 16
+        "y": 38
       },
-      "id": 7,
+      "id": 12,
       "options": {
         "legend": {
           "displayMode": "list",
@@ -537,9 +1343,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 16
+        "y": 38
       },
-      "id": 8,
+      "id": 13,
       "options": {
         "legend": {
           "displayMode": "list",
@@ -573,21 +1379,42 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Temperatura łożyska [°C], średnia w kroku wykresu, wszystkie minuty. Luki dłuższe niż 2,5 min przerywają linię (brak danych, nie zero).",
+      "description": "Temperatura łożyska [°C], średnia w kroku wykresu, wszystkie minuty. Luki dłuższe niż 2,5 min przerywają linię (brak danych, nie zero). Linie progów: ostrzeżenie 70 °C, alarm krytyczny 85 °C (D2).",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
+            "axisSoftMax": 95,
             "barAlignment": 0,
             "drawStyle": "line",
             "fillOpacity": 0,
             "lineWidth": 1,
             "showPoints": "never",
-            "spanNulls": 150000
+            "spanNulls": 150000,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
           },
           "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70.0
+              },
+              {
+                "color": "red",
+                "value": 85.0
+              }
+            ]
+          },
           "unit": "celsius"
         },
         "overrides": []
@@ -596,9 +1423,9 @@
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 24
+        "y": 46
       },
-      "id": 9,
+      "id": 14,
       "options": {
         "legend": {
           "displayMode": "list",
@@ -656,9 +1483,9 @@
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 24
+        "y": 46
       },
-      "id": 10,
+      "id": 15,
       "options": {
         "legend": {
           "displayMode": "list",
@@ -716,9 +1543,9 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 24
+        "y": 46
       },
-      "id": 11,
+      "id": 16,
       "options": {
         "legend": {
           "displayMode": "list",
@@ -777,9 +1604,9 @@
         "h": 6,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 53
       },
-      "id": 12,
+      "id": 17,
       "options": {
         "legend": {
           "displayMode": "list",

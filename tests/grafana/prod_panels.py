@@ -23,6 +23,13 @@ MAX_PROD_RANGE_S = 7 * 86400   # zakresy dłuższe niż 7 dni nie są uruchamian
 PAUSE_S = float(os.environ.get("PROD_PANELS_PAUSE_S", "0.2"))   # przerwa między zapytaniami; zapytania idą pojedynczo (bez współbieżności)
 
 
+def first_pump() -> str:
+    """Pompa dla zmiennej $pump (E5-k6): pierwsza pompa z config/devices.yaml – bez identyfikatora w kodzie (zasada 3)."""
+    from grafana_support import load_generator
+
+    return next(d["id"] for d in load_generator().load_devices() if d.get("kind") == "pump")
+
+
 def main(argv: list[str]) -> int:
     device = argv[0] if argv and argv[0] not in RANGES else "finder_7m24_1"
     ranges = [a for a in argv if a in RANGES] or ["15m", "6h", "24h", "7d"]
@@ -31,6 +38,7 @@ def main(argv: list[str]) -> int:
     if too_long:
         print(f"Odmowa: zakres {too_long} jest za długi dla produkcji (max 7d); użyj środowiska aip-test.", file=sys.stderr)
         return 2
+    pump = first_pump()
     failures, total = 0, 0
     print(f"{'dashboard':12} {'zakres':6} {'wiersze':>8} {'ms':>6}  panel")
     for name, dash in dashboards().items():
@@ -40,7 +48,7 @@ def main(argv: list[str]) -> int:
             rows_by_panel: dict[str, list] = {}
             for panel, target in panel_targets(dash):
                 title = panel["title"]
-                sql = expand_vars(target["rawSql"], device)
+                sql = expand_vars(target["rawSql"], device).replace("$pump", pump)
                 # panel z własnym zakresem czasu (timeFrom) używa go zamiast zakresu pulpitu
                 result = ds_query(sql, target["format"], end - effective_seconds(panel, RANGES[range_name]), end, target["refId"])
                 total += 1

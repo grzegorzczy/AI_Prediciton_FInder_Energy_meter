@@ -106,6 +106,16 @@
       "title": "Koszty i stany",
       "type": "link",
       "url": "/d/aip-koszty"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Alarmy",
+      "type": "link",
+      "url": "/d/aip-alarmy"
     }
   ],
   "panels": [

@@ -1,0 +1,1482 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "aip-timescaledb"
+        },
+        "enable": true,
+        "iconColor": "rgba(255, 152, 48, 0.6)",
+        "name": "Okna testów i przerw",
+        "target": {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT start_time AS time, end_time AS \"timeEnd\", kind AS tags, description AS text FROM data_windows WHERE start_time <= $__timeTo() AND end_time >= $__timeFrom() ORDER BY start_time",
+          "refId": "Anno"
+        }
+      }
+    ]
+  },
+  "description": "Zdarzenia oceny stanu maszyn i diagnostyki toru danych (etap 5, D6, D7, D10, D11) z usługi analytics: otwarte, historia przejść poziomów, zamknięte. Grafana tylko czyta tabelę events.",
+  "editable": true,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Przegląd",
+      "type": "link",
+      "url": "/d/aip-przeglad"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Licznik na żywo",
+      "type": "link",
+      "url": "/d/aip-na-zywo"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Jakość energii",
+      "type": "link",
+      "url": "/d/aip-jakosc"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Energia i profil",
+      "type": "link",
+      "url": "/d/aip-energia"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Stan i diagnostyka",
+      "type": "link",
+      "url": "/d/aip-diagnostyka"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Flota",
+      "type": "link",
+      "url": "/d/aip-flota"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Pompa",
+      "type": "link",
+      "url": "/d/aip-pompa"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Koszty i stany",
+      "type": "link",
+      "url": "/d/aip-koszty"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Alarmy",
+      "type": "link",
+      "url": "/d/aip-alarmy"
+    }
+  ],
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Objaśnienie znacznika SYMULACJA (S10).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "content": "**„SYMULACJA” = dane z symulatora**, nie pomiar z maszyny (`source = sim`). Urządzenia bez dopisku to pomiary prawdziwe.",
+        "mode": "markdown"
+      },
+      "targets": [],
+      "title": "Dane symulowane",
+      "type": "text"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Liczba otwartych zdarzeń maszyny na poziomie „Alarm krytyczny” (niezależnie od zakresu pulpitu).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 3
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND category = 'machine' AND severity = 'critical'",
+          "refId": "A"
+        }
+      ],
+      "title": "Alarm krytyczny – otwarte",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Liczba otwartych zdarzeń maszyny na poziomie „Alarm” (niezależnie od zakresu pulpitu).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 3
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND category = 'machine' AND severity = 'alarm'",
+          "refId": "A"
+        }
+      ],
+      "title": "Alarm – otwarte",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Liczba otwartych zdarzeń maszyny na poziomie „Ostrzeżenie” (niezależnie od zakresu pulpitu).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              }
+            ]
+          },
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 3
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND category = 'machine' AND severity = 'warning'",
+          "refId": "A"
+        }
+      ],
+      "title": "Ostrzeżenie – otwarte",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Liczba otwartych zdarzeń maszyny na poziomie „Informacja” (niezależnie od zakresu pulpitu).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "blue",
+                "value": 1
+              }
+            ]
+          },
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 3
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND category = 'machine' AND severity = 'info'",
+          "refId": "A"
+        }
+      ],
+      "title": "Informacja – otwarte",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Otwarte zdarzenia toru danych (PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu) – nie stan maszyny (D10).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "purple",
+                "value": 1
+              }
+            ]
+          },
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 3
+      },
+      "id": 6,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT now() AS time, count(*) AS \"Otwarte\" FROM events WHERE closed_at IS NULL AND category = 'data'",
+          "refId": "A"
+        }
+      ],
+      "title": "Diagnostyka danych – otwarte",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Otwarte zdarzenia stanu maszyny od najwyższego poziomu (niezależnie od zakresu pulpitu). Odchylenie od stanu zdrowego: próg modelu − wynik (0 = próg, > 0 = poza progiem); trend: najmniejsza szacowana liczba dni.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": ""
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Poziom"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "pattern": ".* \\(dane\\)$",
+                      "result": {
+                        "color": "purple",
+                        "index": 0
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Alarm krytyczny.*",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Alarm.*",
+                      "result": {
+                        "color": "orange",
+                        "index": 2
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Ostrzeżenie.*",
+                      "result": {
+                        "color": "yellow",
+                        "index": 3
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Informacja.*",
+                      "result": {
+                        "color": "blue",
+                        "index": 4
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Bez otwartych zdarzeń.*",
+                      "result": {
+                        "color": "green",
+                        "index": 5
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Poniżej progów.*",
+                      "result": {
+                        "color": "green",
+                        "index": 6
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Próg .* przekroczony.*",
+                      "result": {
+                        "color": "red",
+                        "index": 7
+                      }
+                    },
+                    "type": "regex"
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Od"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM.YYYY HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Urządzenie"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rodzaj"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 210
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Czas trwania"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Najgorsza wartość"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Próg"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Źródło"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 230
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 7
+      },
+      "id": 7,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT (CASE e.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE e.severity END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END) AS \"Poziom\", d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS \"Urządzenie\", CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END AS \"Rodzaj\", e.opened_at AS \"Od\", (CASE WHEN greatest(0, (extract(epoch FROM now() - e.opened_at)))::bigint >= 86400 THEN (greatest(0, (extract(epoch FROM now() - e.opened_at)))::bigint / 86400) || ' d ' ELSE '' END || ((greatest(0, (extract(epoch FROM now() - e.opened_at)))::bigint % 86400) / 3600) || ' h ' || lpad(((greatest(0, (extract(epoch FROM now() - e.opened_at)))::bigint % 3600) / 60)::text, 2, '0') || ' min') AS \"Czas trwania\", CASE WHEN e.value_worst IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold - (e.value_worst))::numeric, 3)::text)), '.', ',') || ' (odchylenie)' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * (e.value_worst))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.value_worst)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Najgorsza wartość\", CASE WHEN e.threshold IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN '0 (próg modelu)' WHEN e.kind = 'trend' THEN CASE WHEN e.severity = 'warning' THEN 'górna granica ≤ ' ELSE 'dolna granica ≤ ' END || replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold)::numeric, 2)::text)), '.', ',') || ' dni' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * (e.threshold))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Próg\", e.message AS \"Komunikat\", CASE e.source WHEN 'replay' THEN 'przy wdrożeniu (przebieg wsteczny)' ELSE 'na żywo' END AS \"Źródło\" FROM events e JOIN devices d ON d.device_id = e.device_id WHERE e.closed_at IS NULL AND e.category = 'machine' ORDER BY CASE e.severity WHEN 'info' THEN '1' WHEN 'warning' THEN '2' WHEN 'alarm' THEN '3' WHEN 'critical' THEN '4' ELSE 0 END::int DESC, e.opened_at",
+          "refId": "A"
+        }
+      ],
+      "title": "Otwarte zdarzenia – maszyna",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Otwarte zdarzenia toru danych (D10) – fioletowe, bo to nie stan maszyny.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": ""
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Poziom"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "pattern": ".* \\(dane\\)$",
+                      "result": {
+                        "color": "purple",
+                        "index": 0
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Alarm krytyczny.*",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Alarm.*",
+                      "result": {
+                        "color": "orange",
+                        "index": 2
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Ostrzeżenie.*",
+                      "result": {
+                        "color": "yellow",
+                        "index": 3
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Informacja.*",
+                      "result": {
+                        "color": "blue",
+                        "index": 4
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Bez otwartych zdarzeń.*",
+                      "result": {
+                        "color": "green",
+                        "index": 5
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Poniżej progów.*",
+                      "result": {
+                        "color": "green",
+                        "index": 6
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Próg .* przekroczony.*",
+                      "result": {
+                        "color": "red",
+                        "index": 7
+                      }
+                    },
+                    "type": "regex"
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Od"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM.YYYY HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Urządzenie"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rodzaj"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 210
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Czas trwania"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Najgorsza wartość"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Próg"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Źródło"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 230
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 14
+      },
+      "id": 8,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT (CASE e.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE e.severity END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END) AS \"Poziom\", d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS \"Urządzenie\", CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END AS \"Rodzaj\", e.opened_at AS \"Od\", (CASE WHEN greatest(0, (extract(epoch FROM now() - e.opened_at)))::bigint >= 86400 THEN (greatest(0, (extract(epoch FROM now() - e.opened_at)))::bigint / 86400) || ' d ' ELSE '' END || ((greatest(0, (extract(epoch FROM now() - e.opened_at)))::bigint % 86400) / 3600) || ' h ' || lpad(((greatest(0, (extract(epoch FROM now() - e.opened_at)))::bigint % 3600) / 60)::text, 2, '0') || ' min') AS \"Czas trwania\", CASE WHEN e.value_worst IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold - (e.value_worst))::numeric, 3)::text)), '.', ',') || ' (odchylenie)' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * (e.value_worst))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.value_worst)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Najgorsza wartość\", CASE WHEN e.threshold IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN '0 (próg modelu)' WHEN e.kind = 'trend' THEN CASE WHEN e.severity = 'warning' THEN 'górna granica ≤ ' ELSE 'dolna granica ≤ ' END || replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold)::numeric, 2)::text)), '.', ',') || ' dni' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * (e.threshold))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Próg\", e.message AS \"Komunikat\", CASE e.source WHEN 'replay' THEN 'przy wdrożeniu (przebieg wsteczny)' ELSE 'na żywo' END AS \"Źródło\" FROM events e JOIN devices d ON d.device_id = e.device_id WHERE e.closed_at IS NULL AND e.category = 'data' ORDER BY CASE e.severity WHEN 'info' THEN '1' WHEN 'warning' THEN '2' WHEN 'alarm' THEN '3' WHEN 'critical' THEN '4' ELSE 0 END::int DESC, e.opened_at",
+          "refId": "A"
+        }
+      ],
+      "title": "Otwarte zdarzenia – diagnostyka danych",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Otwarcia, wzrosty poziomu (np. trend: Ostrzeżenie → Alarm) i zamknięcia w zakresie pulpitu, od najnowszych.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": ""
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Poziom"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "pattern": ".* \\(dane\\)$",
+                      "result": {
+                        "color": "purple",
+                        "index": 0
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Alarm krytyczny.*",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Alarm.*",
+                      "result": {
+                        "color": "orange",
+                        "index": 2
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Ostrzeżenie.*",
+                      "result": {
+                        "color": "yellow",
+                        "index": 3
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Informacja.*",
+                      "result": {
+                        "color": "blue",
+                        "index": 4
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Bez otwartych zdarzeń.*",
+                      "result": {
+                        "color": "green",
+                        "index": 5
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Poniżej progów.*",
+                      "result": {
+                        "color": "green",
+                        "index": 6
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Próg .* przekroczony.*",
+                      "result": {
+                        "color": "red",
+                        "index": 7
+                      }
+                    },
+                    "type": "regex"
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Chwila"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM.YYYY HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zmiana"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 260
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Urządzenie"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rodzaj"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 210
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Wartość"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Źródło"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 230
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zdarzenie"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 13,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "id": 9,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT (x.t ->> 'at')::timestamptz AS \"Chwila\", CASE WHEN x.n = 1 THEN 'otwarcie' ELSE 'wzrost poziomu' END AS \"Zmiana\", (CASE (x.t ->> 'severity') WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE (x.t ->> 'severity') END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END) AS \"Poziom\", d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS \"Urządzenie\", CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END AS \"Rodzaj\", CASE WHEN (x.t ->> 'value')::float8 IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold - ((x.t ->> 'value')::float8))::numeric, 3)::text)), '.', ',') || ' (odchylenie)' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * ((x.t ->> 'value')::float8))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round(((x.t ->> 'value')::float8)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Wartość\", CASE e.source WHEN 'replay' THEN 'przy wdrożeniu (przebieg wsteczny)' ELSE 'na żywo' END AS \"Źródło\", e.id AS \"Zdarzenie\" FROM events e JOIN devices d ON d.device_id = e.device_id CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_array_length(coalesce(e.details -> 'transitions', '[]'::jsonb)) > 0 THEN e.details -> 'transitions' ELSE jsonb_build_array(jsonb_build_object('at', e.opened_at, 'severity', e.severity, 'value', e.value_worst)) END) WITH ORDINALITY AS x(t, n) WHERE (x.t ->> 'at')::timestamptz >= $__timeFrom() AND (x.t ->> 'at')::timestamptz < $__timeTo() UNION ALL SELECT e.closed_at, 'zamknięcie: ' || CASE WHEN (e.details ->> 'close_reason') = 'below_hysteresis' AND e.kind = 'trend' THEN 'przedział dni powyżej progów zamknięcia (dolna > 15,5, górna > 33) przez 2 doby' WHEN (e.details ->> 'close_reason') = 'below_hysteresis' THEN 'poniżej 90 % progu przez 60 min pracy' ELSE CASE (e.details ->> 'close_reason') WHEN 'below_hysteresis' THEN 'poniżej histerezy zamknięcia' WHEN 'threshold_exceeded' THEN 'próg przekroczony (prognoza bez sensu)' WHEN 'no_trend' THEN 'brak trendu' WHEN 'back_within_threshold' THEN 'wynik IF wrócił w próg' WHEN 'data_back' THEN 'dane wróciły' WHEN 'day_within_limit' THEN 'doba w normie' WHEN 'work_resumed' THEN 'praca wznowiona' WHEN 'model_trained' THEN 'model nauczony' ELSE 'bez powodu' END END, (CASE e.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE e.severity END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END), d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END, CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END, NULL, CASE e.source WHEN 'replay' THEN 'przy wdrożeniu (przebieg wsteczny)' ELSE 'na żywo' END, e.id FROM events e JOIN devices d ON d.device_id = e.device_id WHERE e.closed_at >= $__timeFrom() AND e.closed_at < $__timeTo() ORDER BY 1 DESC, 8 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Historia przejść",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Zdarzenia zamknięte w zakresie pulpitu: czas trwania, najwyższy osiągnięty poziom, powód zamknięcia.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": ""
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Najwyższy poziom"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "pattern": ".* \\(dane\\)$",
+                      "result": {
+                        "color": "purple",
+                        "index": 0
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Alarm krytyczny.*",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Alarm.*",
+                      "result": {
+                        "color": "orange",
+                        "index": 2
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Ostrzeżenie.*",
+                      "result": {
+                        "color": "yellow",
+                        "index": 3
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Informacja.*",
+                      "result": {
+                        "color": "blue",
+                        "index": 4
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Bez otwartych zdarzeń.*",
+                      "result": {
+                        "color": "green",
+                        "index": 5
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Poniżej progów.*",
+                      "result": {
+                        "color": "green",
+                        "index": 6
+                      }
+                    },
+                    "type": "regex"
+                  },
+                  {
+                    "options": {
+                      "pattern": "^Próg .* przekroczony.*",
+                      "result": {
+                        "color": "red",
+                        "index": 7
+                      }
+                    },
+                    "type": "regex"
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Od"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM.YYYY HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Do"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM.YYYY HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Czas trwania"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Urządzenie"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rodzaj"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 210
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Najgorsza wartość"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Źródło"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 230
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "id": 10,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT e.opened_at AS \"Od\", e.closed_at AS \"Do\", (CASE WHEN greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint >= 86400 THEN (greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint / 86400) || ' d ' ELSE '' END || ((greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint % 86400) / 3600) || ' h ' || lpad(((greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint % 3600) / 60)::text, 2, '0') || ' min') AS \"Czas trwania\", (CASE e.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE e.severity END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END) AS \"Najwyższy poziom\", d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS \"Urządzenie\", CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END AS \"Rodzaj\", CASE WHEN e.value_worst IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold - (e.value_worst))::numeric, 3)::text)), '.', ',') || ' (odchylenie)' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * (e.value_worst))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.value_worst)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Najgorsza wartość\", CASE WHEN (e.details ->> 'close_reason') = 'below_hysteresis' AND e.kind = 'trend' THEN 'przedział dni powyżej progów zamknięcia (dolna > 15,5, górna > 33) przez 2 doby' WHEN (e.details ->> 'close_reason') = 'below_hysteresis' THEN 'poniżej 90 % progu przez 60 min pracy' ELSE CASE (e.details ->> 'close_reason') WHEN 'below_hysteresis' THEN 'poniżej histerezy zamknięcia' WHEN 'threshold_exceeded' THEN 'próg przekroczony (prognoza bez sensu)' WHEN 'no_trend' THEN 'brak trendu' WHEN 'back_within_threshold' THEN 'wynik IF wrócił w próg' WHEN 'data_back' THEN 'dane wróciły' WHEN 'day_within_limit' THEN 'doba w normie' WHEN 'work_resumed' THEN 'praca wznowiona' WHEN 'model_trained' THEN 'model nauczony' ELSE '–' END END AS \"Powód zamknięcia\", CASE e.source WHEN 'replay' THEN 'przy wdrożeniu (przebieg wsteczny)' ELSE 'na żywo' END AS \"Źródło\" FROM events e JOIN devices d ON d.device_id = e.device_id WHERE e.closed_at >= $__timeFrom() AND e.closed_at < $__timeTo() ORDER BY e.closed_at DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Zamknięte w zakresie",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Znaczenie poziomów i oznaczeń (zasada 8).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 42
+      },
+      "id": 11,
+      "options": {
+        "content": "**Poziomy (D6, ISO 10816-1 (ISO 20816-1), klasa I – maszyny do ok. 15 kW):** Informacja – odchylenie od stanu zdrowego (Isolation Forest) przez co najmniej 60 min pracy; Ostrzeżenie – drgania ≥ 1,8 mm/s (mediana 15 min pracy), temperatura łożyska ≥ 70 °C albo górna granica szacowanej liczby dni ≤ 30; Alarm – dolna granica szacowanej liczby dni do przekroczenia progu ≤ 14; Alarm krytyczny – drgania ≥ 4,5 mm/s albo temperatura ≥ 85 °C. Jedno otwarte zdarzenie na urządzenie i rodzaj; wzrost poziomu w tym samym zdarzeniu (historia przejść), zamknięcie z histerezą.\n\n**Diagnostyka danych (D10, fioletowa)** – PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu: stan toru danych, nie maszyny. **„Przy wdrożeniu (przebieg wsteczny)”** – zdarzenie otwarte z historii przy wdrożeniu oceny stanu, z datą „jakby wtedy”; „na żywo” – otwarte przez pętlę. Szacowana liczba dni do przekroczenia progu to szacunek z trendu z przedziałem 80 %, nie zapowiedź uszkodzenia; odchylenie od stanu zdrowego potwierdza dryf, nie wyprzedza progów (K3R-U3).",
+        "mode": "markdown"
+      },
+      "targets": [],
+      "title": "Jak czytać",
+      "type": "text"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "AI Predykcja"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-90d",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "timezone": "Europe/Warsaw",
+  "title": "Alarmy",
+  "uid": "aip-alarmy",
+  "version": 1
+}

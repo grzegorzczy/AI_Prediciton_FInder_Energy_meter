@@ -16,14 +16,18 @@ def test_json_in_repo_equals_generator_output():
         assert (generator.OUT / f"{name}.json").read_text(encoding="utf-8") == text, f"{name}.json różni się od generatora"
 
 
-def test_eight_dashboards_with_stable_uids_and_device_variables():
+def test_nine_dashboards_with_stable_uids_and_device_variables():
     dashes = dashboards()
     assert {d["uid"] for d in dashes.values()} == {"aip-przeglad", "aip-na-zywo", "aip-jakosc", "aip-energia", "aip-diagnostyka",
-                                                   "aip-flota", "aip-pompa", "aip-koszty"}
+                                                   "aip-flota", "aip-pompa", "aip-koszty", "aip-alarmy"}
     for name, dash in dashes.items():
         names = [v["name"] for v in dash["templating"]["list"]]
-        assert names[0] == {"flota": "stale_s", "pompa": "pump", "koszty": "meters"}.get(name, "device"), name
-        assert len(dash["links"]) == 8, name                       # E4-k5: link do „Koszty i stany” na każdym pulpicie
+        if name == "alarmy":                                         # E5-k6: wszystkie urządzenia, bez zmiennych
+            assert names == [], names
+        else:
+            assert names[0] == {"flota": "stale_s", "pompa": "pump", "koszty": "meters"}.get(name, "device"), name
+        assert len(dash["links"]) == 9, name                       # E5-k6: link do „Alarmy” na każdym pulpicie
+        assert dash["links"][-1]["url"] == "/d/aip-alarmy", name
         assert dash["timezone"] == "Europe/Warsaw"
         assert dash["annotations"]["list"], "brak adnotacji okien testów i przerw"
 
@@ -403,15 +407,18 @@ def test_pump_panels_use_the_minute_aggregate_and_running_minutes_for_vibration(
     pump = dashboards()["pompa"]
     for title, target in targets(pump):
         sql = target["rawSql"]
-        assert "FROM pump_1m_calc" in sql and "measurements" not in sql, title
+        assert "measurements" not in sql, title
+        if re.search(r"\b(events|trend_daily|anomaly_scores)\b", sql):      # E5-k6: wyniki oceny stanu (test_grafana_alarms.py)
+            assert "'$pump'" in sql, title
+            continue
+        assert "FROM pump_1m_calc" in sql, title
         assert "'$pump'" in sql, title
         if "vibration" in sql:
             assert "running" in sql, f"{title}: drgania tylko z minut pracy (K4-D2)"
     trend = next(p for p in pump["panels"] if p["title"].startswith("Trend drgań"))
     sql = trend["targets"][0]["rawSql"]
     assert generator.TREND_MARKER in sql and "$__timeFilter" not in sql and "niezależnie od zakresu pulpitu" in trend["description"]
-    for panel in pump["panels"]:
-        assert not re.search(r"prognoz|dni do|threshold", json.dumps(panel["fieldConfig"]) + panel["title"], re.I) or panel["type"] == "text"
+    # E5-k6: progi i szacowana liczba dni są już na pulpicie (D11) – sprawdza je test_grafana_alarms.py
 
 
 def test_fleet_long_ranges_read_aggregates():
@@ -473,7 +480,8 @@ def test_k8_pump_axis_scales_come_from_the_pump_model_in_the_config():
     expected = {"Drgania – minuty pracy": 7.5, "Obroty": 3000, "Prąd silnika": 25, "Przepływ": 45}
     for title, soft_max in expected.items():
         assert pump[title]["fieldConfig"]["defaults"]["custom"]["axisSoftMax"] == soft_max, title
-    assert "axisSoftMax" not in pump["Temperatura łożyska"]["fieldConfig"]["defaults"]["custom"]
+    # E5-k6: oś temperatury sięga linii alarmu krytycznego (85 °C z bloku `condition`), nie skali modelu
+    assert pump["Temperatura łożyska"]["fieldConfig"]["defaults"]["custom"]["axisSoftMax"] == generator.nice_ceil(85 * 1.1)
 
 
 def test_k8_minute_vibration_shows_a_text_instead_of_an_empty_grid_without_running_minutes():

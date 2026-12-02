@@ -3,6 +3,7 @@ ok. 10 min). Uruchamianie: AIP_SLOW_PANELS=1 sh tests/run-tests.sh tests/grafana
 Czasy wszystkich paneli (K6-U1) wypisywane jako [czasy]; próg twardy 3 s."""
 from __future__ import annotations
 
+import json
 import os
 import time
 import pytest
@@ -24,6 +25,10 @@ MAX_QUERY_S = 3.0
 # „Drgania – minuty pracy” (W2): bez minuty pracy w zakresie 0 wierszy (noValue); historia kończy się przy ładowaniu, więc od
 # niedzieli 14:00 do poniedziałku 06:00 (kalendarz S2) ostatnie 24 h to sam postój. Dane z pracą sprawdza test postoju k8.
 MAY_BE_EMPTY = {"Temperatura łożyska teraz", "Obroty teraz", "Drgania – minuty pracy"}
+# E5-k6: panele oceny stanu czytają wyniki usługi analytics (trend_daily, anomaly_scores) – w historii symulatora ich nie ma;
+# dane i wyniki sprawdza test_grafana_alarms.py.
+MAY_BE_EMPTY |= {p["title"] for p in DASHES["pompa"]["panels"]
+                 if any(t in json.dumps(p.get("targets", [])) for t in ("trend_daily", "anomaly_scores"))}
 TIMES: dict[tuple[str, str], float] = {}
 
 

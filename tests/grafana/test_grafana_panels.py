@@ -9,8 +9,8 @@ from grafana_support import RANGES, dashboards, ds_query, effective_seconds, exp
 
 M1, M2 = "finder_7m24_1", "finder_7m24_2"
 # Dashboardy etapu 2 (dane Findera); „Flota” i „Pompa” (E3-k6) mają własne testy na danych z historii symulatora (slow),
-# „Koszty i stany” (E4-k5) – na danych analityki (test_grafana_costs.py).
-DASHES = {name: dash for name, dash in dashboards().items() if name not in ("flota", "pompa", "koszty")}
+# „Koszty i stany” (E4-k5) – na danych analityki (test_grafana_costs.py), „Alarmy” (E5-k6) – test_grafana_alarms.py.
+DASHES = {name: dash for name, dash in dashboards().items() if name not in ("flota", "pompa", "koszty", "alarmy")}
 
 # Panele, które z założenia są puste dla danego zakresu (ograniczenie zakresu zapisane w SQL i w opisie panelu).
 EXPECT_EMPTY = {
