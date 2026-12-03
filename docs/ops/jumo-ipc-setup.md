@@ -448,7 +448,7 @@ INSERT INTO data_windows (start_time, end_time, kind, description, exclude_from_
     ('<początek>+00', '<koniec>+00', 'sim_backfill', 'Wgrywanie historii symulatora (obciążenie komputera)', FALSE);
 ```
 
-**Wymiana łożyska symulatora – procedura (D12 [b], E5-k7b).** Po zrzutach Alarmu krytycznego, poza pracą pompy (pn–pt po
+**Wymiana łożyska symulatora – procedura (D12 [b], E5-k7c).** Po zrzutach Alarmu krytycznego, poza pracą pompy (pn–pt po
 22:00, K7-U2); PLC i dane prawdziwe bez zmian, liczniki energii nietknięte (K2R-D2):
 1. `config/devices.yaml` (commit w repo): `bearing_installed_at` = chwila wymiany (UTC, pełna minuta, w przyszłości o kilka minut)
    i **`anomaly.train_from` = pierwsza pełna doba lokalna po wymianie** (walidacja odrzuca okno sprzed tej doby, także dobę

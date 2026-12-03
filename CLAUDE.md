@@ -45,6 +45,8 @@ Kontrakt z PLC: docs/modbus-map.md. Nie zmieniaj go, zgłoś potrzebę zmiany.
 ## Sposób pracy
 - Etapy 0-7 z docs/plan.md, jeden naraz. Każdy etap dzielisz na kroki;
   krok kończy się czymś sprawdzalnym (test, commit).
+- Wyjątek (decyzja Grzegorza 3.12.2026): etap 6 biegnie równolegle z k7c etapu 5;
+  zasady do końca k7c w docs/decisions.md („Wyjątek od »jeden etap naraz«”).
 - Współpraca z architektem (czat projektu claude.ai) wg docs/workflow.md:
   plan i raport każdego kroku zapisujesz w docs/handoff/, zatrzymujesz się
   i czekasz na review architekta oraz moje "ok". Nie zaczynasz kolejnego

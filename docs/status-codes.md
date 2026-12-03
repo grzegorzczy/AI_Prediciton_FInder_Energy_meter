@@ -50,6 +50,11 @@ Nazwy znanych kodów pochodzą z dokumentacji CODESYS `MB_ErrorCodes` (bibliotek
 | 162 | `0xA2` | `RESPONSE_CRC_FAIL` | odpowiedź z błędną sumą CRC |
 | 163 | `0xA3` | `RESPONSE_WRONG_SLAVE` | odpowiedź od innego adresu niż zapytany |
 
+**166 (`0xA6`)** – występuje od 25.11.2026 (do 3.12: 6 epizodów, razem 19 s, zwykle w sąsiedztwie 161/162; E5-k7b), nazwa do
+potwierdzenia z dokumentacji CODESYS `MB_ErrorCodes`. Do tego czasu „Stan i diagnostyka” pokazuje „166 kod nieznany” (czerwony),
+a każdy inny kod spoza tabeli – „kod nieznany” (czerwony). Wiersz tabeli i nazwa w collectorze – razem, po potwierdzeniu, przy
+najbliższym potrzebnym restarcie collectora po k7c (K7b-U3).
+
 Przykład wpisu w logu collectora: `meter:finder_7m24_1: OK -> COMM_ERROR (error_code=162, 0xA2, RESPONSE_CRC_FAIL)`.
 Test `tests/collector/test_status_doc.py` sprawdza, że ta tabela zgadza się z `ERROR_CODE_NAMES` w kodzie.
 

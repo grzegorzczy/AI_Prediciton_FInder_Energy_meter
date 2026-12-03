@@ -37,6 +37,10 @@ oraz zakres czasu. Pionowe oznaczenia na wykresach to **okna testów i przerw** 
   „Okna danych w zakresie” na pulpicie „Alarmy” i na wykresach czasu „Pompy” (K7aR-U3).
 - **„Wiersze na minutę w bazie”** (Stan i diagnostyka) liczy surowe pomiary, więc działa tylko dla zakresów do 24 h; przy
   dłuższym pokazuje „Panel tylko dla zakresów do 24 h – wybierz krótszy zakres”.
+- **Panele stanu** (osie: łącze z PLC, stan licznika, kod błędu, świeżość danych, stany maszyn; kafelki „Stan licznika”
+  i „Stan PLC” na „Przeglądzie”): wartość spoza mapowania jest **czerwona** z opisem „wartość nieznana” (kod błędu licznika:
+  „kod nieznany”, np. „166 kod nieznany”), nigdy w kolorze „brak błędu” (E5-k7b, K7aV-U1). Legenda osi pokazuje tylko
+  wartości obecne w zakresie, więc „wartość nieznana” pojawia się w niej dopiero wtedy, gdy taka wartość wystąpi.
 - **„Odchylenie od stanu zdrowego”**: pusta siatka = brak minut pracy w zakresie (postój), nie błąd.
 - **„Wiek ostatniego odczytu”**: pomarańczowy od 10 s, czerwony od 60 s; brak odczytu od ponad 1 h – czerwony napis.
 
