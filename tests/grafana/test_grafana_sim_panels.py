@@ -128,21 +128,22 @@ def test_device_variables_label_only_simulated_devices_and_keep_values(sim_histo
 
 @pytest.mark.parametrize("range_name", ["6h", "24h", "7d", "absolute"])
 def test_vibration_trend_uses_only_running_minutes_and_rises(sim_history, range_name):
-    """K6R-V1: zawsze 90 dni od teraz. Względny zakres pulpitu: Grafana podstawia `timeFrom` (90 d); bezwzględny (np. sprzed
-    30 dni, 1 h): `timeFrom` pominięty, zakres pulpitu trafia do zapytania, a SQL i tak liczy 90 dni od teraz."""
+    """K6R-V1, E5-k7a S2: zawsze 90 dni od teraz, oś X z danych (panel „trend”, pole „Data”) – niezależnie od zakresu pulpitu,
+    także bezwzględnego (np. sprzed 30 dni, 1 h; dawniej `timeFrom`, który Grafana przy takim zakresie pomija)."""
     now = time.time()
-    panel = next(p for p in DASHES["pompa"]["panels"] if p["title"].startswith("Trend drgań"))
+    panel = next(p for p in DASHES["pompa"]["panels"] if p["title"].startswith("Trend drgań z minut"))
+    assert panel["type"] == "trend" and "timeFrom" not in panel
     if range_name == "absolute":
         start, end = now - 30 * 86400, now - 30 * 86400 + 3600
     else:
-        start, end = now - effective_seconds(panel, ALL_RANGES[range_name]), now
-        assert end - start == 90 * 86400
-    result = query("pompa", panel["title"], start, end)
-    found = series(result)
-    assert {"Drgania (średnia doby pracy)", "Minuty pracy"} <= set(found), describe(result)
-    days, vib = found["Drgania (średnia doby pracy)"]
-    minutes = found["Minuty pracy"][1]
-    assert 65 <= len(days) <= 74, len(days)                                                # 84 doby historii bez 12 niedziel
+        start, end = now - ALL_RANGES[range_name], now
+    found = columns(query("pompa", panel["title"], start, end))
+    assert {"Data", "Drgania (średnia doby pracy)", "Minuty pracy"} <= set(found), list(found)
+    x = found["Data"]
+    assert x == sorted(x) and abs(x[0] / 1000 - (now - 90 * 86400)) < 300 and abs(x[-1] / 1000 - now) < 300   # oś 90 dni
+    rows = [(v, m) for v, m in zip(found["Drgania (średnia doby pracy)"], found["Minuty pracy"]) if v is not None]
+    vib, minutes = [v for v, _ in rows], [m for _, m in rows]
+    assert 65 <= len(vib) <= 74, len(vib)                                                  # 84 doby historii bez 12 niedziel
     assert all(m <= 16 * 60 for m in minutes)                                               # najdłuższa zmiana 06–22
     first, last = sum(vib[:6]) / 6, sum(vib[-6:]) / 6
     assert last > first * 1.3, (first, last)                                                # model: x od 0 do 0,70

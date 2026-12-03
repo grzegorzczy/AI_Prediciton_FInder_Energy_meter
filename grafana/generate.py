@@ -35,6 +35,9 @@ PLC = "(SELECT device_id FROM devices WHERE kind = 'plc' ORDER BY device_id LIMI
 DEV = "device_id = '$device'"
 POLL = "(SELECT (meta ->> 'poll_interval_s')::float8 FROM devices WHERE device_id = '$device')"
 STALE = "make_interval(secs => $stale_s)"
+# E5-k7a S3: panel z warunkiem zakresu przy dłuższym zakresie nie ma wierszy – zamiast „Brak danych” wyjaśnienie (zrzut 21)
+SPAN_GUARD_24H = "($__timeTo()::timestamptz - $__timeFrom()::timestamptz) <= interval '24 hours'"
+ONLY_24H = "Panel tylko dla zakresów do 24 h – wybierz krótszy zakres"
 SPAN_GUARD_7D = "($__timeTo()::timestamptz - $__timeFrom()::timestamptz) <= interval '7 days'"
 NO_DATA_CODE = 100          # sztuczny stan "brak danych" (luka w danych lub dane starsze niż $stale_s)
 NO_METER_CODE = 101         # PLC działa, ale licznik nie ma świeżego statusu
@@ -273,6 +276,10 @@ def timeseries(title, description, targets, unit="", span_ms=5000, bars=False, *
     return _panel("timeseries", title, description, targets, unit, options=options, custom=custom, **kw)
 
 
+# E5-k7a (D1 z k6c): progi kolorów Grafany nie przyjmują zmiennych, więc opis podaje je wprost (zmienna „Dane uznane za stare po”
+# działa tylko w tekście opisu i w innych panelach).
+AGE_COLOURS_NOTE = " Kolory: pomarańczowy od 10 s, czerwony od 60 s; brak odczytu od ponad 1 h – czerwony napis."
+
 # E5-k6c (review k6c, W1): brak odczytu w oknie zapytania (1 h) = NULL; bez mapowania Grafana barwi NULL kolorem pierwszego
 # progu (zielonym), czyli wiele godzin bez danych wyglądało spokojnie. Mapowanie ma pierwszeństwo przed progami.
 NO_READING_MAP = [{"type": "special", "options": {"match": "null", "result": {"text": "brak odczytu od ponad 1 h", "color": "red",
@@ -405,7 +412,7 @@ def overview() -> Dash:
                [target(f"SELECT time, value AS \"Moc czynna\" FROM measurements WHERE {DEV} AND metric = 'active_power' "
                        "AND time > now() - interval '10 minutes' ORDER BY time", "time_series")], unit="watt", decimals=1), 6, 4)
     d.add(stat("Wiek ostatniego odczytu",
-               "Ile sekund minęło od ostatniego pomiaru tego licznika w bazie. Powyżej progu „Dane uznane za stare po” oznacza brak świeżych danych.",
+               "Ile sekund minęło od ostatniego pomiaru tego licznika w bazie. Powyżej progu „Dane uznane za stare po” oznacza brak świeżych danych." + AGE_COLOURS_NOTE,
                [target(f"SELECT now() AS time, extract(epoch FROM now() - max(time)) AS \"Wiek odczytu\" FROM measurements "
                        f"WHERE {DEV} AND time > now() - interval '1 hour'", "table")], unit="s", decimals=0,
                mappings=NO_READING_MAP,
@@ -877,8 +884,8 @@ def diagnostics() -> Dash:
                      "Bieżąca, niepełna minuta jest pomijana. Panel dla zakresów do 24 godzin.",
                      [target(f"SELECT time_bucket(interval '1 minute', time) AS time, count(*) AS \"Wiersze\" FROM measurements WHERE $__timeFilter(time) "
                              f"AND time < date_trunc('minute', now()) "
-                             f"AND (device_id = '$device' OR device_id = {PLC}) AND ($__timeTo()::timestamptz - $__timeFrom()::timestamptz) <= interval '24 hours' GROUP BY 1 ORDER BY 1")],
-                     span_ms=150000, decimals=0, min_=0), 12, 7)
+                             f"AND (device_id = '$device' OR device_id = {PLC}) AND {SPAN_GUARD_24H} GROUP BY 1 ORDER BY 1")],
+                     span_ms=150000, decimals=0, min_=0, no_value=ONLY_24H), 12, 7)
     d.add(stat("Temperatura licznika",
                "Ostatnia temperatura wewnętrzna licznika [°C] w wybranym zakresie czasu (mapa v2, odświeżana w PLC co 10 s). Bez progów: granice z karty katalogowej nie są znane.",
                [target(f"SELECT now() AS time, (SELECT temperature_sum / nullif(temperature_n, 0) FROM energy_ext_1m WHERE {DEV} AND temperature_n > 0 "
@@ -1041,7 +1048,8 @@ KIND_PL = {"vibration": "Drgania łożyska", "temperature": "Temperatura łożys
 # Powody zamknięcia (events.py `_close`); „below_hysteresis” zależy od rodzaju i parametrów configu – close_reason_sql().
 CLOSE_PL = {"below_hysteresis": "poniżej histerezy zamknięcia", "threshold_exceeded": "próg przekroczony (prognoza bez sensu)",
             "no_trend": "brak trendu", "back_within_threshold": "wynik IF wrócił w próg", "data_back": "dane wróciły",
-            "day_within_limit": "doba w normie", "work_resumed": "praca wznowiona", "model_trained": "model nauczony"}
+            "day_within_limit": "doba w normie", "work_resumed": "praca wznowiona", "model_trained": "model nauczony",
+            "reason_changed": "zmiana przyczyny"}
 TREND_REASON_PL = {"slope": "drgania nie rosną", "too_few_days": "za mało dób pracy", "weak_fit": "słabe dopasowanie"}
 UNIT_PL = {"d": "dni", "min": "min", "mm/s": "mm/s", "°C": "°C", "%": "%"}       # „share” (ułamek doby) – ×100 i „%”
 # k6b V3: krótko, żeby kolumna „Źródło” się nie ucinała; znaczenie „przebiegu wstecznego” w panelu „Jak czytać”
@@ -1179,6 +1187,66 @@ def with_threshold_lines(panel: dict, warn: float, crit: float) -> dict:
 NOON = "(t.local_day::timestamp + interval '12 hours')"
 
 
+def ms_sql(ts: str) -> str:
+    return f"(extract(epoch FROM {ts}) * 1000)::float8"
+
+
+def days_axis_sql(inner: str, n_values: int) -> str:
+    """E5-k7a S2/S4: oś X z danych – dwa wiersze bez wartości na początku i końcu okna {TREND_DAYS} dni od teraz rozpinają oś
+    niezależnie od zakresu pulpitu (`timeFrom` Grafana pomija przy zakresie bezwzględnym, np. po zaznaczeniu fragmentu – zrzut 04)."""
+    nulls = ", NULL" * n_values
+    return (f"SELECT * FROM ({inner}) q UNION ALL SELECT {ms_sql(TREND_MARKER)}{nulls} "
+            f"UNION ALL SELECT {ms_sql('now()')}{nulls} ORDER BY 1")
+
+
+def on_data_axis(panel: dict) -> dict:
+    """Panel czasowy -> panel „trend” z osią X z pola „Data” (ms), jak „Trend drgań do progu”. Lekcja k6b V1: w panelu „trend”
+    pole X bierze min/max i axisSoft* z `defaults` (miękkie minimum 0 = 1.01.1970), więc granice osi wartości idą do nadpisań
+    serii wartości, a `defaults` zostają bez nich. Bez `timeFrom` – zakres osi wyznaczają dane."""
+    defaults = panel["fieldConfig"]["defaults"]
+    custom = defaults.get("custom", {})
+    limits = [{"id": k, "value": defaults.pop(k)} for k in ("min", "max") if k in defaults]
+    limits += [{"id": f"custom.{k}", "value": custom.pop(k)} for k in ("axisSoftMin", "axisSoftMax") if k in custom]
+    names = [n for n in re.findall(r'AS "([^"]+)"', panel["targets"][0]["rawSql"]) if n != "Data"]
+    overrides = {o["matcher"]["options"]: o for o in panel["fieldConfig"]["overrides"] if o["matcher"]["id"] == "byName"}
+    for name in names:
+        o = overrides.get(name)
+        if o is None:
+            o = {"matcher": {"id": "byName", "options": name}, "properties": []}
+            panel["fieldConfig"]["overrides"].append(o)
+        own = {prop["id"] for prop in o["properties"]}
+        o["properties"] += [lim for lim in limits if lim["id"] not in own]          # nadpisanie serii ma pierwszeństwo
+    panel["fieldConfig"]["overrides"].insert(0, {"matcher": {"id": "byName", "options": "Data"},
+                                                 "properties": [{"id": "unit", "value": "time: DD.MM"}]})
+    panel["type"] = "trend"
+    panel["options"]["xField"] = "Data"
+    for t in panel["targets"]:
+        t["format"] = "table"
+    panel.pop("timeFrom", None)
+    panel.pop("hideTimeOverride", None)
+    return panel
+
+
+LAST_TRANSITION_AT = "(o.details -> 'transitions' -> -1 ->> 'at')::timestamptz"
+
+
+def level_since_sql() -> str:
+    """E5-k7a S1: od kiedy trwa OBECNY poziom – ostatnie przejście w `details.transitions` (eskalacja w tym samym zdarzeniu,
+    K0-U1), a w nawiasie początek zdarzenia. Rodzaje dobowe (`opened_day`: trend, błędy licznika) – chwila przejścia to koniec
+    doby lokalnej obliczenia, więc doba = data lokalna (chwila − 1 s); dla pierwszego przejścia daje to `opened_day`."""
+    day = lambda ts: f"to_char((({ts}) AT TIME ZONE '{TZ}' - interval '1 second')::date, 'DD.MM.YYYY')"   # noqa: E731
+    minute = lambda ts: f"to_char(({ts}) AT TIME ZONE '{TZ}', 'DD.MM.YYYY HH24:MI')"                  # noqa: E731
+    opened_day = "to_char((o.details ->> 'opened_day')::date, 'DD.MM.YYYY')"
+    # jsonb_typeof: także JSON-owe null w `transitions` (przegląd k7a, drobne 3) – wtedy tekst jak przy jednym przejściu;
+    # zagnieżdżony CASE, bo AND w SQL nie gwarantuje kolejności obliczeń
+    return ("CASE WHEN CASE WHEN jsonb_typeof(o.details -> 'transitions') = 'array' "
+            "THEN jsonb_array_length(o.details -> 'transitions') ELSE 0 END > 1 THEN "
+            f"CASE WHEN o.details ? 'opened_day' THEN ' od doby ' || {day(LAST_TRANSITION_AT)} || ' (zdarzenie od doby ' || {opened_day} || ')' "
+            f"ELSE ' od ' || {minute(LAST_TRANSITION_AT)} || ' (zdarzenie od ' || {minute('o.opened_at')} || ')' END "
+            f"WHEN o.details ? 'opened_day' THEN ' (od doby ' || {opened_day} || ')' "
+            f"ELSE ' (od ' || {minute('o.opened_at')} || ')' END")
+
+
 def trend_status_sql(cond: dict) -> str:
     """Kafelek „Szacowana liczba dni”: ostatnia doba trend_daily; poziom tej DOBY wg D6 (dolna ≤ alarm, górna ≤ ostrzeżenie) –
     zdarzenie ma histerezę, więc jego poziom pokazuje „Stan oceny” (review k6, pkt 5); po przekroczeniu progu – tekst
@@ -1275,11 +1343,13 @@ def add_condition_panels(d: Dash, cond: dict) -> None:
         f"Szacowana liczba dni do przekroczenia progu {crit} mm/s – historia",
         f"Dla każdej doby: szacowana liczba dni (linia) i przedział {pct} (pas). Linie: {pl_number(cond['warn_days'])} dni – "
         f"Ostrzeżenie, gdy górna granica jest niżej; {pl_number(cond['alarm_days'])} dni – Alarm, gdy dolna granica jest niżej (D6). "
-        f"Oś przycięta do 60 dni; doby bez trendu (np. drgania nie rosły) są puste. Zakres {TREND_DAYS} dni od teraz, jak trend drgań.",
-        [target("SELECT (local_day::timestamp AT TIME ZONE '" + TZ + "') AS time, days_to_target AS \"Szacowana liczba dni\", "
-                "days_lower AS \"Dolna granica\", CASE WHEN days_upper < 'Infinity' THEN days_upper END AS \"Górna granica\" "
-                f"FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' AND local_day >= ({TREND_MARKER})::date "
-                "ORDER BY 1")],
+        f"Oś przycięta do 60 dni; doby bez trendu (np. drgania nie rosły) są puste. Oś {TREND_DAYS} dni od teraz, niezależnie od "
+        "zakresu pulpitu (także po zaznaczeniu fragmentu), jak trend drgań.",
+        [target(days_axis_sql("SELECT " + ms_sql(f"(local_day::timestamp AT TIME ZONE '{TZ}')") + " AS \"Data\", "
+                              "days_to_target AS \"Szacowana liczba dni\", days_lower AS \"Dolna granica\", "
+                              "CASE WHEN days_upper < 'Infinity' THEN days_upper END AS \"Górna granica\" "
+                              f"FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' AND local_day >= ({TREND_MARKER})::date", 3),
+                "table")],
         unit="suffix: dni", span_ms=3 * 86400000, decimals=1, min_=0, max_=60,
         thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": cond["alarm_days"]},
                     {"color": "yellow", "value": cond["warn_days"]}],                    # Alarm pomarańczowy, Ostrzeżenie żółte
@@ -1291,13 +1361,12 @@ def add_condition_panels(d: Dash, cond: dict) -> None:
                    {"matcher": {"id": "byName", "options": "Szacowana liczba dni"}, "properties": [
                         {"id": "custom.lineWidth", "value": 2}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "text"}}]}])
     days["fieldConfig"]["defaults"]["custom"]["thresholdsStyle"] = {"mode": "dashed"}
-    days["timeFrom"], days["hideTimeOverride"] = f"{TREND_DAYS}d", False
-    d.add(days, 10, 10)
+    d.add(on_data_axis(days), 10, 10)
     deviation = timeseries(
         "Odchylenie od stanu zdrowego (Isolation Forest)",
         "Odchylenie = próg modelu − wynik Isolation Forest dla minuty do oceny (bez jednostki): 0 = próg, powyżej 0 = minuta poza "
         "stanem zdrowym; średnia w kroku wykresu; postoje (brak minut do oceny) przerywają linię. Słupki (prawa oś): odsetek "
-        "minut poza progiem w dobie lokalnej. " + if_note(cond),
+        "minut poza progiem w dobie lokalnej. Pusta siatka = brak minut pracy w zakresie (postój). " + if_note(cond),
         # k6b V4: wyniki IF są tylko dla minut pracy – bez wierszy w postoju linia łączyła koniec zmiany z początkiem następnej.
         # Wypełnienie NULL pustych kroków (Grafana) daje nulle, a spanNulls 2,5 min przerywa linię jak w innych panelach pompy.
         [target(f"SELECT $__timeGroupAlias(bucket, $__interval, NULL), avg(threshold - score) AS \"Odchylenie od stanu zdrowego\" "
@@ -1326,14 +1395,13 @@ def pump() -> Dash:
     cond = pump_condition(DEVICES)
     d.add(text_stat("Stan oceny",
                     "Najwyższy poziom otwartego zdarzenia maszyny tej pompy (drgania, temperatura, trend do progu, odchylenie od stanu "
-                    "zdrowego) i od kiedy (trend – od doby obliczenia; zdarzenie otwiera się na jej koniec); szczegóły i historia "
-                    "na pulpicie „Alarmy”. Poziomy (D6): " + levels_text(cond) + ".",
+                    "zdrowego) i od kiedy ten poziom trwa; gdy zdarzenie wcześniej miało niższy poziom, w nawiasie jego początek (trend – "
+                    "doby obliczenia; zdarzenie otwiera się na koniec doby). Szczegóły i historia przejść na pulpicie „Alarmy”. "
+                    "Poziomy (D6): " + levels_text(cond) + ".",
                     "WITH o AS (SELECT e.*, " + case_sql("e.severity", {k: str(v) for k, v in SEVERITY_RANK.items()}, "0") + "::int AS rank "
                     "FROM events e WHERE e.device_id = '$pump' AND e.category = 'machine' AND e.closed_at IS NULL) "
                     "SELECT now() AS time, coalesce((SELECT " + case_sql("o.severity", SEVERITY_PL) + " || ': ' || "
-                    + case_sql("o.kind", KIND_PL) + " || CASE WHEN o.details ? 'opened_day' THEN ' (od doby ' "
-                    "|| to_char((o.details ->> 'opened_day')::date, 'DD.MM.YYYY') || ')' "
-                    f"ELSE ' (od ' || to_char(o.opened_at AT TIME ZONE '{TZ}', 'DD.MM.YYYY HH24:MI') || ')' END "
+                    + case_sql("o.kind", KIND_PL) + " || " + level_since_sql() + " "
                     "|| CASE WHEN (SELECT count(*) FROM o) > 1 THEN '; otwartych zdarzeń: ' || (SELECT count(*) FROM o) ELSE '' END "
                     "FROM o ORDER BY o.rank DESC, o.opened_at LIMIT 1), 'Bez otwartych zdarzeń') AS \"Status\"",
                     level_mappings()), 10, 4, new_row=True)
@@ -1364,21 +1432,20 @@ def pump() -> Dash:
                        f"AND bucket >= {LOCAL_MIDNIGHT}", "table")], decimals=0, color_mode="none"), 6, 4)
     trend = timeseries(f"Trend drgań z minut pracy (ostatnie {TREND_DAYS} dni)",
                        f"Średnia dobowa drgań RMS [mm/s] tylko z minut pracy (doba lokalna) i liczba minut pracy w dobie (prawa oś, pokrycie). "
-                       f"Oś {TREND_DAYS} dni od teraz; przy zaznaczeniu fragmentu wykresu oś idzie za pulpitem (dane nadal {TREND_DAYS} dni, liczone od teraz, niezależnie od zakresu pulpitu). Doby bez pracy (np. niedziele) są puste. "
+                       f"Oś {TREND_DAYS} dni od teraz, niezależnie od zakresu pulpitu (także po zaznaczeniu fragmentu wykresu). Doby bez pracy (np. niedziele) są puste. "
                        + RUN_NOTE,
-                       [target(f"SELECT time_bucket('1 day', bucket, '{TZ}') AS time, avg(vibration_avg) AS \"Drgania (średnia doby pracy)\", "
-                               f"count(*) AS \"Minuty pracy\" FROM pump_1m_calc WHERE {PUMP} AND running AND bucket >= {TREND_MARKER} "
-                               "GROUP BY 1 ORDER BY 1")],
+                       [target(days_axis_sql("SELECT " + ms_sql(f"time_bucket('1 day', bucket, '{TZ}')") + " AS \"Data\", "
+                                             "avg(vibration_avg) AS \"Drgania (średnia doby pracy)\", count(*) AS \"Minuty pracy\" "
+                                             f"FROM pump_1m_calc WHERE {PUMP} AND running AND bucket >= {TREND_MARKER} GROUP BY 1", 2),
+                               "table")],
                        unit="suffix: mm/s", span_ms=90000000, decimals=2, min_=0,
                        overrides=[{"matcher": {"id": "byName", "options": "Minuty pracy"}, "properties": [
                            COVERAGE_AXIS, {"id": "unit", "value": "none"}, {"id": "custom.drawStyle", "value": "bars"},
                            {"id": "custom.fillOpacity", "value": 25}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "yellow"}}]}])
     trend["fieldConfig"]["defaults"]["custom"]["showPoints"] = "always"
-    # K6R-V1: oś 90 dni przez `timeFrom` (działa przy względnym zakresie pulpitu), dane 90 dni w SQL (także przy bezwzględnym,
-    # gdy Grafana pomija `timeFrom`; wtedy oś jest zakresem pulpitu).
-    trend["timeFrom"], trend["hideTimeOverride"] = f"{TREND_DAYS}d", False
     trend["description"] += f" Linie progów: {pl_number(cond['vib_warn'])} i {pl_number(cond['vib_crit'])} mm/s ({cond['norm']})."
-    d.add(with_threshold_lines(trend, cond["vib_warn"], cond["vib_crit"]), 24, 9, new_row=True)
+    # E5-k7a S2: oś X z danych (zawsze {TREND_DAYS} dni) zamiast `timeFrom`, który przy zakresie bezwzględnym nie działa (zrzut 04)
+    d.add(on_data_axis(with_threshold_lines(trend, cond["vib_warn"], cond["vib_crit"])), 24, 9, new_row=True)
     add_condition_panels(d, cond)
     # W2: bez żadnej minuty pracy w zakresie zapytanie nie zwraca wierszy -> tekst zamiast pustej siatki z samych NULL-i.
     d.add(with_threshold_lines(timeseries("Drgania – minuty pracy",
@@ -1801,6 +1868,15 @@ def count_tile(title: str, description: str, where: str, color: str) -> dict:
                 decimals=0, color_mode="background", thresholds=[{"color": "green", "value": None}, {"color": color, "value": 1}])
 
 
+# Rodzaje okien data_windows (migracje 004–020; nowy rodzaj bez tłumaczenia pokazuje się surowo, test pilnuje listy z migracji)
+WINDOW_KIND_PL = {"deploy": "wdrożenie", "sim_reset": "wymiana łożyska (symulacja)", "sim_backfill": "wgrywanie historii symulatora",
+                  "plc_program_download": "wgranie programu PLC", "ipc_reboot": "restart komputera", "network_outage": "przerwa sieci",
+                  "collector_start": "start collectora", "collector_stopped": "collector zatrzymany",
+                  "calm_window": "okno pomiaru (spokój)", "mqtt_broker_restart": "restart brokera MQTT",
+                  "plc_lan1_unplugged": "odłączony LAN1 PLC (test)", "plc_program_stop": "zatrzymany program PLC (test)",
+                  "power_outage": "zanik zasilania", "rs485_break": "przerwa RS485 (test)"}
+
+
 def time_columns(*names: str) -> list[dict]:
     return [{"matcher": {"id": "byName", "options": n}, "properties": [{"id": "unit", "value": "time: DD.MM.YYYY HH:mm"},
                                                                          {"id": "custom.width", "value": 135}]} for n in names]
@@ -1845,6 +1921,17 @@ def alarms() -> Dash:
                 overrides=[level_column("Najwyższy poziom"), *time_columns("Od", "Do"),
                            *unit_overrides({}, widths={"Czas trwania": 120, "Urządzenie": 190, "Rodzaj": 270,
                                                        "Najgorsza wartość": 160, "Źródło": 150})]), 24, table_height(6), new_row=True)
+    # E5-k7a (K7-U4): pulpit ma same tabele, więc adnotacje okien (wdrożenia, wymiana łożyska) widać tu w osobnej tabeli
+    d.add(table("Okna danych w zakresie",
+                "Wdrożenia, przerwy i wymiany łożyska symulatora z tabeli data_windows (te same co adnotacje „Okna testów i przerw” "
+                "na wykresach). „Wyłączone z oceny: tak” – minuty okna nie wchodzą do oceny stanu (np. luka restartu przy wymianie "
+                "łożyska); minuty po wymianie są oceniane normalnie.",
+                [target(f"SELECT start_time AS \"Od\", end_time AS \"Do\", {case_sql('kind', WINDOW_KIND_PL)} AS \"Rodzaj\", "
+                        "description AS \"Opis\", CASE WHEN exclude_from_analytics THEN 'tak' ELSE 'nie' END AS \"Wyłączone z oceny\" "
+                        "FROM data_windows WHERE start_time < $__timeTo() AND end_time >= $__timeFrom() ORDER BY start_time DESC",
+                        "table")],
+                overrides=[*time_columns("Od", "Do"), *unit_overrides({}, widths={"Rodzaj": 230, "Wyłączone z oceny": 150})]),
+          24, table_height(5), new_row=True)
     d.add(_panel("text", "Jak czytać", "Znaczenie poziomów i oznaczeń (zasada 8).", [],
                  options={"mode": "markdown", "content": ALARM_TEXT}), 24, 6, new_row=True)
     return d

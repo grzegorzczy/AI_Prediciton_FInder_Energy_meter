@@ -392,12 +392,20 @@ def test_stage2_dashboards_change_only_the_device_label_and_links():
                 if defaults.get("mappings") == generator.NO_READING_MAP:      # k6c W1: brak odczytu > 1 h na czerwono
                     del defaults["mappings"]
                     recoloured.append((name, "brak odczytu: " + panel["title"]))
+            # E5-k7a: D1 – kolory w opisie „Wieku”; S3 – tekst zamiast „Brak danych” przy zakresie > 24 h (zapytanie bez zmian)
+            if panel.get("description", "").endswith(generator.AGE_COLOURS_NOTE):
+                panel["description"] = panel["description"][:-len(generator.AGE_COLOURS_NOTE)]
+                recoloured.append((name, "opis: " + panel["title"]))
+            if defaults.get("noValue") == generator.ONLY_24H:
+                del defaults["noValue"]
+                recoloured.append((name, "brak wartości: " + panel["title"]))
         digest = hashlib.sha256(json.dumps([panels, rest, dash["annotations"]], sort_keys=True, ensure_ascii=False)
                                 .encode()).hexdigest()[:16]
         assert digest == expected, f"{name}: zmieniły się panele etapu 2"
     assert set(recoloured) == {("jakosc", "Poza pasmem U [min]"), ("przeglad", "Epizody błędu licznika dziś"),
                                ("przeglad", "Pokrycie danych od północy"), ("przeglad", "Wiek ostatniego odczytu"),
-                               ("przeglad", "brak odczytu: Wiek ostatniego odczytu")} and len(recoloured) == 5
+                               ("przeglad", "brak odczytu: Wiek ostatniego odczytu"), ("przeglad", "opis: Wiek ostatniego odczytu"),
+                               ("diagnostyka", "brak wartości: Wiersze na minutę w bazie")} and len(recoloured) == 7
     for name in STAGE2_FINGERPRINTS:
         device = dashboards()[name]["templating"]["list"][0]
         assert device["query"].startswith("SELECT device_id AS __value, " + generator.SIM_LABEL + " AS __text"), name
@@ -407,6 +415,10 @@ def test_simulation_mark_comes_from_the_source_column_not_from_device_names():
     """S10, zasada 3: dopisek SYMULACJA tylko z devices.source; generator nie zna żadnych identyfikatorów ani nazw urządzeń."""
     generator = load_generator()
     text = (generator.ROOT / "generate.py").read_text(encoding="utf-8")
+    # E5-k7a: rodzaje okien `data_windows` z migracji (tabela „Okna danych w zakresie”) to nie identyfikatory urządzeń
+    for kind in ("sim_reset", "sim_backfill"):
+        assert f'"{kind}":' in text, kind
+        text = text.replace(f'"{kind}":', '"":')
     for word in ("sim_", "finder", "Pasteryzator", "P-101", "Pompa P"):
         assert word not in text, word
     assert "source = 'sim'" in generator.SIM_LABEL
@@ -450,8 +462,9 @@ def test_k6b_visual_fixes():
     generator = load_generator()
     fleet, pump = dashboards()["flota"], dashboards()["pompa"]
     trend = next(p for p in pump["panels"] if p["title"].startswith("Trend drgań"))
-    assert trend["timeFrom"] == f"{generator.TREND_DAYS}d" and trend["hideTimeOverride"] is False          # V1: oś 90 dni
-    assert "przy zaznaczeniu fragmentu wykresu oś idzie za pulpitem" in trend["description"]            # K6bR: ograniczenie opisane
+    # V1: oś 90 dni; od k7a (S2) z danych (panel „trend”), bo `timeFrom` przy zakresie bezwzględnym nie działał (zrzut 04)
+    assert trend["type"] == "trend" and "timeFrom" not in trend and generator.TREND_MARKER in trend["targets"][0]["rawSql"]
+    assert "także po zaznaczeniu fragmentu wykresu" in trend["description"]
     fresh = next(p for p in fleet["panels"] if p["title"] == "Świeżość danych w czasie")["targets"][0]["rawSql"]
     assert "(SELECT min(x.bucket) FROM energy_1h x WHERE x.device_id = d.device_id) AS first_h" in fresh   # V2: raz na urządzenie
     assert "WHEN f.first IS NULL OR b.t + s.step <= f.first THEN NULL" in fresh and "f AS MATERIALIZED" in fresh   # raz, nie w każdym wierszu osi

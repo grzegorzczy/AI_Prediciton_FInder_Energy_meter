@@ -75,6 +75,7 @@ class ConditionRunner:
 
     def __init__(self, store: ConditionStore, cfg: AnalyticsConfig):
         self.store, self.cfg = store, cfg
+        # model albo brak modelu z chwilą kolejnej próby nauki (brak danych: + RETRAIN; okno nauki trwa: koniec okna)
         self.models: dict[str, tuple[anomaly.Model | anomaly.Unavailable, datetime]] = {}
         self.plc_first: datetime | None = None
 
@@ -119,17 +120,23 @@ class ConditionRunner:
     # --- pompa: progi, IF, trend --------------------------------------------------------------------------------------------
     def model(self, device_id: str, c: ConditionConfig, now: datetime) -> anomaly.Model | anomaly.Unavailable:
         cached = self.models.get(device_id)
-        if cached is not None and (isinstance(cached[0], anomaly.Model) or now - cached[1] < RETRAIN):
+        if cached is not None and (isinstance(cached[0], anomaly.Model) or now < cached[1]):
             return cached[0]
         zone = self.cfg.site.timezone
         sk = anomaly.sklearn_version()
         version = anomaly.model_version(c, zone, sk)
         a, b = anomaly.train_window(c.anomaly, zone)
-        rows = self.store.pump_minutes(device_id, a - _lookback(c), b)
-        ev = [m for m in evaluation_minutes(rows, c) if a <= m.bucket < b]
-        used = sum(1 for m in ev if m.medians is not None)
-        expected = anomaly.expected_minutes(rows, used, a, b, required_features(c))
-        m = anomaly.train(ev, c.anomaly, version, expected)
+        if b > now:
+            # K7-U3 (D12 [b]): okno nauki jeszcze trwa (np. po wymianie łożyska nowe `train_from`) – bez nauki do jego końca
+            # (inaczej przy pokryciu ≥ 90 % model uczyłby się z niepełnego okna, przegląd k7a W1); Informacja z datami,
+            # ponowna próba dokładnie po końcu okna (W2), nie po RETRAIN
+            m: anomaly.Model | anomaly.Unavailable = anomaly.Unavailable(version, 0, 0, "window_open")
+        else:
+            rows = self.store.pump_minutes(device_id, a - _lookback(c), b)
+            ev = [m for m in evaluation_minutes(rows, c) if a <= m.bucket < b]
+            used = sum(1 for m in ev if m.medians is not None)
+            expected = anomaly.expected_minutes(rows, used, a, b, required_features(c))
+            m = anomaly.train(ev, c.anomaly, version, expected)
         track = self.store.load_track(device_id, "model_unavailable")
         track.changed = []
         with self.store.transaction():
@@ -144,16 +151,32 @@ class ConditionRunner:
                     track.open = None
                     track.touch(ev_open)
             else:
-                LOG.warning("%s: brak danych do nauki modelu IF (%d z %d oczekiwanych minut) – ocena IF wyłączona, progi i trend "
-                            "działają", device_id, m.train_minutes, m.expected_minutes)
+                window = (c.anomaly.train_from, c.anomaly.train_to) if m.reason == "window_open" else None
+                if window:
+                    LOG.info("%s: okno nauki modelu IF %s – %s jeszcze trwa – ocena IF wyłączona do jego końca, progi i trend "
+                             "działają", device_id, window[0], window[1] - timedelta(days=1))
+                else:
+                    LOG.warning("%s: brak danych do nauki modelu IF (%d z %d oczekiwanych minut) – ocena IF wyłączona, progi i "
+                                "trend działają", device_id, m.train_minutes, m.expected_minutes)
+                now_key = (m.reason, window[0].isoformat() if window else None)
+                old_key = (track.open.details.get("reason", "coverage"), track.open.details.get("train_from")) if track.open else None
+                if track.open is not None and old_key != now_key:
+                    # przyczyna się zmieniła (np. okno nauki minęło, a minut za mało) albo nowe okno nauki (kolejna wymiana,
+                    # przegląd k7a C3) – stare zdarzenie zamknięte, nowe z nową treścią
+                    ev_old = track.open
+                    ev_old.closed_at, ev_old.updated_at = max(now, ev_old.opened_at), max(now, ev_old.updated_at)
+                    ev_old.details["close_reason"] = "reason_changed"
+                    track.open = None
+                    track.touch(ev_old)
                 if track.open is None:                                # jedno zdarzenie na brak modelu, nie przy każdym starcie
                     e = model_unavailable_event(device_id, now, m.train_minutes, m.expected_minutes,
-                                                c.anomaly.min_train_coverage, version, "live")
+                                                c.anomaly.min_train_coverage, version, "live", window)
                     e.details.setdefault("transitions", [])
                     track.open = e
                     track.touch(e)
             self.store.save_track(device_id, "model_unavailable", track, self.cfg.condition_version)
-        self.models[device_id] = (m, now)
+        retry = b + MINUTE if isinstance(m, anomaly.Unavailable) and m.reason == "window_open" else now + RETRAIN
+        self.models[device_id] = (m, retry)
         return m
 
     def _pump(self, device_id: str, c: ConditionConfig, now: datetime, end: datetime, stats: ConditionStats, progress,
@@ -216,7 +239,9 @@ class ConditionRunner:
         days = self.store.trend_medians(device_id, day - timedelta(days=4 * c.trend.window_days), day - timedelta(days=1))
         if today is not None:
             days[day] = today
-        result = fit_trend(days, day, c.vibration.crit, c.trend)
+        # `trend_from` tylko dla dób nowego łożyska: przebieg wsteczny dób sprzed wymiany liczy je jak wtedy (przegląd k7a C1)
+        since = c.trend_from if c.trend_from is not None and day >= c.trend_from else None
+        result = fit_trend(days, day, c.vibration.crit, c.trend, since)
         self.store.write_trend(device_id, result, src, self.cfg.condition_version)
         track_trend(t, [(result, d1)], c, critical_since(tracks["vibration"]), src)
         self._save(device_id, "trend", t, stats)

@@ -300,8 +300,18 @@ def track_anomaly(track: Track, scores: Iterable[Any], device_id: str, cfg: Cond
 
 
 def model_unavailable_event(device_id: str, at: datetime, train_minutes: int, expected: int, coverage_min: float,
-                            version: str, source: str = "live") -> Event:
-    """K0-U4: brak danych do nauki modelu – zdarzenie diagnostyki danych (nie maszyny); IF wyłączony, progi i trend działają."""
+                            version: str, source: str = "live", window: tuple[date, date] | None = None) -> Event:
+    """K0-U4: brak danych do nauki modelu – zdarzenie diagnostyki danych (nie maszyny); IF wyłączony, progi i trend działają.
+    `window` = [train_from, train_to) okna nauki, które jeszcze trwa (K7-U3, D12 [b]: po wymianie łożyska) – Informacja
+    z przyczyną i datą, nie ostrzeżenie o brakach danych."""
+    if window is not None:
+        first, after = window
+        d = lambda x: x.strftime("%d.%m.%Y")                          # noqa: E731
+        return Event(device_id, "model_unavailable", "info", at, at,
+                     f"Informacja: uczenie modelu odchylenia od stanu zdrowego po wymianie łożyska – okno nauki {d(first)}–"
+                     f"{d(after - timedelta(days=1))}; ocena odchylenia od {d(after)}, progi i trend działają dalej",
+                     None, None, None, {"model_version": version, "reason": "window_open", "train_from": first.isoformat(),
+                                        "train_to": after.isoformat()}, source=source)
     share = train_minutes / expected if expected else 0.0
     return Event(device_id, "model_unavailable", "warning", at, at,
                  f"Ostrzeżenie: brak danych do nauki modelu odchylenia od stanu zdrowego – w oknie nauki {pl(100 * share)} % "

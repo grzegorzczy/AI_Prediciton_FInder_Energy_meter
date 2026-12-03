@@ -209,3 +209,26 @@ def test_refresh_statements_follow_the_aggregate_hierarchy():
     statements = refresh_statements(ANCHOR + 90, ANCHOR + 7200 + 30)
     assert [s.split("'")[1] for s in statements] == ["energy_1m", "energy_ext_1m", "energy_1h", "energy_ext_1h", "pump_1m"]
     assert "'2026-11-17T00:00:00.000Z', '2026-11-17T03:00:00.000Z'" in statements[0]          # pełne godziny
+
+
+def test_fill_gaps_script_accepts_exactly_the_tool_refresh_statements():
+    """E5-k7a (K5R-U1, K7-U1): docs/ops/sim-fill-gaps.sh wykonuje kontem administratora tylko linie zgodne z wzorcem; wzorzec musi
+    przyjmować każde polecenie narzędzia (lista agregatów = REFRESH_VIEWS), a odrzucać inne. Linia-znacznik bloku = tekst z main()."""
+    import re
+    from pathlib import Path
+
+    from simulator import backfill
+
+    root = Path(__file__).resolve().parents[2]
+    script = (root / "docs/ops/sim-fill-gaps.sh").read_text(encoding="utf-8")
+    var = lambda name: re.search(rf'^{name}="(.*)"$', script, re.M)[1].replace("\\\\", "\\").replace("\\$", "$")   # noqa: E731
+    views, moment, marker = var("VIEWS"), var("MOMENT"), var("MARKER")
+    pattern = re.compile(var("PATTERN").replace("$VIEWS", views).replace("$MOMENT", moment))
+    assert views.split("|") == list(backfill.REFRESH_VIEWS)
+    assert marker in Path(backfill.__file__).read_text(encoding="utf-8")
+    for statement in refresh_statements(ANCHOR + 90, ANCHOR + 7200 + 30) + refresh_statements(BEARING, BEARING + 86400):
+        assert pattern.search(statement), statement
+    for bad in ("CALL refresh_continuous_aggregate('measurements', '2026-11-17T00:00:00.000Z', '2026-11-17T03:00:00.000Z');",
+                "CALL refresh_continuous_aggregate('energy_1m', '2026-11-17T00:00:00.000Z', '2026-11-17T03:00:00.000Z'); DROP TABLE x;",
+                "CALL refresh_continuous_aggregate('energy_1m', now(), now());", "DROP TABLE devices;"):
+        assert not pattern.search(bad), bad

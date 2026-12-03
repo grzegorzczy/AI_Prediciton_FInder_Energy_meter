@@ -83,7 +83,7 @@ class Unavailable:
     version: str
     train_minutes: int
     expected_minutes: int
-    reason: str                    # coverage – za mało minut do oceny w oknie nauki
+    reason: str                    # coverage – za mało minut do oceny w oknie nauki; window_open – okno nauki jeszcze trwa (K7-U3)
 
 
 def train(minutes: Sequence[EvalMinute], cfg: Anomaly, version: str, expected: int) -> Model | Unavailable:

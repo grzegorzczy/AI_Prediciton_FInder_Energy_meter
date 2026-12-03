@@ -100,9 +100,10 @@ def _c(d):
     (lambda d, s: _c(d)["anomaly"].update(features=["vibration", "noise"]), "nieznane albo powtórzone cechy"),
     (lambda d, s: _c(d)["anomaly"].update(features=["vibration", "vibration"]), "nieznane albo powtórzone cechy"),
     (lambda d, s: _c(d)["anomaly"].update(features=[]), "niepusta lista"),
-    (lambda d, s: _c(d)["anomaly"].update(train_from="2026-09-01"), "przed montażem łożyska"),
+    (lambda d, s: _c(d)["anomaly"].update(train_from="2026-09-01"), "przed pierwszą pełną dobą po montażu łożyska"),
     # montaż 4.09 22:00 UTC = 5.09 00:00 lokalnie – doba 4.09 lokalnie jest PRZED montażem (W3)
-    (lambda d, s: _c(d)["anomaly"].update(train_from="2026-09-04"), r"2026-09-04 przed montażem łożyska \(2026-09-05\)"),
+    (lambda d, s: _c(d)["anomaly"].update(train_from="2026-09-04"),
+     r"2026-09-04 przed pierwszą pełną dobą po montażu łożyska \(2026-09-05\)"),
     (lambda d, s: _pump(d).update(bearing_installed_at="2026-09-04T22:00:00"), "bez strefy czasu"),
     (lambda d, s: _pump(d).pop("bearing_installed_at"), "brak pola 'bearing_installed_at'"),
     (lambda d, s: _c(d)["anomaly"].update(min_train_coverage=0), r"min_train_coverage.*\(0, 1\]"),
@@ -153,3 +154,32 @@ def test_check_prints_the_condition_summary(capsys):
     assert "ocena stanu (ISO 10816-1" in out and "drgania 1.8 / 4.5 mm/s" in out and "łożysko 70 / 85 °C" in out
     assert "diagnostyka danych: PLC offline > 5 min, błędy licznika > 1.0% doby" in out
     assert "przewidywani" not in out.lower()                                         # zasada 8
+
+
+# --- wymiana łożyska (D12 [b], E5-k7a) --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("installed, trend_from", [
+    ("2026-09-04T22:00:00Z", date(2026, 9, 5)),          # północ lokalna (CEST) – doba 5.09 cała po montażu
+    ("2026-12-14T21:30:00Z", date(2026, 12, 15)),        # 22:30 lokalnie (CET) – od następnej doby
+    ("2026-12-14T23:00:00Z", date(2026, 12, 15)),        # północ lokalna (CET)
+])
+def test_trend_starts_on_the_first_full_local_day_after_the_bearing_installation(raws, installed, trend_from):
+    devices, site = copy.deepcopy(raws[0]), copy.deepcopy(raws[1])
+    _pump(devices)["bearing_installed_at"] = installed
+    _c(devices)["anomaly"]["train_from"] = trend_from.isoformat()
+    assert load_config_dicts(devices, site).condition[PUMP].trend_from == trend_from
+
+
+def test_bearing_replacement_needs_a_new_training_window(raws):
+    """K7-U3: wymiana = nowa `bearing_installed_at` i ręcznie nowe `train_from` (nie wcześniej niż pierwsza pełna doba po montażu);
+    stare okno nauki (stare łożysko) i doba montażu w ciągu doby – ConfigError z miejscem."""
+    devices, site = copy.deepcopy(raws[0]), copy.deepcopy(raws[1])
+    _pump(devices)["bearing_installed_at"] = "2026-12-14T21:30:00Z"
+    with pytest.raises(ConfigError, match=r"2026-09-05 przed pierwszą pełną dobą po montażu łożyska \(2026-12-15\)"):
+        load_config_dicts(devices, site)
+    _c(devices)["anomaly"]["train_from"] = "2026-12-14"         # przegląd k7a W3: doba montażu o 22:30 ma minuty starego łożyska
+    with pytest.raises(ConfigError, match=r"2026-12-14 przed pierwszą pełną dobą po montażu łożyska \(2026-12-15\)"):
+        load_config_dicts(devices, site)
+    _c(devices)["anomaly"]["train_from"] = "2026-12-15"
+    c = load_config_dicts(devices, site).condition[PUMP]
+    assert (c.anomaly.train_from, c.anomaly.train_to, c.trend_from) == (date(2026, 12, 15), date(2027, 1, 14), date(2026, 12, 15))

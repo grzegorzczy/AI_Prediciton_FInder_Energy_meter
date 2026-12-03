@@ -1165,7 +1165,7 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT (x.t ->> 'at')::timestamptz AS \"Chwila\", CASE WHEN x.n = 1 THEN 'otwarcie' ELSE 'wzrost poziomu' END AS \"Zmiana\", (CASE (x.t ->> 'severity') WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE (x.t ->> 'severity') END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END) AS \"Poziom\", d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS \"Urządzenie\", CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END AS \"Rodzaj\", CASE WHEN (x.t ->> 'value')::float8 IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold - ((x.t ->> 'value')::float8))::numeric, 3)::text)), '.', ',') || ' (odchylenie)' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * ((x.t ->> 'value')::float8))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round(((x.t ->> 'value')::float8)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Wartość\", CASE e.source WHEN 'replay' THEN 'przebieg wsteczny' ELSE 'na żywo' END AS \"Źródło\", e.id AS \"Zdarzenie\" FROM events e JOIN devices d ON d.device_id = e.device_id CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_array_length(coalesce(e.details -> 'transitions', '[]'::jsonb)) > 0 THEN e.details -> 'transitions' ELSE jsonb_build_array(jsonb_build_object('at', e.opened_at, 'severity', e.severity, 'value', e.value_worst)) END) WITH ORDINALITY AS x(t, n) WHERE (x.t ->> 'at')::timestamptz >= $__timeFrom() AND (x.t ->> 'at')::timestamptz < $__timeTo() UNION ALL SELECT e.closed_at, 'zamknięcie: ' || CASE WHEN (e.details ->> 'close_reason') = 'below_hysteresis' AND e.kind = 'trend' THEN 'przedział dni powyżej progów zamknięcia (dolna > 15,5, górna > 33) przez 2 doby' WHEN (e.details ->> 'close_reason') = 'below_hysteresis' THEN 'poniżej 90 % progu przez 60 min pracy' ELSE CASE (e.details ->> 'close_reason') WHEN 'below_hysteresis' THEN 'poniżej histerezy zamknięcia' WHEN 'threshold_exceeded' THEN 'próg przekroczony (prognoza bez sensu)' WHEN 'no_trend' THEN 'brak trendu' WHEN 'back_within_threshold' THEN 'wynik IF wrócił w próg' WHEN 'data_back' THEN 'dane wróciły' WHEN 'day_within_limit' THEN 'doba w normie' WHEN 'work_resumed' THEN 'praca wznowiona' WHEN 'model_trained' THEN 'model nauczony' ELSE 'bez powodu' END END, (CASE e.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE e.severity END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END), d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END, CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END, NULL, CASE e.source WHEN 'replay' THEN 'przebieg wsteczny' ELSE 'na żywo' END, e.id FROM events e JOIN devices d ON d.device_id = e.device_id WHERE e.closed_at >= $__timeFrom() AND e.closed_at < $__timeTo() ORDER BY 1 DESC, 8 DESC",
+          "rawSql": "SELECT (x.t ->> 'at')::timestamptz AS \"Chwila\", CASE WHEN x.n = 1 THEN 'otwarcie' ELSE 'wzrost poziomu' END AS \"Zmiana\", (CASE (x.t ->> 'severity') WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE (x.t ->> 'severity') END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END) AS \"Poziom\", d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS \"Urządzenie\", CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END AS \"Rodzaj\", CASE WHEN (x.t ->> 'value')::float8 IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold - ((x.t ->> 'value')::float8))::numeric, 3)::text)), '.', ',') || ' (odchylenie)' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * ((x.t ->> 'value')::float8))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round(((x.t ->> 'value')::float8)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Wartość\", CASE e.source WHEN 'replay' THEN 'przebieg wsteczny' ELSE 'na żywo' END AS \"Źródło\", e.id AS \"Zdarzenie\" FROM events e JOIN devices d ON d.device_id = e.device_id CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_array_length(coalesce(e.details -> 'transitions', '[]'::jsonb)) > 0 THEN e.details -> 'transitions' ELSE jsonb_build_array(jsonb_build_object('at', e.opened_at, 'severity', e.severity, 'value', e.value_worst)) END) WITH ORDINALITY AS x(t, n) WHERE (x.t ->> 'at')::timestamptz >= $__timeFrom() AND (x.t ->> 'at')::timestamptz < $__timeTo() UNION ALL SELECT e.closed_at, 'zamknięcie: ' || CASE WHEN (e.details ->> 'close_reason') = 'below_hysteresis' AND e.kind = 'trend' THEN 'przedział dni powyżej progów zamknięcia (dolna > 15,5, górna > 33) przez 2 doby' WHEN (e.details ->> 'close_reason') = 'below_hysteresis' THEN 'poniżej 90 % progu przez 60 min pracy' ELSE CASE (e.details ->> 'close_reason') WHEN 'below_hysteresis' THEN 'poniżej histerezy zamknięcia' WHEN 'threshold_exceeded' THEN 'próg przekroczony (prognoza bez sensu)' WHEN 'no_trend' THEN 'brak trendu' WHEN 'back_within_threshold' THEN 'wynik IF wrócił w próg' WHEN 'data_back' THEN 'dane wróciły' WHEN 'day_within_limit' THEN 'doba w normie' WHEN 'work_resumed' THEN 'praca wznowiona' WHEN 'model_trained' THEN 'model nauczony' WHEN 'reason_changed' THEN 'zmiana przyczyny' ELSE 'bez powodu' END END, (CASE e.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE e.severity END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END), d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END, CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END, NULL, CASE e.source WHEN 'replay' THEN 'przebieg wsteczny' ELSE 'na żywo' END, e.id FROM events e JOIN devices d ON d.device_id = e.device_id WHERE e.closed_at >= $__timeFrom() AND e.closed_at < $__timeTo() ORDER BY 1 DESC, 8 DESC",
           "refId": "A"
         }
       ],
@@ -1404,11 +1404,111 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT e.opened_at AS \"Od\", e.closed_at AS \"Do\", (CASE WHEN greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint >= 86400 THEN (greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint / 86400) || ' d ' ELSE '' END || ((greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint % 86400) / 3600) || ' h ' || lpad(((greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint % 3600) / 60)::text, 2, '0') || ' min') AS \"Czas trwania\", (CASE e.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE e.severity END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END) AS \"Najwyższy poziom\", d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS \"Urządzenie\", CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END AS \"Rodzaj\", CASE WHEN e.value_worst IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold - (e.value_worst))::numeric, 3)::text)), '.', ',') || ' (odchylenie)' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * (e.value_worst))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.value_worst)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Najgorsza wartość\", CASE WHEN (e.details ->> 'close_reason') = 'below_hysteresis' AND e.kind = 'trend' THEN 'przedział dni powyżej progów zamknięcia (dolna > 15,5, górna > 33) przez 2 doby' WHEN (e.details ->> 'close_reason') = 'below_hysteresis' THEN 'poniżej 90 % progu przez 60 min pracy' ELSE CASE (e.details ->> 'close_reason') WHEN 'below_hysteresis' THEN 'poniżej histerezy zamknięcia' WHEN 'threshold_exceeded' THEN 'próg przekroczony (prognoza bez sensu)' WHEN 'no_trend' THEN 'brak trendu' WHEN 'back_within_threshold' THEN 'wynik IF wrócił w próg' WHEN 'data_back' THEN 'dane wróciły' WHEN 'day_within_limit' THEN 'doba w normie' WHEN 'work_resumed' THEN 'praca wznowiona' WHEN 'model_trained' THEN 'model nauczony' ELSE '–' END END AS \"Powód zamknięcia\", CASE e.source WHEN 'replay' THEN 'przebieg wsteczny' ELSE 'na żywo' END AS \"Źródło\" FROM events e JOIN devices d ON d.device_id = e.device_id WHERE e.closed_at >= $__timeFrom() AND e.closed_at < $__timeTo() ORDER BY e.closed_at DESC",
+          "rawSql": "SELECT e.opened_at AS \"Od\", e.closed_at AS \"Do\", (CASE WHEN greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint >= 86400 THEN (greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint / 86400) || ' d ' ELSE '' END || ((greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint % 86400) / 3600) || ' h ' || lpad(((greatest(0, (extract(epoch FROM e.closed_at - e.opened_at)))::bigint % 3600) / 60)::text, 2, '0') || ' min') AS \"Czas trwania\", (CASE e.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE e.severity END || CASE WHEN e.category = 'data' THEN ' (dane)' ELSE '' END) AS \"Najwyższy poziom\", d.name || CASE WHEN d.source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS \"Urządzenie\", CASE e.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE e.kind END AS \"Rodzaj\", CASE WHEN e.value_worst IS NULL THEN NULL WHEN e.kind = 'anomaly' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.threshold - (e.value_worst))::numeric, 3)::text)), '.', ',') || ' (odchylenie)' ELSE CASE WHEN e.unit = 'share' THEN replace(trim(trailing '.' FROM trim(trailing '0' FROM round((100 * (e.value_worst))::numeric, 2)::text)), '.', ',') || ' %' ELSE concat_ws(' ', replace(trim(trailing '.' FROM trim(trailing '0' FROM round((e.value_worst)::numeric, 2)::text)), '.', ','), CASE e.unit WHEN 'd' THEN 'dni' WHEN 'min' THEN 'min' WHEN 'mm/s' THEN 'mm/s' WHEN '°C' THEN '°C' WHEN '%' THEN '%' ELSE e.unit END) END END AS \"Najgorsza wartość\", CASE WHEN (e.details ->> 'close_reason') = 'below_hysteresis' AND e.kind = 'trend' THEN 'przedział dni powyżej progów zamknięcia (dolna > 15,5, górna > 33) przez 2 doby' WHEN (e.details ->> 'close_reason') = 'below_hysteresis' THEN 'poniżej 90 % progu przez 60 min pracy' ELSE CASE (e.details ->> 'close_reason') WHEN 'below_hysteresis' THEN 'poniżej histerezy zamknięcia' WHEN 'threshold_exceeded' THEN 'próg przekroczony (prognoza bez sensu)' WHEN 'no_trend' THEN 'brak trendu' WHEN 'back_within_threshold' THEN 'wynik IF wrócił w próg' WHEN 'data_back' THEN 'dane wróciły' WHEN 'day_within_limit' THEN 'doba w normie' WHEN 'work_resumed' THEN 'praca wznowiona' WHEN 'model_trained' THEN 'model nauczony' WHEN 'reason_changed' THEN 'zmiana przyczyny' ELSE '–' END END AS \"Powód zamknięcia\", CASE e.source WHEN 'replay' THEN 'przebieg wsteczny' ELSE 'na żywo' END AS \"Źródło\" FROM events e JOIN devices d ON d.device_id = e.device_id WHERE e.closed_at >= $__timeFrom() AND e.closed_at < $__timeTo() ORDER BY e.closed_at DESC",
           "refId": "A"
         }
       ],
       "title": "Zamknięte w zakresie",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Wdrożenia, przerwy i wymiany łożyska symulatora z tabeli data_windows (te same co adnotacje „Okna testów i przerw” na wykresach). „Wyłączone z oceny: tak” – minuty okna nie wchodzą do oceny stanu (np. luka restartu przy wymianie łożyska); minuty po wymianie są oceniane normalnie.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": ""
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Od"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM.YYYY HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Do"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM.YYYY HH:mm"
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rodzaj"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 230
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Wyłączone z oceny"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 42
+      },
+      "id": 11,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT start_time AS \"Od\", end_time AS \"Do\", CASE kind WHEN 'deploy' THEN 'wdrożenie' WHEN 'sim_reset' THEN 'wymiana łożyska (symulacja)' WHEN 'sim_backfill' THEN 'wgrywanie historii symulatora' WHEN 'plc_program_download' THEN 'wgranie programu PLC' WHEN 'ipc_reboot' THEN 'restart komputera' WHEN 'network_outage' THEN 'przerwa sieci' WHEN 'collector_start' THEN 'start collectora' WHEN 'collector_stopped' THEN 'collector zatrzymany' WHEN 'calm_window' THEN 'okno pomiaru (spokój)' WHEN 'mqtt_broker_restart' THEN 'restart brokera MQTT' WHEN 'plc_lan1_unplugged' THEN 'odłączony LAN1 PLC (test)' WHEN 'plc_program_stop' THEN 'zatrzymany program PLC (test)' WHEN 'power_outage' THEN 'zanik zasilania' WHEN 'rs485_break' THEN 'przerwa RS485 (test)' ELSE kind END AS \"Rodzaj\", description AS \"Opis\", CASE WHEN exclude_from_analytics THEN 'tak' ELSE 'nie' END AS \"Wyłączone z oceny\" FROM data_windows WHERE start_time < $__timeTo() AND end_time >= $__timeFrom() ORDER BY start_time DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Okna danych w zakresie",
       "type": "table"
     },
     {
@@ -1430,9 +1530,9 @@
         "h": 6,
         "w": 24,
         "x": 0,
-        "y": 42
+        "y": 50
       },
-      "id": 11,
+      "id": 12,
       "options": {
         "content": "**Poziomy (D6, ISO 10816-1 (ISO 20816-1), klasa I – maszyny do ok. 15 kW):** Informacja – odchylenie od stanu zdrowego (Isolation Forest) przez co najmniej 60 min pracy; Ostrzeżenie – drgania ≥ 1,8 mm/s (mediana 15 min pracy), temperatura łożyska ≥ 70 °C albo górna granica szacowanej liczby dni ≤ 30; Alarm – dolna granica szacowanej liczby dni do przekroczenia progu ≤ 14; Alarm krytyczny – drgania ≥ 4,5 mm/s albo temperatura ≥ 85 °C. Jedno otwarte zdarzenie na urządzenie i rodzaj; wzrost poziomu w tym samym zdarzeniu (historia przejść), zamknięcie z histerezą.\n\n**Diagnostyka danych (D10, fioletowa)** – PLC offline, błędy licznika, bieg jałowy w pracy, brak modelu: stan toru danych, nie maszyny. **Źródło „przebieg wsteczny”** – zdarzenie otwarte z historii przy wdrożeniu oceny stanu, z datą „jakby wtedy”; „na żywo” – otwarte przez pętlę. Szacowana liczba dni do przekroczenia progu to szacunek z trendu z przedziałem 80 %, nie zapowiedź uszkodzenia; odchylenie od stanu zdrowego potwierdza dryf, nie wyprzedza progów (K3R-U3).",
         "mode": "markdown"

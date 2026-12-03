@@ -154,7 +154,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Najwyższy poziom otwartego zdarzenia maszyny tej pompy (drgania, temperatura, trend do progu, odchylenie od stanu zdrowego) i od kiedy (trend – od doby obliczenia; zdarzenie otwiera się na jej koniec); szczegóły i historia na pulpicie „Alarmy”. Poziomy (D6): Informacja – odchylenie od stanu zdrowego (Isolation Forest) przez co najmniej 60 min pracy; Ostrzeżenie – drgania ≥ 1,8 mm/s (mediana 15 min pracy), temperatura łożyska ≥ 70 °C albo górna granica szacowanej liczby dni ≤ 30; Alarm – dolna granica szacowanej liczby dni do przekroczenia progu ≤ 14; Alarm krytyczny – drgania ≥ 4,5 mm/s albo temperatura ≥ 85 °C.",
+      "description": "Najwyższy poziom otwartego zdarzenia maszyny tej pompy (drgania, temperatura, trend do progu, odchylenie od stanu zdrowego) i od kiedy ten poziom trwa; gdy zdarzenie wcześniej miało niższy poziom, w nawiasie jego początek (trend – doby obliczenia; zdarzenie otwiera się na koniec doby). Szczegóły i historia przejść na pulpicie „Alarmy”. Poziomy (D6): Informacja – odchylenie od stanu zdrowego (Isolation Forest) przez co najmniej 60 min pracy; Ostrzeżenie – drgania ≥ 1,8 mm/s (mediana 15 min pracy), temperatura łożyska ≥ 70 °C albo górna granica szacowanej liczby dni ≤ 30; Alarm – dolna granica szacowanej liczby dni do przekroczenia progu ≤ 14; Alarm krytyczny – drgania ≥ 4,5 mm/s albo temperatura ≥ 85 °C.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -277,7 +277,7 @@
           "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "WITH o AS (SELECT e.*, CASE e.severity WHEN 'info' THEN '1' WHEN 'warning' THEN '2' WHEN 'alarm' THEN '3' WHEN 'critical' THEN '4' ELSE 0 END::int AS rank FROM events e WHERE e.device_id = '$pump' AND e.category = 'machine' AND e.closed_at IS NULL) SELECT now() AS time, coalesce((SELECT CASE o.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE o.severity END || ': ' || CASE o.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE o.kind END || CASE WHEN o.details ? 'opened_day' THEN ' (od doby ' || to_char((o.details ->> 'opened_day')::date, 'DD.MM.YYYY') || ')' ELSE ' (od ' || to_char(o.opened_at AT TIME ZONE 'Europe/Warsaw', 'DD.MM.YYYY HH24:MI') || ')' END || CASE WHEN (SELECT count(*) FROM o) > 1 THEN '; otwartych zdarzeń: ' || (SELECT count(*) FROM o) ELSE '' END FROM o ORDER BY o.rank DESC, o.opened_at LIMIT 1), 'Bez otwartych zdarzeń') AS \"Status\"",
+          "rawSql": "WITH o AS (SELECT e.*, CASE e.severity WHEN 'info' THEN '1' WHEN 'warning' THEN '2' WHEN 'alarm' THEN '3' WHEN 'critical' THEN '4' ELSE 0 END::int AS rank FROM events e WHERE e.device_id = '$pump' AND e.category = 'machine' AND e.closed_at IS NULL) SELECT now() AS time, coalesce((SELECT CASE o.severity WHEN 'info' THEN 'Informacja' WHEN 'warning' THEN 'Ostrzeżenie' WHEN 'alarm' THEN 'Alarm' WHEN 'critical' THEN 'Alarm krytyczny' ELSE o.severity END || ': ' || CASE o.kind WHEN 'vibration' THEN 'Drgania łożyska' WHEN 'temperature' THEN 'Temperatura łożyska' WHEN 'trend' THEN 'Trend drgań do progu' WHEN 'anomaly' THEN 'Odchylenie od stanu zdrowego (IF)' WHEN 'model_unavailable' THEN 'Model IF niedostępny' WHEN 'plc_offline' THEN 'PLC offline' WHEN 'meter_errors' THEN 'Błędy licznika' WHEN 'idle_waste' THEN 'Bieg jałowy w pracy' ELSE o.kind END || CASE WHEN CASE WHEN jsonb_typeof(o.details -> 'transitions') = 'array' THEN jsonb_array_length(o.details -> 'transitions') ELSE 0 END > 1 THEN CASE WHEN o.details ? 'opened_day' THEN ' od doby ' || to_char((((o.details -> 'transitions' -> -1 ->> 'at')::timestamptz) AT TIME ZONE 'Europe/Warsaw' - interval '1 second')::date, 'DD.MM.YYYY') || ' (zdarzenie od doby ' || to_char((o.details ->> 'opened_day')::date, 'DD.MM.YYYY') || ')' ELSE ' od ' || to_char(((o.details -> 'transitions' -> -1 ->> 'at')::timestamptz) AT TIME ZONE 'Europe/Warsaw', 'DD.MM.YYYY HH24:MI') || ' (zdarzenie od ' || to_char((o.opened_at) AT TIME ZONE 'Europe/Warsaw', 'DD.MM.YYYY HH24:MI') || ')' END WHEN o.details ? 'opened_day' THEN ' (od doby ' || to_char((o.details ->> 'opened_day')::date, 'DD.MM.YYYY') || ')' ELSE ' (od ' || to_char((o.opened_at) AT TIME ZONE 'Europe/Warsaw', 'DD.MM.YYYY HH24:MI') || ')' END || CASE WHEN (SELECT count(*) FROM o) > 1 THEN '; otwartych zdarzeń: ' || (SELECT count(*) FROM o) ELSE '' END FROM o ORDER BY o.rank DESC, o.opened_at LIMIT 1), 'Bez otwartych zdarzeń') AS \"Status\"",
           "refId": "A"
         }
       ],
@@ -636,14 +636,13 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Średnia dobowa drgań RMS [mm/s] tylko z minut pracy (doba lokalna) i liczba minut pracy w dobie (prawa oś, pokrycie). Oś 90 dni od teraz; przy zaznaczeniu fragmentu wykresu oś idzie za pulpitem (dane nadal 90 dni, liczone od teraz, niezależnie od zakresu pulpitu). Doby bez pracy (np. niedziele) są puste. Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; minuty postoju i częściowe (start, koniec zmiany) nie wchodzą do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska. Linie progów: 1,8 i 4,5 mm/s (ISO 10816-1 (ISO 20816-1), klasa I – maszyny do ok. 15 kW).",
+      "description": "Średnia dobowa drgań RMS [mm/s] tylko z minut pracy (doba lokalna) i liczba minut pracy w dobie (prawa oś, pokrycie). Oś 90 dni od teraz, niezależnie od zakresu pulpitu (także po zaznaczeniu fragmentu wykresu). Doby bez pracy (np. niedziele) są puste. Minuta pracy (K4-D2): wszystkie próbki obrotów w minucie > 0; minuty postoju i częściowe (start, koniec zmiany) nie wchodzą do drgań – drgania w postoju i rozruchu nie mówią o stanie łożyska. Linie progów: 1,8 i 4,5 mm/s (ISO 10816-1 (ISO 20816-1), klasa I – maszyny do ok. 15 kW).",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisSoftMax": 5,
             "barAlignment": 0,
             "drawStyle": "line",
             "fillOpacity": 0,
@@ -655,7 +654,6 @@
             }
           },
           "decimals": 2,
-          "min": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -676,6 +674,18 @@
           "unit": "suffix: mm/s"
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Data"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM"
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -704,6 +714,30 @@
                   "fixedColor": "yellow",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "custom.axisSoftMax",
+                "value": 5
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Drgania (średnia doby pracy)"
+            },
+            "properties": [
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "custom.axisSoftMax",
+                "value": 5
               }
             ]
           }
@@ -715,7 +749,6 @@
         "x": 0,
         "y": 11
       },
-      "hideTimeOverride": false,
       "id": 8,
       "options": {
         "legend": {
@@ -726,7 +759,8 @@
         "tooltip": {
           "mode": "multi",
           "sort": "none"
-        }
+        },
+        "xField": "Data"
       },
       "targets": [
         {
@@ -735,16 +769,15 @@
             "uid": "aip-timescaledb"
           },
           "editorMode": "code",
-          "format": "time_series",
+          "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT time_bucket('1 day', bucket, 'Europe/Warsaw') AS time, avg(vibration_avg) AS \"Drgania (średnia doby pracy)\", count(*) AS \"Minuty pracy\" FROM pump_1m_calc WHERE device_id = '$pump' AND running AND bucket >= now() - interval '90 days' GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT * FROM (SELECT (extract(epoch FROM time_bucket('1 day', bucket, 'Europe/Warsaw')) * 1000)::float8 AS \"Data\", avg(vibration_avg) AS \"Drgania (średnia doby pracy)\", count(*) AS \"Minuty pracy\" FROM pump_1m_calc WHERE device_id = '$pump' AND running AND bucket >= now() - interval '90 days' GROUP BY 1) q UNION ALL SELECT (extract(epoch FROM now() - interval '90 days') * 1000)::float8, NULL, NULL UNION ALL SELECT (extract(epoch FROM now()) * 1000)::float8, NULL, NULL ORDER BY 1",
           "refId": "A"
         }
       ],
-      "timeFrom": "90d",
       "title": "Trend drgań z minut pracy (ostatnie 90 dni)",
-      "type": "timeseries"
+      "type": "trend"
     },
     {
       "datasource": {
@@ -998,7 +1031,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Dla każdej doby: szacowana liczba dni (linia) i przedział 80 % (pas). Linie: 30 dni – Ostrzeżenie, gdy górna granica jest niżej; 14 dni – Alarm, gdy dolna granica jest niżej (D6). Oś przycięta do 60 dni; doby bez trendu (np. drgania nie rosły) są puste. Zakres 90 dni od teraz, jak trend drgań.",
+      "description": "Dla każdej doby: szacowana liczba dni (linia) i przedział 80 % (pas). Linie: 30 dni – Ostrzeżenie, gdy górna granica jest niżej; 14 dni – Alarm, gdy dolna granica jest niżej (D6). Oś przycięta do 60 dni; doby bez trendu (np. drgania nie rosły) są puste. Oś 90 dni od teraz, niezależnie od zakresu pulpitu (także po zaznaczeniu fragmentu), jak trend drgań.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1016,8 +1049,6 @@
             }
           },
           "decimals": 1,
-          "max": 60,
-          "min": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -1041,6 +1072,18 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Data"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time: DD.MM"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "Górna granica"
             },
             "properties": [
@@ -1058,6 +1101,14 @@
                   "fixedColor": "orange",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 60
               }
             ]
           },
@@ -1073,6 +1124,14 @@
                   "fixedColor": "orange",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 60
               }
             ]
           },
@@ -1092,6 +1151,14 @@
                   "fixedColor": "text",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 60
               }
             ]
           }
@@ -1103,7 +1170,6 @@
         "x": 14,
         "y": 20
       },
-      "hideTimeOverride": false,
       "id": 10,
       "options": {
         "legend": {
@@ -1114,7 +1180,8 @@
         "tooltip": {
           "mode": "multi",
           "sort": "none"
-        }
+        },
+        "xField": "Data"
       },
       "targets": [
         {
@@ -1123,23 +1190,22 @@
             "uid": "aip-timescaledb"
           },
           "editorMode": "code",
-          "format": "time_series",
+          "format": "table",
           "hide": false,
           "rawQuery": true,
-          "rawSql": "SELECT (local_day::timestamp AT TIME ZONE 'Europe/Warsaw') AS time, days_to_target AS \"Szacowana liczba dni\", days_lower AS \"Dolna granica\", CASE WHEN days_upper < 'Infinity' THEN days_upper END AS \"Górna granica\" FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' AND local_day >= (now() - interval '90 days')::date ORDER BY 1",
+          "rawSql": "SELECT * FROM (SELECT (extract(epoch FROM (local_day::timestamp AT TIME ZONE 'Europe/Warsaw')) * 1000)::float8 AS \"Data\", days_to_target AS \"Szacowana liczba dni\", days_lower AS \"Dolna granica\", CASE WHEN days_upper < 'Infinity' THEN days_upper END AS \"Górna granica\" FROM trend_daily WHERE device_id = '$pump' AND metric = 'vibration' AND local_day >= (now() - interval '90 days')::date) q UNION ALL SELECT (extract(epoch FROM now() - interval '90 days') * 1000)::float8, NULL, NULL, NULL UNION ALL SELECT (extract(epoch FROM now()) * 1000)::float8, NULL, NULL, NULL ORDER BY 1",
           "refId": "A"
         }
       ],
-      "timeFrom": "90d",
       "title": "Szacowana liczba dni do przekroczenia progu 4,5 mm/s – historia",
-      "type": "timeseries"
+      "type": "trend"
     },
     {
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Odchylenie = próg modelu − wynik Isolation Forest dla minuty do oceny (bez jednostki): 0 = próg, powyżej 0 = minuta poza stanem zdrowym; średnia w kroku wykresu; postoje (brak minut do oceny) przerywają linię. Słupki (prawa oś): odsetek minut poza progiem w dobie lokalnej. Isolation Forest uczony na 30 dobach po montażu łożyska (stan zdrowy). Potwierdza dryf wielu cech naraz, ale nie wyprzedza progów i nie ekstrapoluje zmiany jednej cechy (K3R-U3) – o przekroczeniu progu mówią drgania i trend.",
+      "description": "Odchylenie = próg modelu − wynik Isolation Forest dla minuty do oceny (bez jednostki): 0 = próg, powyżej 0 = minuta poza stanem zdrowym; średnia w kroku wykresu; postoje (brak minut do oceny) przerywają linię. Słupki (prawa oś): odsetek minut poza progiem w dobie lokalnej. Pusta siatka = brak minut pracy w zakresie (postój). Isolation Forest uczony na 30 dobach po montażu łożyska (stan zdrowy). Potwierdza dryf wielu cech naraz, ale nie wyprzedza progów i nie ekstrapoluje zmiany jednej cechy (K3R-U3) – o przekroczeniu progu mówią drgania i trend.",
       "fieldConfig": {
         "defaults": {
           "color": {

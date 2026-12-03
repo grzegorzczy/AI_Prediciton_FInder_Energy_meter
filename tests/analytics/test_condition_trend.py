@@ -348,3 +348,22 @@ def test_every_event_message_uses_the_approved_language(cfg, full):
     for m in msgs:
         assert "awari" not in m.lower() and "przewidywan" not in m.lower() and "prognoz" not in m.lower(), m
     assert any("szacowana liczba dni (kalendarzowych) do przekroczenia progu" in m for m in msgs)
+
+
+# --- wymiana łożyska (D12 [b], E5-k7a) --------------------------------------------------------------------------------------
+
+def test_trend_after_bearing_replacement_uses_only_days_of_the_new_bearing(cfg):
+    """Doby starego łożyska (rosnące do ok. 4 mm/s) nie wchodzą do okna po wymianie: najpierw „za mało dób”, po 7 dobach
+    pracy nowego łożyska – dopasowanie tylko z nich (płaskie 1,1 mm/s = brak trendu, nie mieszanka starego i nowego)."""
+    old = series(lambda i: 1.1 * math.exp(0.03 * i), 44)                         # stare łożysko: 1,1 → ok. 4 mm/s
+    since = D0 + timedelta(days=44)
+    new = series(lambda i: 1.1 * (1 + (0.004 if i % 2 else -0.004)), 14, start=since)
+    days = {**old, **new}
+    early = fit_trend(days, since + timedelta(days=3), 4.5, cfg.trend, since)
+    assert (early.status, early.reason, early.window_from) == ("no_trend", "too_few_days", since)
+    assert early.window_days == sum(1 for d in new if d <= since + timedelta(days=3))
+    mixed = fit_trend(days, since + timedelta(days=3), 4.5, cfg.trend)            # bez `since` okno łapie stare doby
+    assert mixed.window_from < since
+    later = fit_trend(days, since + timedelta(days=13), 4.5, cfg.trend, since)
+    assert later.window_from >= since and later.status == "no_trend" and later.reason in ("slope", "weak_fit")
+    assert later.days_to_target is None

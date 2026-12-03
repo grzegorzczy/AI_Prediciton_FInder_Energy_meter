@@ -39,7 +39,8 @@ def test_alarms_dashboard_reads_only_events_and_shows_90_days():
     assert ALARMS["uid"] == "aip-alarmy" and ALARMS["time"]["from"] == "now-90d" and ALARMS["refresh"] == "1m"   # review k6, pyt. 3
     for panel, target in panel_targets(ALARMS):
         tables = set(re.findall(r"\b(?:FROM|JOIN)\s+(?:LATERAL\s+)?(?!LATERAL\b)(\w+)\b(?!\s*\(|\.)", target["rawSql"]))      # bez funkcji: now(), round(…
-        assert tables <= {"events", "devices"}, (panel["title"], tables)
+        allowed = {"data_windows"} if panel["title"] == "Okna danych w zakresie" else {"events", "devices"}   # K7-U4 (k7a)
+        assert tables <= allowed, (panel["title"], tables)
     for title in ("Otwarte zdarzenia – maszyna", "Otwarte zdarzenia – diagnostyka danych"):
         sql = A[title]["targets"][0]["rawSql"]
         assert "e.closed_at IS NULL" in sql and "$__time" not in sql, title            # otwarte – niezależnie od zakresu
@@ -198,12 +199,18 @@ def field_config(panel: dict, name: str) -> dict:
 def test_forecast_x_axis_has_no_value_axis_limits():
     """k6b V1: w panelu „trend” oś X (pole „Data”, ms) bierze min/max i axisSoftMin/Max pola X – miękkie minimum 0 z osi wartości
     dawało oś od 1.01.1970 i wykres ściśnięty w kreskę. Granice osi Y tylko na seriach wartości."""
+    trends = [p for p in P.values() if p["type"] == "trend"]
+    assert {p["title"] for p in trends} == {"Trend drgań do progu 4,5 mm/s – prognoza z ostatniej doby",
+                                            "Trend drgań z minut pracy (ostatnie 90 dni)",
+                                            "Szacowana liczba dni do przekroczenia progu 4,5 mm/s – historia"}     # k7a S2, S4
+    for panel in trends:
+        x = field_config(panel, "Data")
+        assert panel["options"]["xField"] == "Data" and x["unit"] == "time: DD.MM", panel["title"]
+        assert not {"min", "max"} & set(x), (panel["title"], x)
+        assert not {"axisSoftMin", "axisSoftMax", "axisCenteredZero", "scaleDistribution", "axisPlacement"} & set(x.get("custom", {})), \
+            (panel["title"], x["custom"])
+        assert "timeFrom" not in panel and all(t["format"] == "table" for t in panel["targets"]), panel["title"]
     forecast = find("Trend drgań do progu")
-    x = field_config(forecast, "Data")
-    assert x["unit"] == "time: DD.MM"
-    assert not {"min", "max"} & set(x), x
-    assert not {"axisSoftMin", "axisSoftMax", "axisCenteredZero", "scaleDistribution", "axisPlacement"} & set(x.get("custom", {})), \
-        x["custom"]
     generator = load_generator()
     crit = generator.pump_condition(generator.DEVICES)["vib_crit"]
     series = [n for n in re.findall(r'AS "([^"]+)"', forecast["targets"][0]["rawSql"]) if n != "Data"]
@@ -213,6 +220,13 @@ def test_forecast_x_axis_has_no_value_axis_limits():
         assert (y["unit"], y["custom"]["axisSoftMin"], y["custom"]["axisSoftMax"]) == (
             "suffix: mm/s", 0, generator.nice_ceil(crit * 1.1)), name
         assert y["custom"]["axisSoftMax"] >= crit, name
+    # k7a S2/S4 (przegląd k7a, drobne 4): granice osi Y przeniesione z `defaults` na każdą serię wartości – nic nie ginie po cichu
+    vib = field_config(find("Trend drgań z minut pracy"), "Drgania (średnia doby pracy)")
+    assert (vib["min"], vib["custom"]["axisSoftMax"]) == (0, generator.nice_ceil(crit * 1.1))
+    days = find("Szacowana liczba dni do przekroczenia progu 4,5 mm/s – historia")
+    for name in ("Szacowana liczba dni", "Dolna granica", "Górna granica"):
+        y = field_config(days, name)
+        assert (y["min"], y["max"]) == (0, 60), (name, y)
 
 
 def test_alarm_tiles_take_their_colour_from_the_count():
@@ -278,8 +292,10 @@ def condition_data(grafana_data, pg):
     events = [
         ev(PUMP, "machine", "vibration", "critical", now - timedelta(days=10), None, 4.8, 4.5, "mm/s",
            [(now - timedelta(days=10), "warning", 1.8), (now - timedelta(days=2), "critical", 4.5)]),
+        # trend: przejście w chwili końca doby lokalnej obliczenia (usługa: d1), doba otwarcia = opened_day (S1, k7a)
         ev(PUMP, "machine", "trend", "alarm", now - timedelta(days=20), None, 9.4, 14, "d",
-           [(now - timedelta(days=20), "warning", 27.0), (now - timedelta(days=5), "alarm", 13.5)], "replay",
+           [(local_midnight(today - timedelta(days=20)), "warning", 27.0), (local_midnight(today - timedelta(days=4)), "alarm", 13.5)],
+           "replay",
            {"opened_day": (today - timedelta(days=21)).isoformat()}),
         ev(PUMP, "machine", "anomaly", "info", now - timedelta(days=30), now - timedelta(days=3), -0.70, -0.636, None,
            [(now - timedelta(days=30), "info", -0.65)], details={"close_reason": "back_within_threshold"}),
@@ -418,6 +434,38 @@ def test_history_shows_openings_escalations_and_closures_in_the_range(condition_
     assert [r["Zmiana"] for r in short] == ["wzrost poziomu", "zamknięcie: wynik IF wrócił w próg"]
 
 
+def test_every_data_window_kind_has_a_polish_name():
+    """K7-U4 (k7a): rodzaje okien z migracji (i sim_reset – wymiana łożyska, D12 [b]) mają nazwę po polsku w tabeli „Alarmów”."""
+    generator = load_generator()
+    kinds = {"sim_reset"}
+    for path in (generator.ROOT.parent / "db/migrations").glob("*.sql"):
+        for insert in re.findall(r"INSERT INTO data_windows[^;]*;", path.read_text(encoding="utf-8"), re.S):
+            kinds |= set(re.findall(r"\+00',\s*'([a-z0-9_]+)'", insert))
+    assert len(kinds) >= 10 and kinds <= set(generator.WINDOW_KIND_PL), kinds - set(generator.WINDOW_KIND_PL)
+    assert generator.WINDOW_KIND_PL["sim_reset"] == "wymiana łożyska (symulacja)"
+
+
+def test_data_windows_table_shows_a_bearing_replacement_in_the_range(condition_data):
+    """K7-U4: okno wymiany łożyska (luka restartu wykluczona z oceny) widoczne na „Alarmach”; okno sprzed zakresu – nie."""
+    from dbtools import admin_connect
+
+    now, pg = condition_data["now"], condition_data["pg"]
+    with admin_connect(pg, "energy") as conn:
+        conn.execute("INSERT INTO data_windows (start_time, end_time, kind, description, exclude_from_analytics) VALUES "
+                     "(%s, %s, 'sim_reset', 'test-k7a: wymiana łożyska (symulacja)', TRUE), "
+                     "(%s, %s, 'deploy', 'test-k7a: dawne wdrożenie', FALSE)",
+                     (now - timedelta(days=1), now - timedelta(days=1) + timedelta(minutes=1),
+                      now - timedelta(days=40), now - timedelta(days=40) + timedelta(minutes=5)))
+        conn.commit()
+    try:
+        rows = [r for r in table_rows(run(A["Okna danych w zakresie"], now - timedelta(days=7), now)) if r["Opis"].startswith("test-k7a")]
+        assert [(r["Rodzaj"], r["Wyłączone z oceny"]) for r in rows] == [("wymiana łożyska (symulacja)", "tak")]
+    finally:
+        with admin_connect(pg, "energy") as conn:
+            conn.execute("DELETE FROM data_windows WHERE description LIKE 'test-k7a:%'")
+            conn.commit()
+
+
 def test_closed_table_shows_events_closed_in_the_range_with_duration_and_reason(condition_data):
     now = condition_data["now"]
     rows = table_rows(run(A["Zamknięte w zakresie"], now - timedelta(days=90), now))
@@ -428,10 +476,45 @@ def test_closed_table_shows_events_closed_in_the_range_with_duration_and_reason(
 
 
 def test_pump_state_tile_shows_the_highest_open_level(condition_data):
-    now = condition_data["now"]
+    """S1 (k7a): data OBECNEGO poziomu z ostatniego przejścia, w nawiasie początek zdarzenia; jedno przejście – jak dawniej."""
+    from dbtools import admin_connect
+
+    now, today, pg = condition_data["now"], condition_data["today"], condition_data["pg"]
+    minute = lambda t: t.astimezone(TZ).strftime("%d.%m.%Y %H:%M")              # noqa: E731
+    day = lambda d: d.strftime("%d.%m.%Y")                                       # noqa: E731
     text = status(run(P["Stan oceny"], now - timedelta(days=1), now))
-    opened = (now - timedelta(days=10)).astimezone(TZ).strftime("%d.%m.%Y %H:%M")
-    assert text == f"Alarm krytyczny: Drgania łożyska (od {opened}); otwartych zdarzeń: 2"
+    assert text == (f"Alarm krytyczny: Drgania łożyska od {minute(now - timedelta(days=2))} (zdarzenie od "
+                    f"{minute(now - timedelta(days=10))}); otwartych zdarzeń: 2")
+
+    def sql(statement: str) -> None:
+        with admin_connect(pg, "energy") as conn:
+            conn.execute(statement + " AND config_version = 'test-k6'")
+            conn.commit()
+
+    alarm_at = local_midnight(today - timedelta(days=4)).isoformat()
+    try:
+        sql(f"UPDATE events SET closed_at = '{now.isoformat()}' WHERE kind = 'vibration'")
+        # rodzaj dobowy: doba przejścia = data lokalna (koniec doby − 1 s); pierwsze przejście daje opened_day
+        assert status(run(P["Stan oceny"], now - timedelta(days=1), now)) == (
+            f"Alarm: Trend drgań do progu od doby {day(today - timedelta(days=5))} (zdarzenie od doby {day(today - timedelta(days=21))})")
+        sql("UPDATE events SET details = jsonb_set(details, '{transitions}', (details -> 'transitions') - 1) WHERE kind = 'trend'")
+        assert status(run(P["Stan oceny"], now - timedelta(days=1), now)) == (
+            f"Alarm: Trend drgań do progu (od doby {day(today - timedelta(days=21))})")    # jedno przejście – bez zmian
+    finally:
+        sql("UPDATE events SET closed_at = NULL WHERE kind = 'vibration'")
+        sql("UPDATE events SET details = jsonb_set(details, '{transitions}', details -> 'transitions' || jsonb_build_array("
+            f"jsonb_build_object('at', '{alarm_at}', 'severity', 'alarm', 'value', 13.5))) "
+            "WHERE kind = 'trend' AND jsonb_array_length(details -> 'transitions') = 1")
+
+
+def test_level_day_rule_matches_the_service():
+    """S1: chwila zdarzenia dobowego = koniec doby lokalnej obliczenia (usługa: d1 w _trend), więc doba = data lokalna (chwila − 1 s);
+    dla pierwszego przejścia to opened_day (przypadek w teście kafelka wyżej)."""
+    generator = load_generator()
+    sql = generator.level_since_sql()
+    assert "- interval '1 second')::date" in sql and "-> -1" in sql
+    text = (generator.ROOT.parent / "services/analytics/src/analytics/condition_service.py").read_text(encoding="utf-8")
+    assert "track_trend(t, [(result, d1)]" in text
 
 
 def test_days_tile_covers_ok_open_upper_bound_no_trend_and_target_reached(condition_data):
@@ -529,10 +612,25 @@ def test_days_history_has_a_band_and_drops_an_open_upper_bound(condition_data):
     try:
         set_last_trend(condition_data, days_upper=math.inf)
         s = forecast_series(run(panel, now - timedelta(days=90), now))
-        assert len(s["Szacowana liczba dni"]) == 15 and s["Górna granica"][-1] is None and s["Dolna granica"][-1] is not None
+        rows = [(d, lo, up) for d, lo, up in zip(s["Szacowana liczba dni"], s["Dolna granica"], s["Górna granica"]) if d is not None]
+        assert len(rows) == 15 and rows[-1][2] is None and rows[-1][1] is not None        # bez 2 wierszy rozpinających oś (k7a)
     finally:
         t = condition_data["trend"][-1]
         set_last_trend(condition_data, days_upper=t["up"])
+
+
+@pytest.mark.parametrize("title", ["Trend drgań z minut pracy", "Szacowana liczba dni do przekroczenia progu 4,5 mm/s – historia"])
+def test_own_axis_spans_90_days_for_any_dashboard_range(condition_data, title):
+    """S2, S4 (k7a): oś X z danych, zawsze [teraz − 90 dni, teraz] – także przy zakresie bezwzględnym (zaznaczenie fragmentu, zrzut 04),
+    przy którym Grafana pomija `timeFrom`."""
+    now = condition_data["now"]
+    panel = find(title)
+    for start, end in ((now - timedelta(days=7), now), (now - timedelta(days=30), now - timedelta(days=30) + timedelta(hours=1)),
+                       (now - timedelta(hours=6), now)):
+        x = forecast_series(run(panel, start, end))["Data"]
+        assert x == sorted(x), title
+        assert abs(x[0] / 1000 - (datetime.now(timezone.utc) - timedelta(days=90)).timestamp()) < 300, (title, start)
+        assert abs(x[-1] / 1000 - datetime.now(timezone.utc).timestamp()) < 300, (title, start)
 
 
 def test_deviation_is_threshold_minus_score_and_daily_share_matches(condition_data):

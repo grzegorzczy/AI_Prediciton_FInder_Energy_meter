@@ -67,13 +67,15 @@ def _quantile(values: np.ndarray, q: float) -> float:
     return float(np.quantile(values, q, method="inverted_cdf"))
 
 
-def fit_trend(days: Mapping[date, DayMedian], asof: date, target: float, cfg: Trend) -> TrendResult:
-    """Trend na koniec doby `asof` z dób ≤ asof. Liczba dni liczona od doby `asof` (x = 0), kalendarzowo (K0-U3)."""
+def fit_trend(days: Mapping[date, DayMedian], asof: date, target: float, cfg: Trend, since: date | None = None) -> TrendResult:
+    """Trend na koniec doby `asof` z dób ≤ asof. Liczba dni liczona od doby `asof` (x = 0), kalendarzowo (K0-U3).
+    `since` (D12 [b], k7a): pierwsza doba po montażu łożyska – doby wcześniejsze (stare łożysko) nie wchodzą do okna."""
     today = days.get(asof)
     base = {"local_day": asof, "target": target, "day_median": today.median if today else None,
             "eval_minutes": today.minutes if today else 0}
     work = [d for d in sorted(days)                                       # mediana ≤ 0 przy pracy = błąd czujnika (D2)
-            if d <= asof and days[d].minutes >= cfg.min_eval_minutes and days[d].median > 0][-cfg.window_days:]
+            if d <= asof and (since is None or d >= since)
+            and days[d].minutes >= cfg.min_eval_minutes and days[d].median > 0][-cfg.window_days:]
     if work and days[work[-1]].median >= target:                         # próg już osiągnięty: prognoza straciła sens
         return TrendResult(**base, status="target_reached", window_from=work[0], window_days=len(work))
     if len(work) < cfg.min_days:

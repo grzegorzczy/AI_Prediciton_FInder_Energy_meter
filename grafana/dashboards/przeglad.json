@@ -383,7 +383,7 @@
         "type": "grafana-postgresql-datasource",
         "uid": "aip-timescaledb"
       },
-      "description": "Ile sekund minęło od ostatniego pomiaru tego licznika w bazie. Powyżej progu „Dane uznane za stare po” oznacza brak świeżych danych.",
+      "description": "Ile sekund minęło od ostatniego pomiaru tego licznika w bazie. Powyżej progu „Dane uznane za stare po” oznacza brak świeżych danych. Kolory: pomarańczowy od 10 s, czerwony od 60 s; brak odczytu od ponad 1 h – czerwony napis.",
       "fieldConfig": {
         "defaults": {
           "color": {

@@ -82,6 +82,9 @@ class ConditionConfig:
     events: EventRules
     trend: Trend                      # trend drgań do progu `vibration.crit`
     anomaly: Anomaly
+    # D12 [b] (E5-k7a): pierwsza doba lokalna w całości po montażu łożyska (`bearing_installed_at`); trend liczy tylko doby od niej,
+    # żeby po wymianie łożyska nie mieszać median starego i nowego (dopasowanie dawałoby „brak trendu” przez ok. 14 dób pracy)
+    trend_from: date | None = None
 
 
 @dataclass(frozen=True)
@@ -152,7 +155,7 @@ def _trend(raw: Any, where: str) -> Trend:
     return t
 
 
-def _anomaly(raw: Any, where: str, installed_local: date) -> Anomaly:
+def _anomaly(raw: Any, where: str, first_full_day: date) -> Anomaly:
     no_unknown(raw, {"features", "train_from", "train_days", "min_train_coverage", "quantile", "n_estimators", "random_state",
                      "info_after_min"}, where)
     features = need(raw, "features", where)
@@ -162,8 +165,10 @@ def _anomaly(raw: Any, where: str, installed_local: date) -> Anomaly:
     if unknown or len(set(features)) != len(features):
         raise ConfigError(f"{where}.features: nieznane albo powtórzone cechy {unknown or features}, dozwolone {sorted(FEATURES)}")
     since = day(need(raw, "train_from", where), f"{where}.train_from")
-    if since < installed_local:
-        raise ConfigError(f"{where}.train_from: {since} przed montażem łożyska ({installed_local}) – okno nauki musi być po montażu")
+    if since < first_full_day:
+        # przegląd k7a W3: doba montażu w ciągu doby ma jeszcze minuty starego łożyska – okno nauki od pierwszej PEŁNEJ doby
+        raise ConfigError(f"{where}.train_from: {since} przed pierwszą pełną dobą po montażu łożyska ({first_full_day}) – okno "
+                          "nauki musi być po montażu")
     a = Anomaly(tuple(features), since,
                 integer(need(raw, "train_days", where), f"{where}.train_days", 7, 365),
                 _coverage(need(raw, "min_train_coverage", where), f"{where}.min_train_coverage"),
@@ -198,12 +203,16 @@ def load_condition(dev: Any, where: str, timezone: ZoneInfo) -> ConditionConfig:
         raise ConfigError(f"{where}.bearing_installed_at: {installed!r} nie jest chwilą ISO 8601") from None
     if moment.tzinfo is None:
         raise ConfigError(f"{where}.bearing_installed_at: {installed!r} bez strefy czasu – podaj np. 2026-09-04T22:00:00Z")
-    installed_local = moment.astimezone(timezone).date()
+    local = moment.astimezone(timezone)
+    installed_local = local.date()
+    # montaż o północy lokalnej (jak 05.09 00:00) – ta doba jest już cała po montażu; w ciągu doby – dopiero następna
+    at_midnight = (local.hour, local.minute, local.second, local.microsecond) == (0, 0, 0, 0)
+    first_full_day = installed_local if at_midnight else installed_local + timedelta(days=1)
     return ConditionConfig(str(need(dev, "id", where)), norm.strip(), evaluation,
                            _levels(need(raw, "vibration", w), f"{w}.vibration", "mm_s"),
                            _levels(need(raw, "temperature", w), f"{w}.temperature", "c"),
                            events, _trend(need(raw, "trend", w), f"{w}.trend"),
-                           _anomaly(need(raw, "anomaly", w), f"{w}.anomaly", installed_local))
+                           _anomaly(need(raw, "anomaly", w), f"{w}.anomaly", first_full_day), first_full_day)
 
 
 def load_conditions(raw: dict, timezone: ZoneInfo) -> dict[str, ConditionConfig]:

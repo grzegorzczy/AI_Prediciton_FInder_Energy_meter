@@ -116,7 +116,9 @@ def test_catch_up_in_one_pass_equals_many_small_passes(admin, cstore, base_cfg):
     assert admin.execute("SELECT DISTINCT source FROM anomaly_scores").fetchall() == [("replay",)]   # nadrabianie historii
     clear(admin)
     runner = ConditionRunner(cstore, cfg)
-    t = start_of(D0) + 97 * M
+    # porcje od końca okna nauki IF (D0+7): wcześniej okno trwa i modelu nie ma (K7-U3, przegląd k7a W1) – wtedy pierwsza porcja
+    # nadrabia doby 0–6 jednym przebiegiem, kolejne co 97 min (praca, doby, okno mediany, ciągi IF)
+    t = start_of(D0 + timedelta(days=7)) + 97 * M
     while t < end:
         runner.run(t)
         t += 97 * M
@@ -386,3 +388,62 @@ def test_cli_condition_replay_exit_codes(admin, cstore, base_cfg, pg, migrated_d
     assert service.main(["condition-replay", "--from", "2026-09-05T00:00:00+02:00"]) == 3
     monkeypatch.setenv("SITE_CONFIG", str(REPO / "config" / "nie-ma.yaml"))
     assert service.main(["condition-replay", "--from", "2026-09-05T00:00:00+02:00"]) == 2
+
+
+# --- wymiana łożyska (D12 [b], K7-U3, E5-k7a) -------------------------------------------------------------------------------
+
+def test_after_bearing_replacement_if_waits_for_the_window_and_threshold_events_close(admin, cstore, base_cfg):
+    """Po wymianie łożyska (doba D0 – stare łożysko, drgania 5 mm/s i 88 °C; od D0+1 nowe – 1,1 mm/s i 55 °C):
+    - okno nauki IF [D0+1, D0+31) jeszcze trwa – jedno zdarzenie Informacja z przyczyną i datami (nie „brak danych”), bez wyników IF;
+    - zdarzenia progów zamykają się histerezą (60 min pracy < 90 % progu ostrzeżenia), bez ręcznego zamykania;
+    - trend liczy tylko doby nowego łożyska (`trend_from`) – „za mało dób”, okno od D0+1."""
+    c = base_cfg.condition[PUMP]
+    c = replace(c, anomaly=replace(c.anomaly, train_from=D0 + timedelta(days=1), train_days=30), trend_from=D0 + timedelta(days=1))
+    cfg = replace(base_cfg, condition={PUMP: c})
+    seed(admin)
+    fill_pump(admin, D0, 3, vib_sql="CASE WHEN g < 1440 THEN 5.0 ELSE 1.1 END + 0.02 * sin(g / 7.0)",
+              temp_sql="CASE WHEN g < 1440 THEN 88 ELSE 55 END + 0.3 * sin(g / 11.0)")
+    end = start_of(D0 + timedelta(days=3))
+    ConditionRunner(cstore, cfg).run(end)
+    ConditionRunner(cstore, cfg).run(end + 10 * M)                      # drugi start – bez drugiego zdarzenia
+    info = admin.execute("SELECT category, severity, message, details FROM events WHERE kind = 'model_unavailable'").fetchall()
+    assert len(info) == 1
+    category, severity, message, details = info[0]
+    assert (category, severity) == ("data", "info")
+    assert "po wymianie łożyska – okno nauki 08.09.2026–07.10.2026; ocena odchylenia od 08.10.2026" in message
+    assert (details["reason"], details["train_from"], details["train_to"]) == ("window_open", "2026-09-08", "2026-10-08")
+    assert admin.execute("SELECT count(*) FROM anomaly_scores").fetchone()[0] == 0
+    for kind in ("vibration", "temperature"):
+        rows = admin.execute("SELECT severity, closed_at, details ->> 'close_reason' FROM events WHERE kind = %s", (kind,)).fetchall()
+        assert rows and all(r[1] is not None and r[2] == "below_hysteresis" for r in rows), (kind, rows)
+        assert any(r[0] == "critical" for r in rows), (kind, rows)
+        assert all(r[1] < start_of(D0 + timedelta(days=2)) for r in rows)          # zamknięte już pierwszej doby nowego łożyska
+    trend = admin.execute("SELECT local_day, status, reason, window_from FROM trend_daily WHERE local_day > %s ORDER BY 1",
+                          (D0,)).fetchall()
+    assert trend and all(r[1:] == ("no_trend", "too_few_days", D0 + timedelta(days=1)) for r in trend)
+    # okno nauki minęło, a minut w nim za mało (dane tylko z 2 dób) – Informacja zamknięta („zmiana przyczyny”), Ostrzeżenie
+    # o brakach danych (K0-U4) otwarte; bez tego Informacja „ocena od 08.10” zostałaby otwarta bez końca
+    fill_pump(admin, D0 + timedelta(days=31), 1)
+    ConditionRunner(cstore, cfg).run(start_of(D0 + timedelta(days=32)))
+    rows = admin.execute("SELECT severity, closed_at IS NOT NULL, details ->> 'close_reason', details ->> 'reason' FROM events "
+                         "WHERE kind = 'model_unavailable' ORDER BY opened_at").fetchall()
+    assert rows == [("info", True, "reason_changed", "window_open"), ("warning", False, None, None)]
+
+
+def test_if_waits_for_the_end_of_the_training_window_even_with_enough_minutes(admin, cstore, base_cfg):
+    """Przegląd k7a W1/W2: okno nauki [D0, D0+7) trwa – brak nauki, choć pokrycie wystarczy (dane w bazie wcześniej); jedna
+    Informacja; nauka zaraz po końcu okna (nie po dobie RETRAIN), zdarzenie zamknięte „model nauczony”."""
+    cfg = make_cfg(base_cfg)
+    seed(admin)
+    fill_pump(admin, D0, 8)
+    runner = ConditionRunner(cstore, cfg)
+    b = start_of(D0 + timedelta(days=7))
+    runner.run(b - 2 * 60 * M)
+    assert admin.execute("SELECT count(*) FROM anomaly_models").fetchone()[0] == 0
+    assert admin.execute("SELECT count(*) FROM anomaly_scores").fetchone()[0] == 0
+    assert admin.execute("SELECT severity, details ->> 'reason' FROM events WHERE kind = 'model_unavailable'").fetchall() == \
+        [("info", "window_open")]
+    runner.run(b + 5 * M)                                               # ten sam proces: ponowna próba po końcu okna
+    assert admin.execute("SELECT train_from, train_to FROM anomaly_models").fetchall() == [(D0, D0 + timedelta(days=7))]
+    assert admin.execute("SELECT closed_at IS NOT NULL, details ->> 'close_reason' FROM events "
+                         "WHERE kind = 'model_unavailable'").fetchall() == [(True, "model_trained")]
