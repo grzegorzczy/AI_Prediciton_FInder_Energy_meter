@@ -104,7 +104,8 @@ Testy: katalog `~/ai-predykcja-dev` (projekt `aip-test`, jeden przebieg naraz). 
 - **Nazwa kodu 166 (0xA6)** – do potwierdzenia przez Grzegorza z dokumentacji CODESYS `MB_ErrorCodes`; wpis w tabeli
   `docs/status-codes.md` i w collectorze razem, przy najbliższym restarcie collectora po k7c (K7b-U3).
 - **Restarty bazy testowej** (K7aR-U1): segfault rozszerzenia TimescaleDB 2.32.1 w procesie PostgreSQL (dziennik jądra 1.12,
-  2.12 ×2), dwa razy w migracji 019 na świeżej bazie testowej; produkcja bez restartu. Decyzja Grzegorza – `e5-k7b-report.md`.
+  2.12 ×2), dwa razy w migracji 019 na świeżej bazie testowej; produkcja bez restartu. Decyzja Grzegorza 3.12 – [a] + [b]: log bazy
+  testowej z datą przy każdym przebiegu (`2dfd605`), migracje etapu 6 na produkcję po ≥ 3 przebiegach bez segfaultu (`docs/decisions.md`).
 - **IF po wymianie łożyska:** 30 dób bez oceny odchylenia (progi i trend działają) – świadomy koszt D12 [b].
 
 ## Warunek zamknięcia
