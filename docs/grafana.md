@@ -33,6 +33,8 @@ oraz zakres czasu. Pionowe oznaczenia na wykresach to **okna testów i przerw** 
 - **„Trend drgań z minut pracy (ostatnie 90 dni)”** i **„Szacowana liczba dni … – historia”** mają własną oś czasu z danych:
   zawsze 90 dni od teraz, niezależnie od zakresu pulpitu, także po zaznaczeniu fragmentu wykresu myszą (wtedy Grafana pomija
   „czas względny” panelu – stąd zmiana).
+- Panele z osią X z danych (trend 90 dni, historia liczby dni, prognoza) nie pokazują okien danych; okna widać w tabeli
+  „Okna danych w zakresie” na pulpicie „Alarmy” i na wykresach czasu „Pompy” (K7aR-U3).
 - **„Wiersze na minutę w bazie”** (Stan i diagnostyka) liczy surowe pomiary, więc działa tylko dla zakresów do 24 h; przy
   dłuższym pokazuje „Panel tylko dla zakresów do 24 h – wybierz krótszy zakres”.
 - **„Odchylenie od stanu zdrowego”**: pusta siatka = brak minut pracy w zakresie (postój), nie błąd.
