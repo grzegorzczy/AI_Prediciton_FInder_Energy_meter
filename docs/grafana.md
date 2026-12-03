@@ -21,10 +21,22 @@ Grafana pokazuje dane, które zbieramy z PLC i licznika Finder 7M.24. Działa lo
 | **Stan i diagnostyka** | oś stanów łącza z PLC i licznika, kody błędów komunikacji, liczniki błędów, wiek danych, sekundy bez pomiaru, wiersze na minutę, temperatura i czas pracy licznika (mapa v2) | ręczne |
 | **Flota**, **Pompa** | wszystkie liczniki naraz (real i SYMULACJA); stan pompy, drgania z minut pracy (etap 3); na „Pompie” od etapu 5: **linie progów** drgań i temperatury, kafelki „Stan oceny” i „Szacowana liczba dni do przekroczenia progu”, trend drgań do progu z pasem, historia szacowanej liczby dni, odchylenie od stanu zdrowego (Isolation Forest) | 30 s / 1 min |
 | **Koszty i stany** (etap 4) | koszt zmienny energii netto dziś / wczoraj / 7 dób / miesiąc (doby lokalne), rozbicie na urządzenia, strefy, zmiany i składniki ceny, oś stanów maszyn (praca, bieg jałowy, strata, wyłączona, brak danych – szary), postoje w biegu jałowym, pobór poza pracą i moc bazowa, błędy licznika z linią 1 % (E2-PLC1), status cennika i kalendarza dni wolnych; wybór wielu liczników („All” = flota real + symulacja) | 1 min, domyślnie dziś |
-| **Alarmy** (etap 5) | zdarzenia oceny stanu maszyn i diagnostyki danych: kafelki otwartych zdarzeń wg poziomu, tabele otwartych (maszyna / dane osobno), historia przejść poziomów, zdarzenia zamknięte | 1 min, domyślnie 90 dni |
+| **Alarmy** (etap 5) | zdarzenia oceny stanu maszyn i diagnostyki danych: kafelki otwartych zdarzeń wg poziomu, tabele otwartych (maszyna / dane osobno), historia przejść poziomów, zdarzenia zamknięte, **okna danych w zakresie** (`data_windows`: rodzaj po polsku, np. „wymiana łożyska (symulacja)”, i czy wyłączone z oceny – E5-k7a) | 1 min, domyślnie 90 dni |
 
 U góry każdego dashboardu: wybór licznika (**Licznik**; kolejne liczniki z etapu 3 pojawią się tam same), linki do pozostałych dashboardów (zachowują czas i licznik)
 oraz zakres czasu. Pionowe oznaczenia na wykresach to **okna testów i przerw** (restart, zanik zasilania, testy, wdrożenia); najechanie kursorem pokazuje opis.
+
+**Odczyt oceny stanu (E5-k7a):**
+- **„Stan oceny”** podaje datę **obecnego poziomu** i w nawiasie początek zdarzenia, np. „Alarm: Trend drgań do progu od doby
+  29.11.2026 (zdarzenie od doby 19.11.2026)”. Zdarzenie eskaluje w miejscu (Ostrzeżenie → Alarm), więc data otwarcia to nie
+  chwila obecnego poziomu. Przy jednym przejściu – sama data, jak wcześniej.
+- **„Trend drgań z minut pracy (ostatnie 90 dni)”** i **„Szacowana liczba dni … – historia”** mają własną oś czasu z danych:
+  zawsze 90 dni od teraz, niezależnie od zakresu pulpitu, także po zaznaczeniu fragmentu wykresu myszą (wtedy Grafana pomija
+  „czas względny” panelu – stąd zmiana).
+- **„Wiersze na minutę w bazie”** (Stan i diagnostyka) liczy surowe pomiary, więc działa tylko dla zakresów do 24 h; przy
+  dłuższym pokazuje „Panel tylko dla zakresów do 24 h – wybierz krótszy zakres”.
+- **„Odchylenie od stanu zdrowego”**: pusta siatka = brak minut pracy w zakresie (postój), nie błąd.
+- **„Wiek ostatniego odczytu”**: pomarańczowy od 10 s, czerwony od 60 s; brak odczytu od ponad 1 h – czerwony napis.
 
 ## Co znaczą kolory i stany
 
@@ -99,4 +111,7 @@ bez niego uruchamiaj go w obrazie testów: `docker run --rm -v "$PWD":/repo -w /
 - Źródło danych: PostgreSQL/TimescaleDB jako rola **`app_reader`** (tylko odczyt, limit czasu zapytania 10 s, pula 5 + 2 połączenia). Zapis przez Grafanę jest niemożliwy (testowane).
 - Zapytania dla długich zakresów czytają agregaty (`energy_1m`, `energy_1h`) i widoki, nie surową tabelę. Przyrost licznika w panelach minutowych liczą zapytania sami (dawny widok `energy_1m_calc` na roku danych trwał kilkanaście sekund; od E4-k6 zastąpiony funkcją `energy_1m_calc_range`, patrz `docs/data-model.md`).
 - Okna testów i przerw: tabela `data_windows` (migracja `004`); nowe okno dopisuje się nową migracją.
+- Kontrola paneli na produkcji: `python3 tests/grafana/prod_panels.py` (z katalogu repo na IPC) – wykonuje zapytania wszystkich
+  paneli jak Grafana; wynik: liczba zapytań, błędów i ostrzeżeń „panel bez wierszy”. Panele puste z natury (np. zdarzenia
+  zamknięte w zakresie, postoje, panele tylko do 24 h, agregaty godzinowe przy zakresie < 1 h) są na liście wyjątków z powodem.
 - Kopie zapasowe i odtwarzanie: etap 7. Wersja obrazu i operacje: `docs/ops/jumo-ipc-setup.md`.

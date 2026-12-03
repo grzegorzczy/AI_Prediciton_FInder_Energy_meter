@@ -431,20 +431,39 @@ ACL (K1-D2): collector pisze tylko do `zaklad1/linia1/+/+`, symulator tylko do `
 Bez tych dat symulator kończy się kodem 2 z komunikatem, co ustawić.
 
 **Okna symulatora w `data_windows` (E3-k4).** Każde okno to nowa migracja z `INSERT` (jak 005/006/010/011), granice z bazy:
-- `sim_reset` – wymiana łożyska (K2R-D2): start = chwila, od której obowiązuje nowa `bearing_installed_at` we wdrożonym configu
-  (pierwszy wiersz `vibration_rms` pompy po odtworzeniu kontenera symulatora), koniec = start + 1 min, `exclude_from_analytics = TRUE`
-  (etap 5 dzieli trend drgań na tej granicy);
+- `sim_reset` – wymiana łożyska (K2R-D2, K7-U4): okno = **tylko luka restartu** – start = ostatni wiersz `vibration_rms` pompy
+  przed zatrzymaniem symulatora (stare łożysko), koniec = pierwszy wiersz po odtworzeniu kontenera (nowa `bearing_installed_at`),
+  `exclude_from_analytics = TRUE`. Minuty po wymianie **nie** są wyłączone (to dane nowego łożyska). Trend drgań dzieli okno sam:
+  liczy doby od pierwszej pełnej doby lokalnej po `bearing_installed_at` (`trend_from`, D12 [b]);
 - `sim_backfill` – wgrywanie historii (k5): od początku do końca wgrywania; `exclude_from_analytics = FALSE` (tylko adnotacja
   o nietypowym obciążeniu komputera, K4-U3), chyba że w tym czasie zginą dane prawdziwe – wtedy osobne okno jak przy przerwach.
 
 ```sql
 -- 0NN_data_windows_sim_reset.sql (szablon; granice wpisać z bazy)
 INSERT INTO data_windows (start_time, end_time, kind, description, exclude_from_analytics) VALUES
-    ('<start>+00', '<start + 1 min>+00', 'sim_reset', 'Wymiana łożyska pompy symulatora (nowa bearing_installed_at)', TRUE);
+    ('<ostatni wiersz przed>+00', '<pierwszy wiersz po>+00', 'sim_reset',
+     'Wymiana łożyska (symulacja): nowa bearing_installed_at; wyłączona tylko luka restartu symulatora', TRUE);
 -- 0NN_data_windows_sim_backfill.sql
 INSERT INTO data_windows (start_time, end_time, kind, description, exclude_from_analytics) VALUES
     ('<początek>+00', '<koniec>+00', 'sim_backfill', 'Wgrywanie historii symulatora (obciążenie komputera)', FALSE);
 ```
+
+**Wymiana łożyska symulatora – procedura (D12 [b], E5-k7b).** Po zrzutach Alarmu krytycznego, poza pracą pompy (pn–pt po
+22:00, K7-U2); PLC i dane prawdziwe bez zmian, liczniki energii nietknięte (K2R-D2):
+1. `config/devices.yaml` (commit w repo): `bearing_installed_at` = chwila wymiany (UTC, pełna minuta, w przyszłości o kilka minut)
+   i **`anomaly.train_from` = pierwsza pełna doba lokalna po wymianie** (walidacja odrzuca okno sprzed tej doby, także dobę
+   montażu w ciągu doby – są w niej minuty starego łożyska; K7-U3 –
+   „ręczna decyzja = zmiana `train_from` w configu”). `python -m analytics.config --check` na kopii testowej.
+2. `git pull --ff-only`, potem odtworzenie `simulator` i `analytics` (config czytany przy starcie, R-1).
+3. Luka restartu: `sh docs/ops/sim-fill-gaps.sh --from <ostatni wiersz przed> --to <teraz>` (agregaty odświeżane przez skrypt).
+4. Migracja `0NN_data_windows_sim_reset.sql` z granicami z bazy (szablon niżej).
+5. Oczekiwane: drgania ok. 1,1 mm/s; zdarzenia drgań i temperatury zamykają się histerezą po 60 min pracy (< 1,62 mm/s,
+   < 63 °C), powód `below_hysteresis`; trend „brak trendu: za mało dób” przez 7 dób pracy; IF – jedno zdarzenie Informacja
+   (diagnostyka danych, fioletowe) „uczenie modelu … po wymianie łożyska – okno nauki <od>–<do>”; do końca okna bez nauki,
+   zaraz po jego końcu model uczy się sam (D5: „po wymianie + 30 dób”) i zdarzenie się zamyka („model nauczony”). Gdy minut
+   w oknie za mało – Informacja zamknięta („zmiana przyczyny”), Ostrzeżenie o brakach danych (K0-U4).
+6. Nie uruchamiać `condition-replay` z `--overwrite-live` dla dób sprzed wymiany bez potrzeby: liczy się nowym configiem
+   (doby starego łożyska trendem jak wtedy, ale IF – nowym oknem nauki).
 
 **Pamięć sum dobowych (K2R-D3).** Plik `/var/lib/simulator/energy-days.json` w wolumenie `aip_simulator_data` (jedyne miejsce
 zapisu, kontener `read_only`): sumy W·s każdej doby od kotwicy dla czterech liczników. Przyspiesza start (bez pliku liczniki
@@ -488,9 +507,11 @@ pełna minuta, z logu symulatora; polecenia z `/home/jumo/ai-predykcja`):
    `--from <bearing_installed_at> --to <T0> --devices pump`. Przerwane wgranie wznawia się **tym samym poleceniem** (pełne
    minuty są pomijane po sprawdzeniu w bazie).
 5. **Uzupełnienie luk** dla całego zakresu: to samo polecenie z `--fill-gaps` (liczniki od `meter_anchor` do `T0`, pompa
-   od `bearing_installed_at`). Kod 0 = brakujących minut 0; 1 = zostały luki (lista w logu, powtórzyć).
+   od `bearing_installed_at`). Kod 0 = brakujących minut 0; 1 = zostały luki (lista w logu, powtórzyć). Od E5-k7a przez skrypt
+   z `--no-refresh` (kompresja wstrzymana, odświeżenie w kroku 7): `sh docs/ops/sim-fill-gaps.sh --from … --to … --no-refresh`.
 6. **Włączenie kompresji** (jak w kroku 2, `scheduled => true`).
-7. **Odświeżenie agregatów** kontem administratora – narzędzie wypisuje na końcu gotowe polecenia (kolejność: `energy_1m`,
+7. **Odświeżenie agregatów** kontem administratora (przy uzupełnianiu luk poza nocnym wgrywaniem robi to sam
+   `sim-fill-gaps.sh` – niżej) – narzędzie wypisuje na końcu gotowe polecenia (kolejność: `energy_1m`,
    `energy_ext_1m` → `energy_1h`, `energy_ext_1h` → `pump_1m`):
    ```bash
    docker compose exec -T timescaledb sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
@@ -498,6 +519,30 @@ pełna minuta, z logu symulatora; polecenia z `/home/jumo/ai-predykcja`):
    SQL
    ```
 8. **Okno `sim_backfill`** (szablon wyżej) z granicami pierwszego i ostatniego uruchomienia z logów narzędzia.
+
+### Uzupełnianie luk jednym poleceniem: `docs/ops/sim-fill-gaps.sh` (E5-k7a, K5R-U1)
+
+Po każdym restarcie symulatora (wdrożenie, wymiana łożyska) – zamiast narzędzia i ręcznych `CALL`:
+```bash
+sh docs/ops/sim-fill-gaps.sh --from 2026-12-15T21:30:00Z --to 2026-12-15T21:45:00Z [--devices pump] [--no-refresh]
+```
+1. Uruchamia `simulator.backfill --fill-gaps` (konto `app_reader`, jak wyżej).
+2. Przy kodzie 0 wykonuje odświeżenie agregatów **w kontenerze bazy** kontem administratora (bez czytania `.env`) – wyłącznie
+   linie `CALL refresh_continuous_aggregate('<widok>', '<chwila>', '<chwila>');` z wyniku narzędzia, dla widoków
+   `energy_1m`, `energy_ext_1m`, `energy_1h`, `energy_ext_1h`, `pump_1m` (K7-U1). Każda inna linia po znaczniku = błąd,
+   **nic nie jest wykonane**.
+3. Dla zakresów ≤ 2 doby sprawdza, że w `pump_1m` / `energy_1m` nie brakuje minut urządzeń sim.
+
+Kody wyjścia: 0 – gotowe; 1 – narzędzie zakończone błędem (np. zostały luki); 2 – błąd argumentów; 3 – nieoczekiwana linia
+w poleceniach odświeżenia (nic nie wykonane); 4 – błąd odświeżenia; 5 – po odświeżeniu brakuje minut. Test:
+`sh tests/ops/fill-gaps-test.sh` (projekt `aip-test`). `--no-refresh` – tylko narzędzie (nocne wgrywanie pod strażnikiem).
+
+### Pamięć kontenerów: `docs/ops/mem-anon.sh` (E5-k7a)
+
+`sh docs/ops/mem-anon.sh` – dla każdego kontenera `aip-*`: `anon` (pamięć anonimowa z `memory.stat`, bez pamięci podręcznej)
+/ `memory.max`, `oom_kill`, informacyjnie `shmem` (bufory PostgreSQL) i `memory.peak`. Kryterium (zasada 2, review k6c):
+`anon` ≤ 80 % limitu i `oom_kill` = 0 → kod 0. Bez `sudo`; gdy plik cgroup jest nieczytelny – kod 3 i polecenie do wykonania
+(K7-U6). Kontenery JUMO smartWARE pomijane (tylko prefiks `aip-`).
 
 ### Strażnik nocnego wgrywania (E3-k7, K7-U1)
 

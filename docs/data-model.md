@@ -270,6 +270,10 @@ scikit-learn i numpy (K1R-U4, W2 review k3); PK `(device_id, model_version)`, FK
 `anomaly_scores`; usługa tylko dopisuje (nowa wersja = nowy wiersz). Kolumny: zakres nauki `[train_from, train_to)`,
 `train_minutes`, `expected_minutes` (K0-U4: pokrycie < 90 % – IF wyłączony), `features`, `quantile`, `threshold`, `n_estimators`,
 `random_state`, `sklearn_version`, `config_version`.
+Gdy okno nauki jeszcze trwa (np. po wymianie łożyska nowe `train_from`, D12 [b]) – usługa nie uczy modelu (także przy
+wystarczającym pokryciu), w `events` jedno zdarzenie `model_unavailable` z poziomem Informacja i `details.reason = window_open`,
+`train_from`, `train_to` (K7-U3); zaraz po końcu okna uczy model sama i zamyka zdarzenie (`model_trained`). Zmiana przyczyny
+albo okna – stare zdarzenie zamknięte (`reason_changed`), nowe otwarte.
 
 ### `trend_daily` (019)
 
@@ -280,7 +284,7 @@ odpowiedź 1). PK `(device_id, metric, local_day)`.
 | --- | --- |
 | metric, target | wielkość (`vibration`) i próg (np. 4,5 mm/s) |
 | day_median, eval_minutes | mediana doby z minut do oceny, ich liczba (NULL / 0: doba bez pracy) |
-| window_from, window_days | okno: ostatnie 14 dób pracy |
+| window_from, window_days | okno: ostatnie 14 dób pracy, **nie wcześniej niż `trend_from`** – pierwsza pełna doba lokalna po `bearing_installed_at` (D12 [b], E5-k7a: po wymianie łożyska doby starego łożyska nie wchodzą do dopasowania; przez pierwsze 7 dób pracy `no_trend` / `too_few_days`) |
 | slope_per_day, r2, fitted | dopasowanie `ln(mediana)` liniowo |
 | days_to_target, days_lower, days_upper | wynik i przedział 80 % (bootstrap reszt); `days_lower` – pesymistycznie (Alarm D6), zawsze skończona i ≥ 0 (CHECK `trend_daily_lower`, K2R-U2); `days_upper` = `Infinity`, gdy część losowań nie ma wzrostu (przedział otwarty z góry) |
 | interval_floor_applied | przedział poszerzony do ± max(10 % liczby dni, 1 doba) (P5) |

@@ -1,0 +1,103 @@
+# Etap 5 – anomalie i alarmy: progi, Isolation Forest, trend do progu, zdarzenia
+
+Stan: **SZKIC (E5-k7a, 2.12.2026)** – wersja ostateczna w k7b, po Alarmie krytycznym na żywo (ok. 12–15.12) i wymianie łożyska
+symulatora (D12 [b]). Plan i przebieg: `docs/handoff/e5-decyzje.md`, `e5-k0-plan.md` … `e5-k7-plan.md` (z review).
+Decyzje: [`docs/decisions.md`](../decisions.md) (sekcja etapu 5). Eksploatacja: [`docs/ops/jumo-ipc-setup.md`](../ops/jumo-ipc-setup.md),
+Grafana: [`docs/grafana.md`](../grafana.md), model danych: [`docs/data-model.md`](../data-model.md).
+
+Zasada 8: wykrywanie anomalii to **„odchylenie od stanu zdrowego”**, a prognoza to **„szacowana liczba dni (kalendarzowych)
+do przekroczenia progu”** z przedziałem niepewności – nie „przewidywanie awarii”.
+
+## Cel i „gotowe, gdy” (docs/plan.md)
+
+| Cel | Gotowe, gdy | Stan |
+| --- | --- | --- |
+| Progi, Isolation Forest, trend do progu, alarmy | **Alarm pojawia się przed czerwonym progiem na danych symulatora** | Pkt 1 (przebieg wsteczny): Alarm z trendu **29.11.2026** – 15,3 dnia (13,8–16,8) → ok. 14.12; drgania wtedy ok. 3,5 mm/s < 4,5. Pkt 2 (na żywo): Alarm przy 3,65 mm/s – [zrzut 03](../images/etap5/03-pompa-7d-kryterium.png); Alarm krytyczny – **k7b**. Pkt 3 (testy syntetyczne) – pełne zestawy 0 failed. Wyprzedzenie i trafienie przedziału – **k7b** (K7-U5) |
+
+## Co powstało
+
+- **Config** (`config/devices.yaml`, blok `condition` pompy `sim_pump_p101`; `config/site.yaml`, `data_diagnostics`): progi
+  ISO 10816-1 kl. I (1,8 / 4,5 mm/s), temperatura 70 / 85 °C, okna oceny, trend, IF, histereza – walidacja przy starcie (k1).
+- **Baza:** migracja 019 (`anomaly_models`, `anomaly_scores` – hypertable z kompresją i retencją, `trend_daily`, `events`,
+  `condition_state`, uprawnienia `app_analytics`), 020 (okno wdrożenia) (k2, k5).
+- **Silnik oceny** (funkcje czyste, k3): minuty do oceny (bez rozgrzewania 30 min), mediana 15 min, poziomy D6, histereza D7,
+  trend (log-liniowy, bootstrap, P5), Isolation Forest (deterministyczny), diagnostyka danych (PLC, błędy licznika, bieg jałowy).
+- **Usługa `analytics`** (256 MiB, k4): ocena co 5 min, trend raz na dobę, przebieg wsteczny `replay` (ta sama ścieżka co pętla).
+- **Wdrożenie i przebieg wsteczny od 5.09** (k5, 2.12.2026, 6 min, bez powrotu).
+- **Grafana** (k6–k7a): pulpit „Alarmy” (kafelki wg poziomu, diagnostyka danych fioletowa, historia przejść, zamknięte, okna danych),
+  na „Pompie” – linie progów, „Stan oceny” z datą obecnego poziomu, kafelek i trend dni do progu z pasem, historia dni (oś 90 dni
+  niezależna od zakresu), odchylenie od stanu zdrowego; kafelki etapów 2–3 barwione progami (k6c).
+- **Ops** (k7a): `docs/ops/sim-fill-gaps.sh` (luki symulatora + odświeżenie agregatów jednym poleceniem, K5R-U1 / K7-U1),
+  `docs/ops/mem-anon.sh` (pamięć `anon` / `oom_kill`), `tests/grafana/prod_panels.py` z ostrzeżeniem o pustych panelach.
+- **Wymiana łożyska** (D12 [b]): kod i testy w k7a (`trend_from`, zdarzenie „uczenie modelu po wymianie łożyska”), wykonanie w k7b.
+
+## Konwencje
+
+Polecenia wykonujesz na IPC: `ssh jumo@jumo-ipc` (Tailscale), potem `cd ~/ai-predykcja`. SQL:
+`docker exec aip-timescaledb psql -U postgres -d energy -c "<SQL>"` (bez hasła, bez dotykania `.env`).
+Testy: katalog `~/ai-predykcja-dev` (projekt `aip-test`, jeden przebieg naraz). Grafana: `http://jumo-ipc:3000`.
+
+## Checklista akceptacji (szkic – kolumna „Stan” uzupełniana w k7b)
+
+| # | Krok (polecenie) | Oczekiwane | Stan |
+| --- | --- | --- | --- |
+| 1 | `docker compose ps` | 7 kontenerów Up (healthy), bez restartów | k7b |
+| 2 | `sh docs/ops/mem-anon.sh` | każdy kontener `anon` ≤ 80 % limitu, `oom_kill` = 0, kod 0 | 2.12 23:41 (k7a): OK – najwyżej analytics 81/256 MiB (31,8 %), Grafana 146/512 (28,5 %); `oom_kill` 0 wszędzie |
+| 3 | `grep -n "norm:\|warn_mm_s\|crit_mm_s\|warn_c\|crit_c" config/devices.yaml` | ISO 10816-1 kl. I; 1,8 / 4,5 mm/s; 70 / 85 °C | k7b |
+| 4 | **Kryterium pkt 1:** `SELECT kind, severity, opened_at, closed_at, details->'transitions' FROM events WHERE device_id = 'sim_pump_p101' AND category = 'machine' ORDER BY opened_at` | Ostrzeżenie z drgań 20.10 10:02; trend: Ostrzeżenie (doba 19.11) → Alarm (doba 29.11); Alarm krytyczny `<data k7b>`; wyprzedzenie `<N>` dób | k7b (K7-U5: pierwsza mediana 15 min ≥ 4,5 vs przedziały z 29.11 i 1.12) |
+| 5 | **Kryterium pkt 2:** zrzuty | 03 – Alarm przy 3,65 mm/s; 12–13 – Alarm krytyczny | 03 OK; 12–13 k7b |
+| 6 | **Kryterium pkt 3:** `cd ~/ai-predykcja-dev && sh tests/run-tests.sh tests/analytics` | 0 failed (brak danych i błąd komunikacji bez anomalii, brak trendu przy płaskich danych, histereza, wymiana łożyska) | k7a: wynik w `e5-k7a-report.md`; k7b ponownie |
+| 7 | Zasada 8: `sh tests/run-tests.sh tests/grafana/test_grafana_alarms.py -k visible_texts` | passed; na „Pompie” tytuł „Szacowana liczba dni (kalendarzowych) do przekroczenia progu” | k7b |
+| 8 | Grafana → „Alarmy”, 90 dni | diagnostyka danych (np. `plc_offline`, `model_unavailable`) fioletowa, nigdy czerwona; zdarzenia z przebiegu wstecznego oznaczone | zrzuty 01–02 OK; k7b |
+| 9 | `SELECT device_id, kind, count(*) FROM events WHERE closed_at IS NULL GROUP BY 1, 2 HAVING count(*) > 1` | 0 wierszy (jedno otwarte zdarzenie na urządzenie × rodzaj) | k7b |
+| 10 | `SELECT privilege_type, count(*) FROM information_schema.role_table_grants WHERE grantee = 'app_reader' GROUP BY 1` | tylko `SELECT` (Grafana i czat tylko czytają) | k7b |
+| 11 | `SELECT model_version, train_from, train_to, train_minutes, expected_minutes, round(threshold::numeric, 4) FROM anomaly_models ORDER BY created_at` | model 5.09–4.10 (k5); po wymianie łożyska (k7b) – nowy dopiero po końcu nowego okna nauki | k7b |
+| 12 | `sh docs/ops/sim-fill-gaps.sh --from <teraz − 15 min> --to <teraz − 5 min>` (pełne minuty UTC, np. `2026-12-15T09:00:00Z`) | kod 0, „brakujących minut … 0”, „odświeżono w N s” | k7a: test `fill-gaps-test.sh` na `aip-test`; produkcja – k7b (luka restartu przy wymianie łożyska) |
+| 13 | `docker images \| grep pre-e5k5` | pusto | 2.12 (k7a): OK – usunięte 136 + 137 MB |
+| 14 | D12 [b]: `SELECT kind, closed_at, details->>'close_reason' FROM events WHERE kind IN ('vibration','temperature')` i okno `sim_reset` w `data_windows` | po wymianie: zdarzenia drgań i temperatury zamknięte (`below_hysteresis`), drgania ok. 1,1 mm/s, okno „wymiana łożyska (symulacja)” na „Alarmach” i „Pompie”, Informacja „uczenie modelu … okno nauki <od>–<do>” | k7b |
+
+## Wyniki kroków
+
+| Krok | Co | Wynik (review) |
+| --- | --- | --- |
+| k0 | Plan etapu, decyzje D1–D12 | OK z uwagami K0-U1…U5 (eskalacja w zdarzeniu, histereza trendu, dni kalendarzowe, pokrycie nauki IF) |
+| k1 | Config oceny stanu, `data_diagnostics` | OK; wersja wyników energii bez zmian |
+| k2 | Migracja 019 | OK; pełny zestaw 1060 passed / 0 failed |
+| k3 | Silnik oceny (funkcje czyste) | OK; K3R-U3 – IF potwierdza dryf, nie wyprzedza |
+| k4 | Usługa `analytics`, `replay` | OK; 256 MiB (D9) |
+| k5 | Wdrożenie i przebieg wsteczny od 5.09 | wdrożone 2.12 (6 min, bez powrotu); Ostrzeżenie z drgań 20.10, z trendu 19.11, Alarm z trendu 29.11 |
+| k6, k6b, k6c | Grafana: „Alarmy”, „Pompa”, poprawki wizualne V1–V4, kolory z progów | przyjęte; zrzuty 01–08, 21 |
+| k7a | S1–S4, `sim-fill-gaps.sh`, `mem-anon.sh`, porządki, dokumentacja, kod wymiany łożyska | `e5-k7a-report.md` |
+| k7b | Alarm krytyczny na żywo, liczby kryterium, wymiana łożyska, checklista | – |
+
+## Zrzuty ekranu (docs/images/etap5)
+
+- k6: „Alarmy” 90 dni – otwarte [01](../images/etap5/01-alarmy-90d-otwarte.png) i historia [02](../images/etap5/02-alarmy-90d-historia.png);
+  „Pompa” 7 dni – kryterium pkt 2 [03](../images/etap5/03-pompa-7d-kryterium.png), trend do progu [04](../images/etap5/04-pompa-trend-do-progu.png),
+  90 dni – odchylenie [05](../images/etap5/05-pompa-90d-odchylenie.png), temperatura i drgania [06](../images/etap5/06-pompa-7d-temperatura-drgania.png).
+- k6c: kafelki Przeglądu [07](../images/etap5/07-przeglad-kafelki-po-poprawce.png), jakość – poza pasmem [08](../images/etap5/08-jakosc-poza-pasmem-po-poprawce.png).
+- Przegląd wizualny 2 (S3): [21](../images/etap5/21-diagnostyka-wiersze-na-minute-brak-danych.png).
+- k7a (do zrobienia przez Grzegorza): 09 „Stan oceny” z datą poziomu, 10 trend 90 dni przy zakresie zaznaczonym myszą, 11 „Wiersze na minutę” przy 7 dniach.
+- k7b: 12–13 Alarm krytyczny, zrzut po wymianie łożyska (K7-U4).
+
+## Typowe problemy
+
+- **Zakres bezwzględny wyłącza „czas względny” panelu** (S2/S4, wcześniej K7C-V1 w etapie 3): po zaznaczeniu fragmentu wykresu
+  myszą albo z linku z datami Grafana pomija `timeFrom` panelu. Panele „ostatnie 90 dni” mają więc własną oś z danych.
+- **Pole X panelu „trend”** bierze `min` / `max` / `axisSoft*` z ustawień domyślnych – granice wartości tylko w nadpisaniach serii (k6b V1).
+- **Kafelek zielony mimo wartości** – `color.mode = palette-classic` pomija progi (k6b V2, k6c).
+- **„Brak danych” na „Wierszach na minutę”** przy zakresie > 24 h – zamierzone (zapytanie po surowych pomiarach), teraz z opisem.
+- **Po wdrożeniu Grafany** – przeładuj kartę **Ctrl+F5**.
+- **Miara pamięci:** `docker stats` i `memory.peak` liczą pamięć podręczną plików (Grafana „512/512 MiB” to cache), stąd kryterium `anon`.
+
+## Otwarte kwestie (szkic)
+
+- **K6c-U2:** „Epizody błędu licznika dziś” dla Findera stale pomarańczowe przy chronicznym E2-PLC1 – do rozważenia w etapie 7 (diagnoza RS485).
+- **Norma pomp ISO 10816-7** i progi z DTR – dla prawdziwej pompy w etapie 7.
+- **Potwierdzanie zdarzeń (`ack`)** – etap 6/7 (wymaga zapisu, Grafana tylko czyta).
+- **IF po wymianie łożyska:** 30 dób bez oceny odchylenia (progi i trend działają) – świadomy koszt D12 [b].
+
+## Warunek zamknięcia
+
+Punkty checklisty sprawdzone przez Claude Code na produkcji i `aip-test` (k7b), zrzuty 09–13 Grzegorza, liczby kryterium pkt 1
+(K7-U5), wymiana łożyska wykonana i sprawdzona (D12 [b]); akceptacja Grzegorza → `docs/plan.md` – etap 5 „Zakończony”.

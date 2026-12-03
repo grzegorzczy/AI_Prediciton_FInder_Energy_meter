@@ -32,5 +32,5 @@ przeszedł checklistę `docs/stages/etap-N.md` na sprzęcie.
 | 2 | Zakończony 26.11.2026 (checklista `docs/stages/etap-2.md` zaakceptowana przez Grzegorza) |
 | 3 | Zakończony 29.11.2026 (checklista `docs/stages/etap-3.md` zaakceptowana przez Grzegorza) |
 | 4 | Zakończony 2.12.2026 (kryterium: koszt 25.11 = 504,3412 zł – trzy przeliczenia: aplikacja vs CSV, architekt, pulpit; checklista `docs/stages/etap-4.md` zaakceptowana przez Grzegorza) |
-| 5 | W toku (k1–k4 zakończone, k5 – wdrożenie na produkcję 2.12.2026) |
+| 5 | W toku – zamknięcie (k7): k0–k6c zakończone (wdrożenie 2.12.2026, przebieg wsteczny: Alarm z trendu 29.11 przed progiem 4,5 mm/s); k7a – poprawki S1–S4, `sim-fill-gaps.sh`, pamięć `anon`, szkic `docs/stages/etap-5.md`; k7b – Alarm krytyczny na żywo (ok. 12–15.12), liczby kryterium, wymiana łożyska (D12 [b]), checklista |
 | 6–7 | Nie rozpoczęte |

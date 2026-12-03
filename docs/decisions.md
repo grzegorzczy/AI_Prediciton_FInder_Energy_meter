@@ -1,6 +1,6 @@
 # Decyzje projektowe (rejestr)
 
-Pierwsza wersja: 1.12.2026, zamknięcie etapu 4. Zapisy szczegółowe i uzasadnienia: `docs/handoff/` (plan, raport i review
+Pierwsza wersja: 1.12.2026, zamknięcie etapu 4; etap 5 dopisany 2.12.2026 (E5-k7a). Zapisy szczegółowe i uzasadnienia: `docs/handoff/` (plan, raport i review
 każdego kroku), decyzje etapu 4: `docs/handoff/e4-decyzje.md`. Tu – stan obowiązujący, w skrócie, z odnośnikiem do źródła.
 Zmiana decyzji = nowy wpis z datą (starych nie kasujemy, oznaczamy jako zastąpione).
 
@@ -23,6 +23,32 @@ Zmiana decyzji = nowy wpis z datą (starych nie kasujemy, oznaczamy jako zastąp
 | D13 | Rola **`app_analytics`**: SELECT na pomiarach, agregatach, `devices`, `data_windows`; zapis tylko do tabel analityki. `energy_state_1m`: kompresja po 14 dniach, retencja 1 rok; `energy_daily` bez retencji. Kontener 128 MiB | e4-decyzje |
 | D14 | Rejestry Findera o podwyższonej rozdzielczości – odłożone (etap 7 albo wcale) | e4-decyzje |
 | D15 | Grafana „Koszty i stany”: kafelki dób lokalnych, rozbicia, oś stanów (brak danych szary), bieg jałowy, poza pracą, błędy licznika z linią 1 %, status cennika; zakres paneli [od, do) (bez podwójnej minuty granicznej) | e4-decyzje, e4-k5 |
+
+## Ocena stanu maszyn, anomalie i alarmy (etap 5)
+
+Źródło: `docs/handoff/e5-decyzje.md` (decyzje Grzegorza 1.12.2026), plany, raporty i review `e5-k0` … `e5-k7`. Wartości
+w `config/devices.yaml` (blok `condition` pompy) i `config/site.yaml` (`data_diagnostics`), nie w kodzie.
+
+| Id | Decyzja | Źródło |
+| --- | --- | --- |
+| D1 | Progi drgań wg **ISO 10816-1 (ISO 20816-1), klasa I** (maszyny do ok. 15 kW): **Ostrzeżenie 1,8**, **Alarm krytyczny 4,5 mm/s RMS**; pole `norm` przy urządzeniu. Norma pomp ISO 10816-7 – do sprawdzenia w etapie 7 dla prawdziwej pompy | e5-decyzje |
+| D2 | Temperatura łożyska: **Ostrzeżenie 70 °C, Alarm krytyczny 85 °C** (dla prawdziwej maszyny – z DTR producenta) | e5-decyzje |
+| D3 | Do oceny tylko **minuty pracy** z `pump_1m` (wszystkie próbki obrotów > 0), bez pierwszych 30 min po starcie; luka > 31 min w pracy = nowy start. Brak danych ≠ zero ≠ postój; błąd komunikacji ≠ anomalia maszyny | e5-decyzje, e5-k3 |
+| D4 | **Trend do progu:** dobowa mediana drgań z minut do oceny, ostatnie 14 dób pracy, regresja liniowa logarytmu, przedział 80 % z bootstrapu reszt, poszerzony do ± max(10 %, 1 doba) (P5). Wynik: **„szacowana liczba dni (kalendarzowych) do przekroczenia progu 4,5 mm/s: N (od A do B)”**; bez wyniku („brak trendu”) przy nachyleniu ≤ 0, < 7 dobach pracy albo R² < progu (zasada 8) | e5-decyzje, P5, K0-U2/U3 |
+| D5 | **Isolation Forest** = „odchylenie od stanu zdrowego” (nie diagnoza): cechy drgania, temperatura, prąd, przepływ, obroty (mediana 15 min); nauka na **pierwszych 30 dobach po montażu łożyska**, próg = kwantyl 99,5 % wyników nauki; model deterministyczny, bez pliku, wersja = skrót configu i bibliotek. Za mało minut w oknie (< 90 %) – model niedostępny, zdarzenie diagnostyki danych (K0-U4) | e5-decyzje, K0-U4, K1R-U4 |
+| D6 | Poziomy: **Informacja** – IF poza progiem ≥ 60 min pracy; **Ostrzeżenie** – mediana 15 min ≥ 1,8 mm/s albo ≥ 70 °C albo górna granica dni ≤ 30; **Alarm** – dolna granica dni ≤ 14; **Alarm krytyczny** – mediana 15 min ≥ 4,5 mm/s albo ≥ 85 °C | e5-decyzje |
+| D7 | Cykl zdarzenia w `events`: jedno otwarte na urządzenie × rodzaj, eskalacja w tym samym zdarzeniu (przejścia w `details.transitions`), **zamknięcie z histerezą** (< 90 % progu ostrzeżenia przez 60 min pracy; trend – 2 doby „czyste”, K0-U2); potwierdzanie (`ack`) – etap 6/7 | e5-decyzje, K0-U1, K0-U2 |
+| D8 | Liczy usługa **`analytics`** (bez nowego kontenera, bez Grafana Alerting): ocena co 5 min, trend raz na dobę i po starcie; jedna ścieżka kodu dla pętli i **przebiegu wstecznego** (`replay`, K2R-U1: odmawia nadpisania wyników na żywo bez flagi, nie rusza potwierdzonych zdarzeń) | e5-decyzje, K2R-U1 |
+| D9 | `aip-analytics` **256 MiB** (scikit-learn, nauka ok. 30 tys. minut) – decyzja Grzegorza po pomiarze | e5-decyzje, e5-k4 |
+| D10 | **Diagnostyka danych** osobno od stanu maszyny (kategoria `data`, kolor fioletowy, nigdy czerwony – K6-U3): PLC bez wierszy > 5 min, błędy licznika > 1 % doby, bieg jałowy > 30 min w pracy (Informacja), model IF niedostępny | e5-decyzje, K6-U3 |
+| D11 | Grafana: pulpit **„Alarmy”** i ocena stanu na „Pompie” (linie progów, „Stan oceny”, trend z pasem niepewności, historia dni do progu, odchylenie IF); po przekroczeniu progu kafelek dni pokazuje „próg 4,5 mm/s przekroczony”, nie „brak trendu” (K6-U1); test słów zakazanych na tekstach widocznych (K6-U2); zdarzenia z przebiegu wstecznego oznaczone (K6-U3) | e5-decyzje, e5-k6 |
+| **D12** | **Po przekroczeniu 4,5 mm/s – wariant [b]: symulowana wymiana łożyska** (decyzja Grzegorza 2.12.2026), po zrzutach Alarmu krytycznego, poza pracą pompy (K7-U2). Nowa `bearing_installed_at` i **ręcznie nowe `anomaly.train_from`** (nie wcześniej niż pierwsza pełna doba lokalna po montażu; ręczna decyzja = zmiana `train_from` w configu; automatyczna nauka po zapełnieniu okna zgodna z D5 – K7-U3). Do końca okna nauki bez nauki i jedno zdarzenie Informacja „uczenie modelu … po wymianie łożyska – okno nauki <od>–<do>” (diagnostyka danych). Trend liczy doby od pierwszej pełnej doby lokalnej po montażu (`trend_from`). Okno `sim_reset` „wymiana łożyska (symulacja)” wyłącza tylko lukę restartu, minuty po wymianie zostają (K7-U4) | e5-k7-plan, e5-k7-review |
+| Kryterium etapu 5 | Alarm z trendu **29.11.2026** (15,3 dnia, 13,8–16,8) przed przekroczeniem 4,5 mm/s; wyprzedzenie i trafienie przedziału (29.11 i 1.12) – liczby w k7b (K7-U5; przy chybieniu opis z danych, bez zmiany progów) | e5-k5, e5-k7 |
+| Pamięć (review k6c) | Miara pamięci kontenera = **`anon`** z `memory.stat` (bez pamięci podręcznej plików) / `memory.max`; kryterium **`anon` ≤ 80 % i `oom_kill` = 0**; `memory.peak` tylko informacyjnie. Pomiar: `docs/ops/mem-anon.sh` | e5-k6c-report-review, e5-k7a |
+| K5R-U1 / K7-U1 | Luki symulatora: `docs/ops/sim-fill-gaps.sh` – narzędzie `--fill-gaps` (konto tylko do odczytu) + odświeżenie agregatów kontem administratora w kontenerze bazy; wykonywane wyłącznie linie `CALL refresh_continuous_aggregate` dla 5 znanych agregatów, inaczej nic | e5-k5-report-review, e5-k7-review |
+| K6c | Kafelki z kilkoma progami barwione progami (`color.mode = thresholds`); **brak odczytu od ponad 1 h – czerwony napis** „brak odczytu” zamiast starej wartości | e5-k6c |
+| K6c-U1 | Plików nie czytamy przez kontener Grafany (zaburza miarę pamięci) – tylko z hosta | e5-k6c-report-review |
+| S2/S4 (k7a) | Wykresy „ostatnie 90 dni” mają **własną oś czasu z danych** (panel typu trend), niezależną od zakresu pulpitu – także po zaznaczeniu fragmentu myszą; wariant zapasowy (tytuł „dane z 90 dni”) – decyzja po zrzucie 10 | e5-k7-plan, e5-k7-review |
 
 ## Dane i infrastruktura
 
