@@ -53,10 +53,24 @@ def test_every_stat_tile_with_several_thresholds_takes_its_colour_from_them():
 
 
 def test_single_threshold_tiles_keep_colours_from_mappings():
-    """Kafelki stanu (jeden próg, kolory z mapowań) bez zmian – k6c zmienia tylko kafelki z kilkoma progami."""
+    """Kafelki stanu (jeden próg, kolory z mapowań) – k6c zmienia tylko kafelki z kilkoma progami. E5-k7b (review k7b, W1):
+    wartość spoza mapowania – stały czerwony kolor pola i zakres „wartość nieznana” za mapowaniem wartości."""
     for title in ("Stan licznika", "Stan PLC"):
-        panel = stats()[("przeglad", title)]
-        assert panel["fieldConfig"]["defaults"]["color"] == {"mode": "palette-classic"} and panel["fieldConfig"]["defaults"]["mappings"]
+        defaults = stats()[("przeglad", title)]["fieldConfig"]["defaults"]
+        assert defaults["color"] == {"mode": "fixed", "fixedColor": "red"}, title
+        assert defaults["mappings"][0]["type"] == "value" and defaults["mappings"][-1]["type"] == "range", title
+        assert defaults["mappings"][-1]["options"]["result"] == {"text": "wartość nieznana", "color": "red",
+                                                                 "index": defaults["mappings"][-1]["options"]["result"]["index"]}
+        known = defaults["mappings"][0]["options"]
+        indexes = [o["index"] for o in known.values()] + [defaults["mappings"][-1]["options"]["result"]["index"]]
+        assert len(indexes) == len(set(indexes)), title                     # review k7b, 2. runda C1
+        assert known["0"]["color"] == "green" and known["100"]["color"] in ("red", "text"), title
+    # znane wartości zachowują kolory z mapowań (stały czerwony działa tylko bez trafienia)
+    meter = stats()[("przeglad", "Stan licznika")]["fieldConfig"]["defaults"]["mappings"][0]["options"]
+    plc = stats()[("przeglad", "Stan PLC")]["fieldConfig"]["defaults"]["mappings"][0]["options"]
+    assert (meter["100"]["color"], meter["101"]["color"], meter["102"]["color"], meter["103"]["color"]) == \
+        ("red", "orange", "green", "red")
+    assert (plc["100"]["color"], plc["104"]["color"]) == ("text", "text")
 
 
 def test_threshold_colour_rules():

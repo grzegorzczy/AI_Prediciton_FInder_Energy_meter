@@ -1026,7 +1026,8 @@
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "palette-classic"
+            "fixedColor": "red",
+            "mode": "fixed"
           },
           "custom": {
             "fillOpacity": 85,
@@ -1063,6 +1064,18 @@
                 }
               },
               "type": "value"
+            },
+            {
+              "options": {
+                "from": -2147483648,
+                "result": {
+                  "color": "red",
+                  "index": 5,
+                  "text": "wartość nieznana"
+                },
+                "to": 2147483647
+              },
+              "type": "range"
             }
           ],
           "unit": ""

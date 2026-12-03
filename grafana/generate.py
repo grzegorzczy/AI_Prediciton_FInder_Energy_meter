@@ -146,6 +146,16 @@ ERROR_COLORS = {161: "orange", 162: "red", 163: "purple"}          # każdy kod 
 ERROR_MAP = mapping({c: f"{c} {n}" for c, n in CODES["errors"].items()}, {0: ("Brak błędu", "green")})
 for _code, _color in ERROR_COLORS.items():
     ERROR_MAP[0]["options"][str(_code)]["color"] = _color
+# E5-k7b (K7aV-U1, K7b-U3): kody widziane w danych, ale bez potwierdzonej nazwy (zdanie pod tabelą w docs/status-codes.md).
+# Numer bez nazwy, kolor błędu; nazwa dopiero po potwierdzeniu z dokumentacji CODESYS, razem z wpisem w collectorze.
+UNNAMED_ERROR_CODES = (166,)
+UNKNOWN_CODE_TEXT = "kod nieznany"
+UNKNOWN_CODE_NOTE = (" Kod spoza tablicy w docs/status-codes.md jest czerwony z opisem „kod nieznany” (166 – widziany "
+                     "od 25.11.2026, nazwa do potwierdzenia).")
+assert not set(UNNAMED_ERROR_CODES) & set(CODES["errors"]), "kod z nazwą w docs/status-codes.md – usuń go z UNNAMED_ERROR_CODES"
+for _code in UNNAMED_ERROR_CODES:
+    ERROR_MAP[0]["options"][str(_code)] = {"text": f"{_code} {UNKNOWN_CODE_TEXT}", "color": "red",
+                                           "index": len(ERROR_MAP[0]["options"])}
 
 # --- urządzenia symulatora na dashboardach etapu 2 (E3-k8 W3) ----------------------------------------------------------------
 # Symulator nie ma PLC ani rejestrów statusu i publikuje skrócony zestaw metryk (S3). Dla `source = 'sim'` kafelki „Przeglądu”
@@ -301,12 +311,35 @@ def table(title, description, targets, **kw):
     return _panel("table", title, description, targets, options={"showHeader": True, "cellHeight": "sm"}, **kw)
 
 
-def state_timeline(title, description, targets, mappings, **kw):
+# E5-k7b (K7aV-U1, K7b-U2): wartość spoza mapowania dostawała kolor z palette-classic, czyli zielony – kod błędu 166 wyglądał
+# jak „Brak błędu” (ta sama klasa usterki co k6b V2 i k6c). Reguła dla każdego panelu stanu: za mapowaniem wartości mapowanie
+# zakresu na czerwony tekst „wartość nieznana” (Grafana bierze pierwsze pasujące mapowanie, więc znane wartości zostają) oraz
+# stały kolor czerwony pola jako druga zapora. Zakres obejmuje każdą liczbę spotykaną w praktyce (kody PLC to UINT 0–65535).
+UNKNOWN_VALUE_TEXT = "wartość nieznana"
+UNKNOWN_RANGE = (-2147483648, 2147483647)
+
+
+def unknown_value_mapping(text: str, index: int) -> dict:
+    return {"type": "range", "options": {"from": UNKNOWN_RANGE[0], "to": UNKNOWN_RANGE[1],
+                                         "result": {"text": text, "color": "red", "index": index}}}
+
+
+def unknown_in_red(panel: dict, text: str = UNKNOWN_VALUE_TEXT) -> dict:
+    """Panel stanu (oś stanów albo kafelek stanu): zakres „wartość nieznana” za mapowaniami i stały czerwony kolor pola."""
+    defaults = panel["fieldConfig"]["defaults"]
+    mappings = defaults["mappings"]
+    known = sum(len(m.get("options", {})) if m["type"] == "value" else 1 for m in mappings)
+    defaults["mappings"] = [*mappings, unknown_value_mapping(text, known)]     # nowa lista – wspólne *_MAP bez zmian
+    defaults["color"] = {"mode": "fixed", "fixedColor": "red"}
+    return panel
+
+
+def state_timeline(title, description, targets, mappings, unknown_text=UNKNOWN_VALUE_TEXT, **kw):
     options = {"mergeValues": True, "showValue": "auto", "alignValue": "left", "rowHeight": 0.8,
                "legend": {"showLegend": True, "displayMode": "list", "placement": "bottom"},
                "tooltip": {"mode": "single"}}
-    return _panel("state-timeline", title, description, targets, mappings=mappings, options=options,
-                  custom={"fillOpacity": 85, "lineWidth": 0}, **kw)
+    return unknown_in_red(_panel("state-timeline", title, description, targets, mappings=mappings, options=options,
+                                 custom={"fillOpacity": 85, "lineWidth": 0}, **kw), unknown_text)
 
 
 def barchart(title, description, targets, unit="", **kw):
@@ -396,17 +429,18 @@ def overview() -> Dash:
                          f"SELECT now() AS time, CASE WHEN max(time) > now() - {STALE} THEN {SIM_FRESH_CODE} ELSE {SIM_STALE_CODE} END "
                          f"FROM measurements WHERE {DEV} AND time > now() - interval '1 hour' HAVING {SIM_DEV}")
     plc_sql = with_simulator_branch(uid, "Stan PLC", plc_sql, f"SELECT now() AS time, {SIM_NA_CODE} WHERE {SIM_DEV}")
-    d.add(stat("Stan licznika",
+    # E5-k7b (review k7b, W1): kafelki stanu pokazują surowy kod (gałąź ELSE) – ta sama reguła co osie stanów
+    d.add(unknown_in_red(stat("Stan licznika",
                "Stan licznika uwzględniający łącze z PLC (K3-U3): „Brak danych z PLC”, gdy link_status ≠ 0 albo ostatni wpis link_status "
                "jest starszy niż próg ze zmiennej „Dane uznane za stare po”; „Brak danych z licznika”, gdy ostatni meter_status jest "
                "starszy niż ten próg; w pozostałych przypadkach nazwa stanu z docs/status-codes.md. Licznik symulatora (bez PLC i statusu): "
                f"„Aktualne ({SIM_MARK})”, gdy ostatnia próbka jest młodsza niż próg, inaczej „Brak danych ({SIM_MARK})”.",
                [target(tile_sql, "table")], mappings=TILE_MAP, color_mode="background",
-               thresholds=[{"color": "green", "value": None}]), 6, 4)
-    d.add(stat("Stan PLC", "Stan łącza z PLC (link_status). „Brak danych”: ostatni wpis starszy niż próg ze zmiennej „Dane uznane za stare po”. "
+               thresholds=[{"color": "green", "value": None}])), 6, 4)
+    d.add(unknown_in_red(stat("Stan PLC", "Stan łącza z PLC (link_status). „Brak danych”: ostatni wpis starszy niż próg ze zmiennej „Dane uznane za stare po”. "
                f"Licznik symulatora nie ma PLC: „{SIM_NA_TEXT}”.",
                [target(plc_sql, "table")], mappings=PLC_TILE_MAP, color_mode="background",
-               thresholds=[{"color": "green", "value": None}]), 6, 4)
+               thresholds=[{"color": "green", "value": None}])), 6, 4)
     d.add(stat("Moc czynna teraz",
                "Ostatnia zmierzona moc czynna P [W] z ostatnich 10 minut (średnia moc pobierana z sieci).",
                [target(f"SELECT time, value AS \"Moc czynna\" FROM measurements WHERE {DEV} AND metric = 'active_power' "
@@ -855,13 +889,14 @@ def diagnostics() -> Dash:
     d.add(state_timeline("Kod błędu komunikacji PLC–licznik (meter_error_code)",
                          "Kod błędu publikowany tylko przy meter_status ≠ 0: 161 RESPONSE_TIMEOUT, 162 RESPONSE_CRC_FAIL, 163 RESPONSE_WRONG_SLAVE "
                          "(źródło nazw: dokumentacja CODESYS MB_ErrorCodes, patrz docs/status-codes.md). Kod jest pokazywany tylko w czasie błędu (meter_status ≠ 0), "
-                         "poza nim „Brak błędu” (zielony). Epizody są krótkie (ok. 4 s), więc przy długich zakresach ich opisy bywają ucięte do pierwszych znaków (np. „16”): "
+                         "poza nim „Brak błędu” (zielony)." + UNKNOWN_CODE_NOTE + " Epizody są krótkie (ok. 4 s), więc przy długich zakresach ich opisy bywają ucięte do pierwszych znaków (np. „16”): "
                          "przybliż wykres, żeby zobaczyć pełną nazwę.",
                          [target("WITH s AS (SELECT time, value, lead(time) OVER w AS next_time FROM measurements WHERE $__timeFilter(time) AND "
                                  f"{DEV} AND metric = 'meter_error_code' AND {SPAN_GUARD_7D} WINDOW w AS (ORDER BY time)) "
                                  "SELECT time, value AS \"Kod błędu\" FROM s "
                                  "UNION ALL SELECT time + interval '1 second', 0 FROM s WHERE next_time IS NULL OR next_time - time > interval '2 seconds' "
-                                 "UNION ALL SELECT $__timeFrom()::timestamptz, 0 ORDER BY 1")], ERROR_MAP, no_value="Brak błędów w zakresie"), 24, 4, new_row=True)
+                                 "UNION ALL SELECT $__timeFrom()::timestamptz, 0 ORDER BY 1")], ERROR_MAP, no_value="Brak błędów w zakresie",
+                         unknown_text=UNKNOWN_CODE_TEXT), 24, 4, new_row=True)
     d.add(timeseries("Licznik błędów komunikacji (meter_error_count)",
                      "Licznik błędów komunikacji PLC–licznik (16-bitowy, po 65535 wraca do 0; restart PLC go zeruje).",
                      [target(f"SELECT $__timeGroupAlias(time, $__interval), max(value) AS \"meter_error_count\" FROM measurements WHERE $__timeFilter(time) "

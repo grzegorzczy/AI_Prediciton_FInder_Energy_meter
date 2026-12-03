@@ -194,6 +194,41 @@ def test_error_code_panel_shows_codes_only_during_errors_with_distinct_colours()
     assert "interval '1 second', 0" in sql and "$__timeFrom()::timestamptz, 0" in sql
 
 
+STATUS_PANELS = {"Łącze z PLC (link_status)": "wartość nieznana", "Stan licznika (meter_status)": "wartość nieznana",
+                 "Kod błędu komunikacji PLC–licznik (meter_error_code)": "kod nieznany"}
+
+
+def test_value_outside_the_mapping_is_red_and_named_unknown_in_every_state_panel():
+    """E5-k7b (K7aV-U1, K7b-U2): kod 166 bez mapowania był zielony jak „Brak błędu”. Każdy panel stanu: za mapowaniem wartości
+    czerwony zakres „wartość nieznana” / „kod nieznany” i stały czerwony kolor pola; żaden kod ≠ 0 nie ma koloru „Brak błędu”."""
+    generator = load_generator()
+    states = {(name, p["title"]): p for name, d in dashboards().items() for p in d["panels"] if p["type"] == "state-timeline"}
+    assert {title for _, title in states} >= set(STATUS_PANELS)
+    for (name, title), panel in states.items():
+        defaults = panel["fieldConfig"]["defaults"]
+        mappings = defaults["mappings"]
+        assert mappings[0]["type"] == "value", (name, title)                 # znane wartości mają pierwszeństwo
+        unknown = mappings[-1]
+        assert unknown["type"] == "range", (name, title)
+        low, high = unknown["options"]["from"], unknown["options"]["to"]
+        assert low < 0 and high >= 65535, (name, title)                     # UINT z PLC i ujemne wartości wartowników
+        assert unknown["options"]["result"]["color"] == "red", (name, title)
+        assert unknown["options"]["result"]["text"] == STATUS_PANELS.get(title, generator.UNKNOWN_VALUE_TEXT), (name, title)
+        assert defaults["color"] == {"mode": "fixed", "fixedColor": "red"}, (name, title)
+        indexes = [o["index"] for m in mappings for o in (m["options"].values() if m["type"] == "value" else [m["options"]["result"]])]
+        assert len(indexes) == len(set(indexes)), (name, title)             # review k7b C3: kolejność legendy bez kolizji
+    for title in STATUS_PANELS:
+        (panel,) = [p for (_, t), p in states.items() if t == title]
+        options = panel["fieldConfig"]["defaults"]["mappings"][0]["options"]
+        green = options["0"]["color"]
+        assert green == "green", title
+        assert all(o["color"] != green for code, o in options.items() if code != "0"), title
+    error = states[("diagnostyka", "Kod błędu komunikacji PLC–licznik (meter_error_code)")]
+    options = error["fieldConfig"]["defaults"]["mappings"][0]["options"]
+    assert options["166"] == {"text": "166 kod nieznany", "color": "red", "index": options["166"]["index"]}
+    assert 166 not in generator.CODES["errors"]                              # nazwa dopiero po potwierdzeniu (K7b-U3)
+
+
 def test_incomplete_minute_is_not_drawn_in_the_energy_line_and_coverage_series_are_named_alike():
     """W-3, W-4: jedna nazwa i definicja pokrycia upłynionej części dla minuty, godziny i doby."""
     generator = load_generator()
@@ -399,13 +434,31 @@ def test_stage2_dashboards_change_only_the_device_label_and_links():
             if defaults.get("noValue") == generator.ONLY_24H:
                 del defaults["noValue"]
                 recoloured.append((name, "brak wartości: " + panel["title"]))
+            # E5-k7b (K7b-U2, review k7b W1 – także kafelki stanu „Przeglądu”): panele stanu – czerwona „wartość nieznana” za mapowaniem wartości i stały czerwony kolor pola;
+            # kod błędu: „166 kod nieznany” i zdanie w opisie. Cofnięte tylko te zmiany – reszta jak przed k7b.
+            if panel.get("type") in ("state-timeline", "stat") and defaults.get("color") == {"mode": "fixed", "fixedColor": "red"}:
+                unknown = defaults["mappings"].pop()
+                assert unknown["type"] == "range" and unknown["options"]["result"]["color"] == "red", panel["title"]
+                defaults["color"] = {"mode": "palette-classic"}
+                recoloured.append((name, "wartość nieznana: " + panel["title"]))
+                if generator.UNKNOWN_CODE_NOTE in panel["description"]:
+                    panel["description"] = panel["description"].replace(generator.UNKNOWN_CODE_NOTE, "", 1)
+                    for code in generator.UNNAMED_ERROR_CODES:
+                        del defaults["mappings"][0]["options"][str(code)]
+                    recoloured.append((name, "kod nieznany: " + panel["title"]))
         digest = hashlib.sha256(json.dumps([panels, rest, dash["annotations"]], sort_keys=True, ensure_ascii=False)
                                 .encode()).hexdigest()[:16]
         assert digest == expected, f"{name}: zmieniły się panele etapu 2"
     assert set(recoloured) == {("jakosc", "Poza pasmem U [min]"), ("przeglad", "Epizody błędu licznika dziś"),
                                ("przeglad", "Pokrycie danych od północy"), ("przeglad", "Wiek ostatniego odczytu"),
                                ("przeglad", "brak odczytu: Wiek ostatniego odczytu"), ("przeglad", "opis: Wiek ostatniego odczytu"),
-                               ("diagnostyka", "brak wartości: Wiersze na minutę w bazie")} and len(recoloured) == 7
+                               ("diagnostyka", "brak wartości: Wiersze na minutę w bazie"),
+                               ("diagnostyka", "wartość nieznana: Łącze z PLC (link_status)"),
+                               ("diagnostyka", "wartość nieznana: Stan licznika (meter_status)"),
+                               ("przeglad", "wartość nieznana: Stan licznika"), ("przeglad", "wartość nieznana: Stan PLC"),
+                               ("diagnostyka", "wartość nieznana: Kod błędu komunikacji PLC–licznik (meter_error_code)"),
+                               ("diagnostyka", "kod nieznany: Kod błędu komunikacji PLC–licznik (meter_error_code)")} \
+        and len(recoloured) == 13
     for name in STAGE2_FINGERPRINTS:
         device = dashboards()[name]["templating"]["list"][0]
         assert device["query"].startswith("SELECT device_id AS __value, " + generator.SIM_LABEL + " AS __text"), name
