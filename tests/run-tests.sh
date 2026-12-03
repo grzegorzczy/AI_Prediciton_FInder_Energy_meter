@@ -17,10 +17,20 @@ export TEST_POSTGRES_PASSWORD TEST_MQTT_COLLECTOR_PASSWORD TEST_MQTT_INGEST_PASS
 export TEST_APP_READER_PASSWORD TEST_GRAFANA_ADMIN_PASSWORD TEST_GRAFANA_SECRET_KEY
 
 COMPOSE="docker compose -p aip-test -f docker-compose.test.yml"
-# K6R-U2 (E4) / E5-k6: przed sprzątaniem log bazy testowej (restart serwera w trakcie testów – przyczyna do ustalenia)
-DB_LOG="${AIP_TEST_DB_LOG:-$HOME/aip-test-db-last.log}"
+# K6R-U2 (E4) / E5-k6: przed sprzątaniem log bazy testowej. K7aR-U1 (decyzja [b], 3.12.2026): restarty bazy testowej to segfault
+# TimescaleDB – log każdego przebiegu osobno, z datą startu (wcześniej jeden plik nadpisywany, więc log awarii ginął).
+# Katalog ~/aip-test-db-logs, pliki starsze niż 30 dni usuwane; ~/aip-test-db-last.log – kopia logu ostatniego przebiegu.
+# AIP_TEST_DB_LOG=<plik> – jawna ścieżka (bez katalogu z datą).
+DB_LOG_DIR="$HOME/aip-test-db-logs"
+DB_LOG="${AIP_TEST_DB_LOG:-$DB_LOG_DIR/aip-test-db-$(date +%Y%m%d-%H%M%S).log}"
 cleanup() {
+    mkdir -p "$(dirname "$DB_LOG")"
     $COMPOSE logs --no-color --timestamps db > "$DB_LOG" 2>&1 || true
+    if [ -z "${AIP_TEST_DB_LOG:-}" ]; then
+        cp "$DB_LOG" "$HOME/aip-test-db-last.log" 2>/dev/null || true
+        find "$DB_LOG_DIR" -maxdepth 1 -name 'aip-test-db-*.log' -mtime +30 -delete 2>/dev/null || true
+    fi
+    echo "log bazy testowej: $DB_LOG" >&2
     $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
