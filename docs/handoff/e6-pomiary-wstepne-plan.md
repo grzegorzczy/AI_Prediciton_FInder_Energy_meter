@@ -138,4 +138,43 @@ Pobieranie ok. 16 GB – czas zależy od łącza internetowego zakładu (port `e
 2. B0 (dzień) → commit z digestem obrazu Ollamy → krótki wpis do raportu (CPU, termika, rozszerzenia, rozmiary).
 3. Wieczór wg rozdz. 4 → rano raport `e6-pomiary-wstepne.md` (M7) i propozycja `e6-k0-plan.md` → stop, review.
 
+## 9. Uwagi z review (`e6-pomiary-wstepne-review.md`, OK Z UWAGAMI) – wiążą zamiast odpowiednich miejsc wyżej
+
+**Terminy (Grzegorz, 4.12):** B0 w **poniedziałek 7.12** (dzień), pomiar **wtorek 8.12 od 22:00**, rezerwa 9–10.12.
+
+**U1 – S1 liczony z `link_status`, nie z odczytów Findera (E2-PLC1).**
+- Sprawdzone 4.12 (`app_reader`, 60 min): `link_status` urządzenia PLC (id i nazwa metryki z `config/devices.yaml`: `plc.id`, `link_metric`) ma odstęp p50 = p99 = maks. = **1,00 s**. Według `docs/status-codes.md` jest publikowany w każdym cyklu, także przy `meter_status` ≠ 0 i przy niedostępnym PLC.
+- `meter_status` też ma 1,00 s, ale znika przy `link_status` ≠ 0, więc S1 go nie używa.
+- **S1 (nowe brzmienie):** wiek ostatniego `link_status` > 5 s dłużej niż 30 s albo odstęp między kolejnymi `link_status` > 5 s.
+- `impact_report.sql` liczy odstępy i wiek z `link_status`. **Sekundy z `meter_status` ≠ 0 podaje osobno dla każdej fazy**, obok odstępów. Odstępy odczytów Findera (`voltage`) zostają tylko informacyjnie.
+- Jeśli S1 zadziała w linii bazowej (Ollama zatrzymana), pomiar jest nieważny: stop, raport, bez powtarzania tej nocy.
+
+**U2 – pobieranie w B0 idzie tym samym łączem `enp2s0` (100 Mb/s) co Modbus TCP.**
+- Najpierw 10 min sondy bez pobierania (odniesienie).
+- Potem sonda z S1–S3 aktywna przez całe pobieranie.
+- Obraz i modele pobierane **po kolei**, nigdy równolegle. Pobieranie robi `tests/bench/pull_models.sh`: przed każdym modelem sprawdza `STOP`, a sonda w czasie pobierania przerywa bieżące `ollama pull`.
+- Zadziałanie S1 przerywa pobieranie; dokończenie po 22:00 tego samego dnia.
+- Raport B0: czas pobierania każdej pozycji i odstępy `link_status` w trakcie vs odniesienie.
+
+**U3 – zapytanie sondy o wiek:**
+- ograniczone do `time > now() - interval '2 minutes'` (bez skompresowanych chunków);
+- czas samego zapytania zapisywany w CSV;
+- to samo zapytanie działa w linii bazowej, więc koszt sondy jest w odniesieniu.
+
+**U4 – segfault bazy (K7aR-U1):**
+- podstawowe źródło: `docker logs aip-timescaledb --since <start>` (`terminated by signal`), w sondzie co 60 s i po fakcie;
+- `journalctl -k` tylko informacyjnie, jeśli czytelny bez `sudo` (dziś jest – grupa `adm`); bez obchodzenia, gdy nie.
+
+**U5 – S4 i kolejność modeli:**
+- jeśli strefa CPU nie ma punktu `passive`, próg = `temp1_crit` z `hwmon` sterownika `coretemp` minus 10 °C (odczyt w B0, wartość do raportu);
+- temperatura CPU na początku każdego modelu w fazie A trafia do CSV, bo kolejność modeli może faworyzować pierwszy.
+
+**U6 – brakujący tag modelu:** pomijam i zgłaszam w raporcie B0, **bez podmiany** na inny model bez zgody Grzegorza.
+
+**Decyzje do pytań planu:**
+- **Próba w dzień – tak**, po B0: jedno pytanie na najmniejszym modelu, `BENCH_CPUS=2`, sonda z S1–S3 aktywna, potem `stop`.
+- **Adres smartWARE** – ustalam w B0; niejednoznaczny → pytanie do Grzegorza.
+
+Zmiana w liście plików (rozdz. 2): dochodzi `tests/bench/pull_models.sh` (U2). Układ (projekt, sieci, fazy, S1–S5) bez zmian.
+
 Plan e6-pomiary-wstepne gotowy do przeglądu.
