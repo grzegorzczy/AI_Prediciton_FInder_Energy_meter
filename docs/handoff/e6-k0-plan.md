@@ -5,6 +5,9 @@ plan i review pomiaru wstępnego (`e6-pomiary-wstepne-plan.md`, `e6-pomiary-wste
 Pomiar wstępny jeszcze się nie odbył (B0 7.12, noc 8.12). Rzeczy od niego zależne oznaczam **[po pomiarze]** i zbieram w rozdz. 6.
 Przy tym planie na IPC nic nie uruchamiałem. Testy kroków ruszają dopiero po pomiarze, żeby nie zaburzyć B0 ani nocy.
 
+**Po review (5.12):** `e6-k0-review.md` – OK z uwagami, rekomendacje przyjęte przez Grzegorza. Uwagi U1–U5 są wpisane w kroki
+(oznaczenie „(U1)” itd.), decyzje – w rozdz. 8. **k1 zaczyna się dopiero po raporcie z pomiaru i uzupełnieniu rozdz. 6.**
+
 ## 1. Granice etapu (wiążą wszystkie kroki)
 
 - **A1:** do końca k7c bez zmian w produkcyjnym `docker-compose.yml`, `config/devices.yaml` i bazie (bez migracji).
@@ -13,7 +16,10 @@ Przy tym planie na IPC nic nie uruchamiałem. Testy kroków ruszają dopiero po 
 - **A4:** czat tylko czyta. Polecenia zapisu dostają `out_of_scope`. Jedyny zapis czatu to `chat_log`, przez osobną rolę.
 - **k7c ma pierwszeństwo:**
   - 14–16.12 i w dniu wymiany łożyska etap 6 stoi (Claude Code robi jedno naraz);
-  - bez restartu `analytics` i `simulator`.
+  - bez restartu `analytics` i `simulator`;
+  - **(U5)** sygnał o Alarmie krytycznym może przyjść przed 14.12 – wtedy bieżący krok etapu 6 kończy się na najbliższej granicy
+    (commit + raport) i etap stoi do końca k7c;
+  - **(U5)** k2 (3 przebiegi migracji na `aip-test`) nie zaczynam w dniu, w którym spodziewany jest start k7c.
 - **K7aR-U1:** migracja 021 na produkcję dopiero po ≥ 3 przebiegach na świeżej bazie `aip-test` bez segfaultu. W planie k2 i k8 jest kryterium zatrzymania „awaria bazy przy migracji”.
 - **Zasady twarde:**
   - 3 – id urządzeń tylko z `devices.yaml`, aliasy w `config/chat.yaml`;
@@ -37,7 +43,7 @@ services/chat/
     db.py            pule połączeń per rola (app_chat, app_chat_sql, app_chat_log), READ ONLY, statement_timeout
     tools/           energy.py (T1–T3, T11), status.py (T4, T5), events.py (T6), pump.py (T7),
                      measurements.py (T8), quality.py (T9), reports.py (T10)
-    llm/             base.py (LLMProvider: choose_tool, write_sql), ollama.py, fake.py (atrapa), cloud.py (k7, O1)
+    llm/             base.py (LLMProvider: choose_tool, write_sql), ollama.py, fake.py (atrapa), cloud.py (k7, Gemini – O1)
     router.py        D1: prompt (prefiks + końcówka), wywołanie, walidacja, dopytanie, wątek (D4)
     sqlpath.py       D5: sqlglot, lista dozwolonych, LIMIT, wykonanie rolą app_chat_sql
     render.py        D8: szablony po polsku, formaty liczb i dat, pewność, źródło, (SYMULACJA), zasada 8
@@ -51,7 +57,9 @@ tests/chat/…, tests/chat_reference.sql, tests/chat_questions.yaml, tests/chat_
 
 `tests/bench/tools_catalog.json` (pomiar) to zamrożona migawka katalogu. Od k1 źródłem jest `services/chat/src/chat/catalog.py`.
 Test w k1 pilnuje, żeby nazwy narzędzi w obu miejscach się zgadzały. Parametry dodane po pomiarze (rozdz. 4) wydłużą prefiks
-promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**.
+promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**. Żeby większy katalog nie obniżył trafności małego
+modelu **(U1)**: parametry mają wartości domyślne (model podaje tylko to, co odbiega od domyślnego), opisy parametrów są krótkie,
+a T8 dostaje przykłady few-shot.
 
 ## 3. Kroki k1–k8
 
@@ -60,8 +68,8 @@ promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**
 | | |
 | --- | --- |
 | Pliki | `config/chat.yaml`; `services/chat/{Dockerfile,requirements.txt}`; `src/chat/{config,periods,aliases,catalog}.py`; `tests/chat/test_config.py`, `test_periods.py`, `test_aliases.py`, `test_catalog.py` |
-| Zakres | walidator `chat.yaml`; katalog z dozwolonymi wartościami (D3 + luki z rozdz. 4 przyjęte w review); `periods.resolve(kind, n/date/from/to, now)` dla wszystkich 15 rodzajów z D2 + `compare: previous`; limity zakresu (92 / 366 / 31 dni) |
-| Testy | zamrożony zegar: doby 23 h i 25 h (29.03 i 25.10.2026), tydzień od poniedziałku, „ostatnie N dni” kroczące, `days_ago`, `last_weekend` w poniedziałek i w niedzielę, `compare` dla „tego tygodnia”; każde id aliasu istnieje w `devices.yaml`, każde urządzenie ma ≥ 1 alias, alias nie wskazuje dwóch urządzeń; odmiana („pasteryzatora”, „pompie”, „P-101”); schemat odrzuca nieznane narzędzie i wartość spoza listy; zgodność nazw z `tests/bench/tools_catalog.json` |
+| Zakres | walidator `chat.yaml`; katalog z dozwolonymi wartościami (D3 + luki L1–L8, L10 i widok cennika z L9 – przyjęte 5.12); **(U1)** wartości domyślne parametrów, krótkie opisy, przykłady few-shot dla T8 w `config/chat.yaml`; `periods.resolve(kind, n/date/from/to, now)` dla wszystkich 15 rodzajów z D2 + `compare: previous`; limity zakresu (92 / 366 / 31 dni) |
+| Testy | zamrożony zegar: doby 23 h i 25 h (29.03 i 25.10.2026), tydzień od poniedziałku, „ostatnie N dni” kroczące, `days_ago`, `last_weekend` w poniedziałek i w niedzielę, `compare` dla „tego tygodnia”; każde id aliasu istnieje w `devices.yaml`, każde urządzenie ma ≥ 1 alias, alias nie wskazuje dwóch urządzeń; odmiana („pasteryzatora”, „pompie”, „P-101”); schemat odrzuca nieznane narzędzie i wartość spoza listy; wywołanie bez parametrów opcjonalnych dostaje wartości domyślne (U1); każdy przykład few-shot przechodzi walidację schematu; zgodność nazw z `tests/bench/tools_catalog.json` |
 | Gdzie | laptop/`aip-test` (pytest bez bazy) |
 | Koniec | testy zielone, `reviewer`, raport |
 
@@ -70,11 +78,11 @@ promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**
 | | |
 | --- | --- |
 | Pliki | `db/migrations/021_chat.sql`; `db/migrate.py` (role `app_chat`, `app_chat_sql`, `app_chat_log` – LOGIN tylko gdy hasło w środowisku, inaczej NOLOGIN, jak `app_analytics`); `docker-compose.test.yml` (hasła testowe z `run-tests.sh`); `tests/run-tests.sh` (generowanie haseł); `tests/db/test_migration_021.py`; `docs/data-model.md` |
-| Zakres | `chat_log` **powstaje** w 021 (w migracjach 001–020 go nie ma) z kolumnami z `data-model.md` + D11; retencja 1 rok (P12); widoki `chat_devices`, `chat_energy_minute`, `chat_energy_daily`, `chat_events`, `chat_pump_minute`, `chat_trend_daily`, `chat_data_windows` (+ `chat_tariffs`, jeśli L9 przyjęte), czas lokalny `*_local`, `COMMENT` po polsku na każdej kolumnie; uprawnienia wg D6; `CONNECTION LIMIT` 3, `statement_timeout` 5 s, `default_transaction_read_only` dla `app_chat` i `app_chat_sql` |
-| Uwaga | `ALTER DEFAULT PRIVILEGES` z `migrate.py` daje `app_reader` (Grafana) `SELECT` na nowych tabelach, także na `chat_log`. Proponuję w 021 `REVOKE SELECT ON chat_log FROM app_reader`: treść pytań i `cloud_payload` nie są potrzebne pulpitom. Do decyzji w review k2 |
-| Testy | role mają dokładnie te uprawnienia (macierz: rola × obiekt × SELECT/INSERT/UPDATE/DELETE); `app_chat_sql` nie widzi tabel bazowych; zapis rolą `app_chat` i `app_chat_sql` się nie udaje; `statement_timeout` działa (`pg_sleep`); widoki zwracają czas lokalny (doba 25 h); każda kolumna `chat_*` ma `COMMENT`; migracja idempotentna (drugi przebieg bez zmian) |
+| Zakres | `chat_log` **powstaje** w 021 (w migracjach 001–020 go nie ma) z kolumnami z `data-model.md` + D11; retencja 1 rok (P12); widoki `chat_devices`, `chat_energy_minute`, `chat_energy_daily`, `chat_events`, `chat_pump_minute`, `chat_trend_daily`, `chat_data_windows`, `chat_tariffs` (L9 – stawki z datami obowiązywania i znacznikiem „tymczasowe”), czas lokalny `*_local`, `COMMENT` po polsku na każdej kolumnie; uprawnienia wg D6; `CONNECTION LIMIT` 3, `statement_timeout` 5 s, `default_transaction_read_only` dla `app_chat` i `app_chat_sql` |
+| Uprawnienia Grafany | `ALTER DEFAULT PRIVILEGES` z `migrate.py` daje `app_reader` (Grafana) `SELECT` na nowych tabelach, także na `chat_log`. **Decyzja 5.12:** 021 zawiera `REVOKE SELECT ON chat_log FROM app_reader` – treść pytań i `cloud_payload` nie są potrzebne pulpitom |
+| Testy | role mają dokładnie te uprawnienia (macierz: rola × obiekt × SELECT/INSERT/UPDATE/DELETE), w tym **`app_reader` nie czyta `chat_log`**; `app_chat_sql` nie widzi tabel bazowych; zapis rolą `app_chat` i `app_chat_sql` się nie udaje; `statement_timeout` działa (`pg_sleep`); widoki zwracają czas lokalny (doba 25 h); każda kolumna `chat_*` ma `COMMENT`; migracja idempotentna (drugi przebieg bez zmian) |
 | K7aR-U1 | 3 przebiegi na świeżej bazie `aip-test` bez segfaultu, każdy z logiem z datą; **kryterium zatrzymania: awaria bazy przy migracji** → stop, log, raport, bez ponawiania tego dnia |
-| Gdzie | wyłącznie `aip-test` |
+| Gdzie | wyłącznie `aip-test`; nie w dniu spodziewanego startu k7c (U5) |
 | Koniec | 3 czyste przebiegi, `reviewer` (obowiązkowo – uprawnienia), raport |
 
 ### k3 – narzędzia T1–T11 + zapytania referencyjne
@@ -82,8 +90,8 @@ promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**
 | | |
 | --- | --- |
 | Pliki | `src/chat/db.py`, `src/chat/tools/*.py`; `tests/chat_reference.sql` (pisane niezależnie od kodu narzędzi, osobno na każdą liczbę z D13); `tests/chat/test_tools_*.py`; `tests/chat/test_reference.py` |
-| Zakres | narzędzia wg D3 + parametry z rozdz. 4 (po review); wynik = dane + metadane (zakres, pokrycie, `price_provisional`, źródło real/sim, użyte agregaty); pompa w T1–T3 → „brak pomiaru energii” (K0-D9); T8 > 6 h z agregatów godzinnych; T11 wg D15 (≥ 14 pełnych dób, typ dnia z `config/site.yaml`, przedział 10.–90. percentyl), bez zapisu do bazy |
-| Testy | na danych testowych `aip-test` (generator symulatora / fixture z historii jak w testach analytics): każde narzędzie × zapytanie referencyjne w tej samej chwili, tolerancja 0,1 % lub ostatnia cyfra; okres z brakami (pokrycie < 100 %, „brak danych ≠ zero”); limit zakresu → wyjątek „za długi okres”; T7 brzmienie zasady 8 i powody braku prognozy (`target_reached`, `too_few_days`, `slope`, `weak_fit`); T11 „za mało danych” przy < 14 dobach; czas każdego narzędzia < 5 s na roku danych (marker `perf`, jak `run-perf.sh`) |
+| Zakres | narzędzia wg D3 + parametry z rozdz. 4 (po review); wynik = dane + metadane (zakres, pokrycie, `price_provisional`, źródło real/sim, użyte agregaty); pompa w T1–T3 → „brak pomiaru energii” (K0-D9); T8 > 6 h z agregatów godzinnych; T11 wg D15 (≥ 14 pełnych dób, typ dnia z `config/site.yaml`, przedział 10.–90. percentyl), bez zapisu do bazy; typ dnia (roboczy / sobota / niedziela i święto) jako dopisek w wynikach T1, T3, T5, T11 (L9); **(U2)** T9 z rozbiciem na kody i sekundy z surowych `measurements` tylko do 31 dni, dłuższy okres – dobowe sumy z `energy_daily` (`meter_error_s`, `gap_s`, pokrycie) bez rozbicia na kody |
+| Testy | na danych testowych `aip-test` (generator symulatora / fixture z historii jak w testach analytics): każde narzędzie × zapytanie referencyjne w tej samej chwili, tolerancja 0,1 % lub ostatnia cyfra; okres z brakami (pokrycie < 100 %, „brak danych ≠ zero”); limit zakresu → wyjątek „za długi okres”; T7 brzmienie zasady 8 i powody braku prognozy (`target_reached`, `too_few_days`, `slope`, `weak_fit`); T11 „za mało danych” przy < 14 dobach; czas każdego narzędzia < 5 s na roku danych (marker `perf`, jak `run-perf.sh`), w tym T9 na 31 dniach surowych danych w skompresowanych chunkach i na 90 dniach z `energy_daily` (U2); T9 > 31 dni nie dotyka `measurements` |
 | Gdzie | `aip-test` |
 | Koniec | testy zielone, `reviewer`, raport |
 
@@ -92,7 +100,7 @@ promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**
 | | |
 | --- | --- |
 | Pliki | `src/chat/llm/{base,fake,ollama}.py`, `router.py`, `render.py`; `tests/chat_questions.yaml` (Q01–Q20 + R1–R5 + warianty P7, format z D13); `tests/chat_harness.py`; `tests/chat/test_router.py`, `test_render.py`, `test_forbidden_phrases.py` |
-| Zakres | prompt: stały prefiks + końcówka („teraz”, wątek do N wymian – D4); `format` = schemat z katalogu; walidacja wywołania (urządzenie istnieje i ma tę wielkość, okres liczy kod); dopytanie przez kod (brak urządzenia, kilka pasujących) i przez `clarify`; odmowa z 3 przykładami; szablony D8 (polskie formaty, tabela ≤ 20 wierszy, zakres w datach, pewność, źródło, „(SYMULACJA)”, czas odpowiedzi) |
+| Zakres | prompt: stały prefiks + końcówka („teraz”, wątek do N wymian – D4); `format` = schemat z katalogu; walidacja wywołania (urządzenie istnieje i ma tę wielkość, okres liczy kod); dopytanie przez kod (brak urządzenia, kilka pasujących) i przez `clarify`; odmowa z 3 przykładami; pytanie o cały kalendarz dni wolnych → odpowiedź z szablonu z odesłaniem do pulpitu „Koszty i stany” (L9, bez T12); szablony D8 (polskie formaty, tabela ≤ 20 wierszy, zakres w datach, pewność, źródło, „(SYMULACJA)”, czas odpowiedzi) |
 | Testy | atrapa zwraca zadane wywołania → cała ścieżka bez modelu: Q01–Q20 przechodzą sprawdzenia (b)–(d) na `aip-test`; wątek („A przedwczoraj?” po Q01, „a dla mieszalnika?”); błędny JSON / nieznane narzędzie z atrapy → jedna ponowna próba, potem komunikat; słowa zakazane nigdy w odpowiedzi (wszystkie szablony); `OllamaProvider` – test kontraktu na atrapie HTTP (jak `test_client_end_to_end_against_a_fake_ollama`), bez Ollamy |
 | Gdzie | laptop/`aip-test`; **bez prawdziwego modelu** (A3) |
 | Koniec | harness na atrapie zielony, `reviewer`, raport |
@@ -111,9 +119,9 @@ promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**
 
 | | |
 | --- | --- |
-| Pliki | `src/chat/app.py`, `static/*`; T10 – zapis CSV (ważny 7 dni, katalog w wolumenie usługi); `grafana/generate.py` (pulpit „Czat AI” + link w nagłówku pulpitów); `docker-compose.test.yml` (usługa `chat` z `FakeProvider`, Grafana z `GF_PANELS_DISABLE_SANITIZE_HTML` tylko na `aip-test` – O2); `tests/chat/test_app.py`, `tests/grafana/test_chat_dashboard.py`; `docs/chat.md` |
-| Zakres | D10: HTTP Basic, układ okna, przykłady, wskaźnik postępu, „Przerwij”, „Pobierz CSV”, „Otwórz w Grafanie” (uid pulpitu + zakres + urządzenie z tabeli rozdz. 4) |
-| Testy | API (pytanie → karta odpowiedzi, dopytanie z przyciskami, CSV `;` i przecinek dziesiętny, wygasanie CSV); strona bez odwołań zewnętrznych (brak `http(s)://` poza własnym hostem); linki „Otwórz w Grafanie” wskazują istniejące uid; osadzenie w Grafanie 13.0.2 na `aip-test` – działa albo zostaje sam link (O2) |
+| Pliki | `src/chat/app.py`, `static/*`; T10 – zapis CSV (ważny 7 dni, katalog w wolumenie usługi); `grafana/generate.py` (pulpit „Czat AI” + link w nagłówku pulpitów); `docker-compose.test.yml` (usługa `chat` z `FakeProvider`, Grafana z `GF_PANELS_DISABLE_SANITIZE_HTML=true` – na razie tylko na `aip-test`, O2); `tests/chat/test_app.py`, `tests/grafana/test_chat_dashboard.py`; `docs/chat.md` |
+| Zakres | D10: HTTP Basic, układ okna, przykłady, wskaźnik postępu, „Przerwij”, „Pobierz CSV”, „Otwórz w Grafanie” (uid pulpitu + zakres + urządzenie z tabeli rozdz. 4). **Osadzenie w Grafanie – decyzja O2 (5.12): tak.** Pulpit „Czat AI” z panelem tekstowym i `<iframe>`; **(U4)** strona czatu wysyła `Content-Security-Policy: frame-ancestors` z adresem Grafany (ramka tylko w Grafanie), a adres w `<iframe>` jest osiągalny z przeglądarki użytkownika (`http://jumo-ipc:8080`, port z D10), nie z sieci Dockera; adresy Grafany i czatu w `config/chat.yaml`, nie w kodzie |
+| Testy | API (pytanie → karta odpowiedzi, dopytanie z przyciskami, CSV `;` i przecinek dziesiętny, wygasanie CSV); strona bez odwołań zewnętrznych (brak `http(s)://` poza własnym hostem); linki „Otwórz w Grafanie” wskazują istniejące uid; nagłówek `frame-ancestors` zawiera adres Grafany i nic poza nim (U4); `<iframe>` w pulpicie nie wskazuje nazwy usługi Dockera; osadzenie w Grafanie 13.0.2 na `aip-test` – zrzut z przeglądarki na laptopie. Jeśli osadzenie mimo wszystko nie działa w 13.0.2, zostaje sam link – opis w raporcie k6 |
 | Gdzie | `aip-test`; produkcyjna Grafana bez zmian do k8 |
 | Koniec | `reviewer`, raport, zrzut z `aip-test` |
 
@@ -121,9 +129,9 @@ promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**
 
 | | |
 | --- | --- |
-| Pliki | `src/chat/llm/cloud.py` (jeden dostawca – O1, decyzja Grzegorza przed k7); `chatlog.py` (`sent_to_cloud`, `cloud_payload`); `tests/chat/test_cloud.py`, `test_no_egress.py` |
+| Pliki | `src/chat/llm/cloud.py` – **Gemini przez Google AI Studio, darmowy limit (O1, decyzja 5.12)**; klucz wpisuje Grzegorz do `.env` przed k7, w repo tylko nazwa zmiennej w `.env.example`; `chatlog.py` (`sent_to_cloud`, `cloud_payload`); `tests/chat/test_cloud.py`, `test_no_egress.py` |
 | Zakres | D9: domyślnie wyłączona; przełącznik i podgląd treści; wysyłane tylko pytanie + schemat (katalog z listą urządzeń, w SQL – opis widoków) + historia w postaci pytanie/wywołanie; wynik nigdy |
-| Testy | `cloud.enabled: false` → zero połączeń wychodzących (kontener `chat` w sieci bez wyjścia na `aip-test` + przechwycenie gniazd w teście); przy włączonej: treść wysłana = `cloud_payload` w `chat_log`, bez liczb z wyników (porównanie z wynikiem narzędzia); błąd lokalnego modelu nie przełącza na chmurę; klucz tylko ze środowiska. Prawdziwe wywołanie chmury – jedno, ręcznie, za zgodą Grzegorza |
+| Testy | `cloud.enabled: false` → zero połączeń wychodzących (kontener `chat` w sieci bez wyjścia na `aip-test` + przechwycenie gniazd w teście); przy włączonej: treść wysłana = `cloud_payload` w `chat_log`, bez liczb z wyników (porównanie z wynikiem narzędzia); błąd lokalnego modelu nie przełącza na chmurę; klucz tylko ze środowiska; przekroczenie darmowego limitu (HTTP 429) → komunikat po polsku, bez ponawiania w pętli i bez przełączenia na inny tryb. Prawdziwe wywołanie chmury – jedno, ręcznie, za zgodą Grzegorza, po wpisaniu klucza |
 | Gdzie | `aip-test` |
 | Koniec | `reviewer` (obowiązkowo – zasada 5), raport |
 
@@ -132,17 +140,20 @@ promptu o ok. 10–15 %. To trzeba uwzględnić przy `num_ctx` **[po pomiarze]**
 | | |
 | --- | --- |
 | Pliki | `docker-compose.yml` (usługi `ollama` i `chat`, sieć `internal` dla Ollamy bez wyjścia i bez drogi do PLC, profil `tools` do pobrania modeli, `mem_limit` / `cpus` **[po pomiarze]**); `.env.example` (nowe zmienne: hasła trzech ról, konto HTTP Basic, opcjonalnie klucz chmury); `docs/ops/jumo-ipc-setup.md`; `docs/stages/etap-6.md`; `docs/decisions.md`; Word v6 |
-| Kolejność | 1) sprawdzenie stanu produkcji i miejsca; 2) migracja 021 (warunek K7aR-U1 spełniony w k2; **kryterium zatrzymania: awaria bazy przy migracji**); 3) Ollama + pobranie modeli (obraz i modele przypięte digestem); 4) `chat`; 5) Grafana z pulpitem „Czat AI” (+ O2) – restart Grafany; 6) pomiar RAM i CPU pod obciążeniem (`mem-anon.sh`, kryterium Ollamy `anon + file_mapped` ≤ 80 %, `oom_kill` = 0, `pgmajfault` ≈ 0, `MemAvailable` ≥ 3 GiB – P9); 7) porównanie modeli na Q01–Q20 + R (+ warianty P7) wt–sob w godzinach pracy; 8) wybór (D14), kryterium 17/20; 9) checklista, zrzuty, Word |
+| Kolejność | 1) sprawdzenie stanu produkcji i miejsca; zapis `docker compose config` i `RestartCount` + czasu startu wszystkich kontenerów (stan „przed”); 2) migracja 021 (warunek K7aR-U1 spełniony w k2; **kryterium zatrzymania: awaria bazy przy migracji**); 3) Ollama + pobranie modeli (obraz i modele przypięte digestem); 4) `chat`; 5) Grafana z pulpitem „Czat AI” i `GF_PANELS_DISABLE_SANITIZE_HTML=true` (O2) – osobny punkt z oknem czasowym i kontrolą (U3); 6) pomiar RAM i CPU pod obciążeniem (`mem-anon.sh`, kryterium Ollamy `anon + file_mapped` ≤ 80 %, `oom_kill` = 0, `pgmajfault` ≈ 0, `MemAvailable` ≥ 3 GiB – P9); 7) porównanie modeli na Q01–Q20 + R (+ warianty P7) wt–sob w godzinach pracy; 8) wybór (D14), kryterium 17/20; 9) checklista, zrzuty, Word |
+| Dodanie usług (U3) | Start `ollama` i `chat` nie może odtworzyć istniejących kontenerów: (a) `docker compose config` przed i po zmianie – różnica tylko w nowych usługach, sieci `internal` i wolumenach; (b) start wyłącznie nowych usług `docker compose up -d --no-deps ollama chat`; (c) po starcie `RestartCount` i czas startu pozostałych kontenerów bez zmian względem stanu „przed”; (d) kontenery JUMO smartWARE nietknięte (te same id i czas startu). Którakolwiek różnica → stop, raport, bez dalszych punktów |
+| Restart Grafany (U3) | osobny punkt po (b)–(d): uzgodnione okno, restart tylko `grafana`, kontrola – Grafana zdrowa, pulpity z repo wczytane, alerty Grafany bez zmian, `RestartCount` reszty bez zmian |
+| Trafność a katalog (U1) | poza ponownym sprawdzeniem `num_ctx`: jeśli trafność routera na rozszerzonym katalogu spadnie poniżej kryterium, rzadkie parametry (L6, szczegóły L8) przechodzą do ścieżki SQL. Decyzja w raporcie k8 – kryterium 17/20 się nie zmienia |
 | Testy | `chat_harness.py` na produkcji (tylko odczyt, nowa rozmowa na pytanie); test sieci (zero ruchu przy wyłączonej chmurze); limity pamięci wszystkich usług (`tests/config/test_compose_limits.py` z nowymi usługami) |
 | Nie w dniu | wymiany łożyska ani 14–16.12 |
-| Droga powrotu | `docker compose stop chat ollama`; migracja 021 tylko dodaje obiekty – cofnięcie skryptem `DROP` ról i widoków w planie k8; Grafana – poprzednia wersja pulpitów z repo |
+| Droga powrotu | `docker compose stop chat ollama`; migracja 021 tylko dodaje obiekty – cofnięcie skryptem `DROP` ról i widoków w planie k8; Grafana – poprzednia wersja pulpitów z repo i bez `GF_PANELS_DISABLE_SANITIZE_HTML` |
 
 ## 4. Pokrycie pulpitów: panel → narzędzie i parametry (D3, P7)
 
 Zasada: każda liczba z pulpitów ma być osiągalna narzędziem dla dowolnego urządzenia i okresu albo ścieżką SQL.
 Przebiegi czasowe (wykresy) czat oddaje jako statystyki okresu (min / śr. / maks.), tabelę dobową lub godzinową, CSV i przycisk
-„Otwórz w Grafanie”. Wykresu nie rysuje. **Luki L1–L10** to propozycje do review (nowy parametr albo widok). Żadna nie wymaga nowego narzędzia
-poza ewentualnym T12 z L9.
+„Otwórz w Grafanie”. Wykresu nie rysuje. **Luki L1–L10** to nowe parametry albo widok – wszystkie przyjęte 5.12 (L9 bez T12,
+L7 – histogram tylko link). Żadna nie dodaje narzędzia: katalog zostaje przy T1–T11 (mniej narzędzi = łatwiej dla małego modelu, D3).
 
 | Pulpit (uid) | Panele | Narzędzie i parametry | Luka |
 | --- | --- | --- | --- |
@@ -165,13 +176,13 @@ poza ewentualnym T12 z L9.
 | | Świeżość danych w czasie | T9 {device: all, period} – sekundy bez próbki na urządzenie | – |
 | Jakość energii (`aip-jakosc`) | Napięcie min / śr. / maks. | T8 {metric: voltage, agg: all} | – |
 | | Poza pasmem U [min], Z danymi U [min] | T8 {metric: voltage, agg: outside_band} – nominał i pasmo z `config/chat.yaml` (= domyślne zmienne pulpitu 230 V ± 10 %) | L7 |
-| | Rozkład napięcia (histogram) | tylko link (wizualizacja) – do decyzji | L7 |
+| | Rozkład napięcia (histogram) | tylko link (wizualizacja) | L7 |
 | | Odchyłka częstotliwości | T8 {metric: frequency, agg: all, outside_band} (odchyłka = wartość − nominał) | L7 |
 | | PF, Q/P | T8 {metric: power_factor}; Q/P jako metryka pochodna `reactive_ratio` | L7 |
 | | THD U, THD I, kąt U–I | T8 {metric: thd_voltage / thd_current / phase_angle} | – |
 | Koszty i stany (`aip-koszty`) | Koszt dziś / wczoraj / 7 dób / w tym miesiącu | T1 {period: today / yesterday / last_n_days 7 / this_month} | – |
 | | Status cennika, Stawki obowiązujące dziś | widok `chat_tariffs` (SQL); T1 i T11 dopisują stawki tymczasowe | L9 |
-| | Kalendarz dni wolnych | `config/site.yaml` – do decyzji: T12 `calendar` albo dopisek typu dnia w T1/T3/T11 | L9 |
+| | Kalendarz dni wolnych | `config/site.yaml` – typ dnia jako dopisek w wynikach T1, T3, T5, T11; pytanie o cały kalendarz → szablon z odesłaniem do pulpitu | L9 |
 | | Koszt wg urządzeń / stref / zmian / składników ceny | T2 {measure: cost}; T1 {group_by: zone / shift / component} | – |
 | | Koszt na dobę (31 dób) | T1 {period: last_n_days 31, group_by: day} | – |
 | | Stany maszyn | T5 {device, period, state} | – |
@@ -188,13 +199,13 @@ poza ewentualnym T12 z L9.
 | Alarmy (`aip-alarmy`) | Liczby otwartych wg ważności, otwarte – maszyna / diagnostyka danych | T6 {open_only: true, category, min_severity} | – |
 | | Historia przejść, Zamknięte w zakresie | T6 {device, period} (z `details.transitions`) | – |
 | | Okna danych w zakresie | T9 {period} (`data_windows`) | – |
-| Stan i diagnostyka (`aip-diagnostyka`) | link_status, meter_status, kod błędu PLC–licznik, licznik błędów komunikacji, wiek danych licznika, wiersze na minutę | T9 {device, period} z rozbiciem na kody i sekundy (surowe `measurements`, do 90 dni) | L8 |
+| Stan i diagnostyka (`aip-diagnostyka`) | link_status, meter_status, kod błędu PLC–licznik, licznik błędów komunikacji, wiek danych licznika, wiersze na minutę | T9 {device, period} z rozbiciem na kody i sekundy (surowe `measurements`, do 31 dni); dłużej – dobowe sumy z `energy_daily` bez rozbicia na kody (U2) | L8 |
 | | Sekundy bez pomiaru mocy na godzinę | T9 {device, period} | – |
 | | Temperatura licznika, Czas pracy licznika | T8 {metric: meter_temperature / run_time} | – |
 
-**Luki – propozycje:**
+**Luki – przyjęte 5.12:**
 
-| Luka | Propozycja |
+| Luka | Rozwiązanie |
 | --- | --- |
 | L1 | T8 zwraca czas wystąpienia minimum i maksimum (`at`) |
 | L2 | T8 `group_by`: none / hour / day (tabela ≤ 20 wierszy, reszta w CSV); T10 dostaje raport `measurement_hourly` |
@@ -203,12 +214,13 @@ poza ewentualnym T12 z L9.
 | L5 | T8 `compare: previous` (ten sam mechanizm co T1, D2) |
 | L6 | T8 metryka `reactive_energy` (całka Q i przyrost licznika energii biernej) z `agg: sum`; zakres przez funkcję z ograniczeniem czasu (K6-U4) |
 | L7 | T8 `agg: outside_band` (minuty poza pasmem i minuty z danymi) dla napięcia i częstotliwości, nominał i pasmo w `config/chat.yaml`; metryka pochodna `reactive_ratio` (Q/P); histogram napięcia – tylko link |
-| L8 | T9 rozszerzony: sekundy wg kodu `meter_error_code` i `link_status`, przyrost licznika błędów, wiek danych licznika (maks.), wiersze na minutę, odchyłka całki mocy od licznika wzorcowego na dobę |
-| L9 | widok `chat_tariffs` w 021 (stawki z datami obowiązywania, znacznik „tymczasowe”); kalendarz dni wolnych – do decyzji: T12 `calendar` (czy dzień jest wolny / lista dni wolnych w miesiącu) albo tylko dopisek typu dnia w wynikach T1/T3/T11 |
+| L8 | T9 rozszerzony: sekundy wg kodu `meter_error_code` i `link_status`, przyrost licznika błędów, wiek danych licznika (maks.), wiersze na minutę, odchyłka całki mocy od licznika wzorcowego na dobę. **(U2)** rozbicie z surowych `measurements` tylko do 31 dni (dane co 1 s w skompresowanych chunkach – 90 dni nie zmieści się w 5 s); dłużej – dobowe `meter_error_s`, `gap_s` i pokrycie z `energy_daily`, bez rozbicia na kody; czas w teście `perf` w k3 |
+| L9 | widok `chat_tariffs` w 021 (stawki z datami obowiązywania, znacznik „tymczasowe”); **bez T12**: typ dnia (roboczy / sobota / niedziela i święto) jako dopisek w wynikach T1, T3, T5, T11; pytanie o cały kalendarz → odpowiedź z szablonu z odesłaniem do pulpitu „Koszty i stany” |
 | L10 | T5 dla urządzeń rodzaju `pump`: stany praca / postój z `pump_1m_calc.running` (pompa nie ma `energy_state_1m`) |
 
 Wszystkie luki to nowe wartości parametrów w katalogu i więcej pracy w k1 (katalog) oraz k3 (narzędzia). W fazie A nocy 8.12 katalog jest
-mierzony w wersji z pomiaru. Po dopisaniu luk prefiks rośnie, więc `num_ctx` sprawdzam ponownie w k8 **[po pomiarze]**.
+mierzony w wersji z pomiaru. Po dopisaniu luk prefiks rośnie, więc `num_ctx` sprawdzam ponownie w k8 **[po pomiarze]**,
+a trafność routera na rozszerzonym katalogu – w porównaniu modeli k8 (U1: przy spadku rzadkie parametry L6 i szczegóły L8 → ścieżka SQL).
 
 ## 5. Co na `aip-test`, a co na produkcji
 
@@ -219,9 +231,9 @@ mierzony w wersji z pomiaru. Po dopisaniu luk prefiks rośnie, więc `num_ctx` s
 | k3 | narzędzia + zapytania referencyjne na danych testowych | harness odczytem |
 | k4 | router i szablony z atrapą, harness na atrapie | harness z wybranym modelem |
 | k5 | walidator, ≥ 20 obejść, druga linia uprawnień | – (kod już przetestowany) |
-| k6 | usługa `chat` z atrapą, pulpit „Czat AI”, próba osadzenia (O2) | Grafana z pulpitem + restart |
-| k7 | dostawca chmurowy (atrapa HTTP), test braku ruchu | test sieci na produkcji |
-| k8 | – | Ollama, `chat`, modele, pomiar RAM/CPU, porównanie, wybór |
+| k6 | usługa `chat` z atrapą, pulpit „Czat AI”, osadzenie z `frame-ancestors` (O2, U4) | Grafana z pulpitem + restart w osobnym oknie (U3) |
+| k7 | dostawca Gemini (atrapa HTTP), test braku ruchu; jedno prawdziwe wywołanie ręcznie | test sieci na produkcji |
+| k8 | – | Ollama, `chat` przez `up -d --no-deps` z kontrolą reszty (U3), modele, pomiar RAM/CPU, porównanie, wybór |
 
 Zmiany w `docker-compose.test.yml` i `tests/run-tests.sh` (k2, k6) to pliki testowe, A1 ich nie obejmuje.
 Zmiana w `db/migrate.py` (k2) nie działa na produkcji, dopóki k8 nie uruchomi `migrate`.
@@ -249,18 +261,29 @@ Zmiana w `db/migrate.py` (k2) nie działa na produkcji, dopóki k8 nie uruchomi 
 | pn 7.12 | B0 (raport `e6-pomiary-b0.md` z digestem) |
 | wt 8.12, 22:00 | noc pomiaru (rezerwa 9–10.12) |
 | śr 9.12 | raport `e6-pomiary-wstepne.md`, uzupełnienie rozdz. 6 tego planu → review |
-| 10–13.12 | k1 (bez bazy), potem k2 na `aip-test` (3 przebiegi) |
+| 10–13.12 | po „ok” do raportu z pomiaru i rozdz. 6: k1 (bez bazy), potem k2 na `aip-test` (3 przebiegi; nie w dniu spodziewanego startu k7c – U5) |
 | 14–16.12 | **k7c** – etap 6 stoi |
 | od 17.12 | k3–k7 kolejno, każdy z review |
 | po k7 | k8 – wdrożenie, porównanie modeli wt–sob, wybór, kryterium 17/20 |
 
-Daty po 13.12 zależą od k7c i review każdego kroku. Tempo nie jest celem, kolejność tak.
+Daty po 13.12 zależą od k7c i review każdego kroku. Tempo nie jest celem, kolejność tak. Jeśli sygnał o Alarmie krytycznym
+przyjdzie przed 14.12, bieżący krok kończy się na najbliższej granicy (commit + raport) i etap stoi do końca k7c (U5).
 
-## 8. Otwarte decyzje
+## 8. Decyzje (review `e6-k0-review.md`, „ok” Grzegorza 5.12.2026)
 
-- **O1** – dostawca chmury (Claude albo Gemini): potrzebny przed k7.
-- **O2** – `GF_PANELS_DISABLE_SANITIZE_HTML=true` albo sam link: potrzebne w k6 (próba na `aip-test`), wdrożenie w k8.
-- **Luki L1–L10** (rozdz. 4) – które przyjmujemy. L9: T12 `calendar` czy dopisek. L7: histogram tylko jako link.
-- **k2:** `REVOKE SELECT ON chat_log FROM app_reader` – tak / nie.
+| Sprawa | Decyzja | Gdzie w planie |
+| --- | --- | --- |
+| **O1** – dostawca chmury | **Gemini przez Google AI Studio (darmowy limit).** Klucz wpisuje Grzegorz do `.env` przed k7. Wg `e6-decyzje.md` (O1): w demie w porządku, produkt udostępniany w EOG wymagałby usługi płatnej – zmiana dostawcy lub planu to jeden plik (`LLMProvider`) i klucz w `.env` | k7 |
+| **O2** – osadzenie w Grafanie | **Tak** – pulpit „Czat AI” z `<iframe>`, `GF_PANELS_DISABLE_SANITIZE_HTML=true`; strona czatu z `frame-ancestors` tylko dla Grafany, adres osiągalny z przeglądarki (U4). Sam link zostaje dodatkowo w nagłówku pulpitów | k6 (`aip-test`), k8 (produkcja) |
+| Luki L1–L8, L10 | przyjęte; L4 przez SQL z rezerwą `group_by: weekday_hour`; L8 z ograniczeniem U2 | rozdz. 4, k1, k3 |
+| L9 | widok `chat_tariffs` w 021 – tak; **bez T12** – typ dnia jako dopisek w T1, T3, T5, T11; pytanie o cały kalendarz → szablon z odesłaniem do „Koszty i stany” | k2, k3, k4 |
+| L7 – histogram napięcia | tylko link | rozdz. 4 |
+| `REVOKE SELECT ON chat_log FROM app_reader` | **tak**; test w macierzy uprawnień k2 | k2 |
+| U1 – katalog a trafność | domyślne wartości, krótkie opisy, few-shot T8 (k1); przy spadku trafności w k8 rzadkie parametry → SQL, kryterium bez zmian | rozdz. 2, k1, k8 |
+| U2 – T9 z surowych danych | do 31 dni z `measurements`, dłużej z `energy_daily` bez kodów; test `perf` | rozdz. 4, k3 |
+| U3 – nowe usługi w produkcyjnym Compose | `config` przed/po, `up -d --no-deps ollama chat`, `RestartCount` reszty bez zmian, smartWARE nietknięte; restart Grafany osobno | k8 |
+| U4 – osadzenie | `frame-ancestors`, adres z przeglądarki użytkownika, test na `aip-test` | k6 |
+| U5 – kolejność a k7c | krok kończy się na granicy przy sygnale o Alarmie krytycznym; k2 nie w dniu startu k7c | rozdz. 1, k2, rozdz. 7 |
 
-Plan e6-k0 gotowy do przeglądu.
+Otwarte zostaje tylko to, co zależy od pomiaru (rozdz. 6). **k1 zaczyna się po raporcie `e6-pomiary-wstepne.md`, uzupełnieniu
+rozdz. 6 i „ok”.**
