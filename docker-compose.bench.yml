@@ -1,0 +1,55 @@
+# E6 pomiar wstępny modeli lokalnych (docs/handoff/e6-pomiary-wstepne-plan.md). Osobny projekt `aip-bench` (A1–A3):
+# bez wspólnych sieci z `ai-predykcja`, bez depends_on, bez haseł i bez .env. Produkcja (docker-compose.yml) bez zmian.
+# Uruchamianie zawsze: docker compose -p aip-bench -f docker-compose.bench.yml ...
+# Warianty CPU (W1–W3): BENCH_CPUS (domyślnie 4); W3 dodatkowo plik docker-compose.bench-cpuset.yml z BENCH_CPUSET.
+# Obraz Ollamy: tag i digest wpisuję w B0 po pobraniu, osobnym commitem (D9); tests/bench/*.sh odmawiają startu bez @sha256.
+name: aip-bench
+
+x-logging: &bench-logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  ollama:
+    image: ollama/ollama:pin-in-b0
+    restart: "no"
+    environment:
+      TZ: Europe/Warsaw
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: ${BENCH_MAX_LOADED:-1}
+      OLLAMA_CONTEXT_LENGTH: "8192"
+      OLLAMA_KEEP_ALIVE: 30m
+    ports:
+      - "127.0.0.1:11434:11434"   # tylko lokalnie; klient `bench` łączy się przez sieć projektu
+    volumes:
+      - ollama:/root/.ollama
+    mem_limit: 7g
+    memswap_limit: 7g
+    cpu_shares: 128               # przy rywalizacji o CPU produkcja (domyślnie 1024) ma pierwszeństwo
+    cpus: ${BENCH_CPUS:-4}
+    logging: *bench-logging
+
+  bench:
+    image: aip-pytest:local       # zbudowany z tests/Dockerfile (python:3.12.16-slim-trixie@sha256:5e2b…, PyYAML) – nic nie pobiera
+    profiles: [client]
+    restart: "no"
+    user: "${BENCH_UID:-1000}:${BENCH_GID:-1000}"
+    entrypoint: ["python", "/bench/llm_bench.py"]
+    environment:
+      TZ: Europe/Warsaw
+      OLLAMA_URL: http://ollama:11434
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./tests/bench:/bench:ro
+      - ./config/devices.yaml:/config/devices.yaml:ro
+      - ./docs:/docs:ro
+      - ${BENCH_OUT:-${HOME}/aip-bench}:/out
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging: *bench-logging
+
+volumes:
+  ollama:
+    name: aip_ollama              # stała nazwa: modele zostają na etap 6 (`down` bez -v)

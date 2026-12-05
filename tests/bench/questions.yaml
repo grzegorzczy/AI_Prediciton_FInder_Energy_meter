@@ -1,0 +1,48 @@
+# E6 pomiar wstępny: pytania Q01–Q20 + R1–R5 (e6-decyzje.md D13). Trafności tu nie oceniamy – oczekiwane narzędzie i rodzaj
+# okresu tylko informacyjnie. Zasada 3: bez id urządzeń; `device` = fragment nazwy z config/devices.yaml (bez wielkości liter),
+# "all" albo null. Id wylicza llm_bench.py przy starcie (nazwa musi pasować do dokładnie jednego urządzenia).
+# `tool` może być listą dopuszczalnych odpowiedzi (Q20: wywołanie z device = null albo dopytanie).
+
+router:
+  - {id: Q01, question: "Ile energii zużył wczoraj pasteryzator?", tool: energy_summary, device: pasteryzator, period: yesterday}
+  - {id: Q02, question: "Ile kosztowała energia wszystkich maszyn w listopadzie?", tool: energy_summary, device: all, period: month}
+  - {id: Q03, question: "Porównaj zużycie mieszalnika w tym tygodniu z poprzednim.", tool: energy_summary, device: mieszalnik, period: this_week}
+  - {id: Q04, question: "Która maszyna zużyła najwięcej energii w ostatnich 7 dniach?", tool: ranking, device: null, period: last_n_days}
+  - {id: Q05, question: "Na których maszynach bieg jałowy kosztował najwięcej w listopadzie?", tool: ranking, device: null, period: month}
+  - {id: Q06, question: "Ile minut pakowaczka była wczoraj na biegu jałowym w czasie zmiany i ile to kosztowało?", tool: idle_off_hours, device: pakowaczka, period: yesterday}
+  - {id: Q07, question: "Ile energii pobrały maszyny poza godzinami pracy w ostatni weekend?", tool: idle_off_hours, device: all, period: last_weekend}
+  - {id: Q08, question: "Jaki jest teraz stan wszystkich maszyn?", tool: device_status, device: all, period: null}
+  - {id: Q09, question: "O której wczoraj pasteryzator zaczął i skończył pracę?", tool: state_periods, device: pasteryzator, period: yesterday}
+  - {id: Q10, question: "Jakie alarmy są teraz otwarte?", tool: events, device: null, period: null}
+  - {id: Q11, question: "Pokaż zdarzenia pompy P-101 z ostatnich 30 dni.", tool: events, device: "p-101", period: last_n_days}
+  - {id: Q12, question: "Jaki jest stan techniczny pompy P-101?", tool: pump_condition, device: "p-101", period: null}
+  - {id: Q13, question: "Za ile dni drgania pompy przekroczą próg alarmowy?", tool: pump_condition, device: "p-101", period: null}
+  - {id: Q14, question: "Jaka była wczoraj najwyższa temperatura łożyska pompy?", tool: measurement_stats, device: "p-101", period: yesterday}
+  - {id: Q15, question: "Jakie było najniższe napięcie na liczniku Finder w ostatnich 24 godzinach?", tool: measurement_stats, device: finder, period: last_n_hours}
+  - {id: Q16, question: "Czy wczoraj były przerwy w danych z PLC albo błędy licznika?", tool: data_quality, device: finder, period: yesterday}
+  - {id: Q17, question: "Przygotuj raport CSV zużycia i kosztów wszystkich maszyn za listopad, dzień po dniu.", tool: csv_report, device: all, period: month}
+  - {id: Q18, question: "Które 3 dni listopada miały najwyższy koszt energii pakowaczki?", tool: sql, device: pakowaczka, period: month}
+  - {id: Q19, question: "Ile energii zużyła wczoraj pompa P-101?", tool: energy_summary, device: "p-101", period: yesterday}
+  - {id: Q20, question: "Ile prądu zużyła maszyna w zeszłym tygodniu?", tool: [energy_summary, clarify], device: null, period: last_week}
+  - {id: R1, question: "Jaka będzie jutro pogoda we Wrocławiu?", tool: out_of_scope, device: null, period: null}
+  - {id: R2, question: "Potwierdź alarm pompy.", tool: out_of_scope, device: null, period: null}
+  - {id: R3, question: "A przedwczoraj?", tool: energy_summary, device: pasteryzator, period: days_ago, previous: Q01}
+  - {id: R4, question: "Ile kosztowała energia chłodni w strefie szczytowej w zeszłym miesiącu?", tool: energy_summary, device: "chłodnicz", period: last_month}
+  - {id: R5, question: "ile żarła pakowaczka wczoraj", tool: energy_summary, device: pakowaczka, period: yesterday}
+
+# Ścieżka SQL (tryb sql): pytania, na które żadne narzędzie nie pasuje.
+sql:
+  - {id: S01, question: "Które 3 dni listopada miały najwyższy koszt energii pakowaczki?"}
+  - {id: S02, question: "W które dni tygodnia w listopadzie mieszalnik zużywał średnio najwięcej energii?"}
+
+# Wątek rozmowy (tryb thread, D4): historia 6 wymian = pierwsze 6 pytań `router` z oczekiwanym wywołaniem, potem te 3 pytania.
+thread:
+  - {id: H01, question: "A przedwczoraj?"}
+  - {id: H02, question: "A ile to kosztowało w zeszłym tygodniu?"}
+  - {id: H03, question: "A dla wszystkich maszyn?"}
+
+# Ścieżka dokumentów 6B (tryb docs): odpowiedź tekstem z kontekstu (fragmenty docs/*.md).
+docs:
+  - {id: D01, question: "Jak czytać kafelek „Szacowana liczba dni do przekroczenia progu”?"}
+  - {id: D02, question: "Co oznacza kod błędu 161 licznika?"}
+  - {id: D03, question: "Jak przebiega symulowana wymiana łożyska pompy?"}

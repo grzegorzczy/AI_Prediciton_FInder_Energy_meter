@@ -1,0 +1,5 @@
+# E6 pomiar, wariant W3: Ollama przypięta do wybranych rdzeni (lista z `lscpu -e` w B0, bez rdzenia 0).
+# Tylko jako drugi plik: docker compose -p aip-bench -f docker-compose.bench.yml -f docker-compose.bench-cpuset.yml ...
+services:
+  ollama:
+    cpuset: ${BENCH_CPUSET:?ustaw BENCH_CPUSET (np. 1,2,3) – wariant W3}

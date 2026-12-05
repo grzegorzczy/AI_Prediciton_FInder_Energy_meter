@@ -55,10 +55,11 @@ lscpu -e; nproc; free -m; df -h /var/lib/docker ~; cat /sys/devices/system/cpu/c
 for z in /sys/class/thermal/thermal_zone*; do echo "$z $(cat $z/type) $(cat $z/temp) $(cat $z/trip_point_*_type 2>/dev/null | tr '\n' ' ')"; done
 docker stats --no-stream; sh ~/ai-predykcja/docs/ops/mem-anon.sh
 docker exec aip-timescaledb psql -U app_reader -d energy -c "SELECT name, default_version FROM pg_available_extensions WHERE name IN ('vector','vectorscale')"
-docker pull ollama/ollama:<najnowszy stabilny tag z dnia>      # rozmiar, czas, digest → commit docker-compose.bench.yml
+# pobieranie WYŁĄCZNIE przez sondę + pull_models.sh (U2, rozdz. 9) – nigdy ręczną pętlą:
+setsid nohup sh tests/bench/impact_probe.sh --run b0 </dev/null >/dev/null 2>&1 &   # potem ≥ 10 min odniesienia
+sh tests/bench/pull_models.sh --image ollama/ollama:<najnowszy stabilny tag z dnia>   # rozmiar, czas, digest → commit
 docker compose -p aip-bench -f docker-compose.bench.yml up -d ollama        # BENCH_CPUS=4
-for m in qwen2.5:3b llama3.2:3b gemma3:4b qwen3.5:4b bge-m3 qwen3-embedding:0.6b embeddinggemma nomic-embed-text; do
-  /usr/bin/time -f "%e s" docker exec aip-bench-ollama-1 ollama pull $m; done
+sh tests/bench/pull_models.sh                                               # modele po kolei, czasy w ~/aip-bench/pulls.csv
 docker exec aip-bench-ollama-1 ollama list; for m in …; do docker exec aip-bench-ollama-1 ollama show $m; done
 docker compose -p aip-bench -f docker-compose.bench.yml stop               # do wieczora zatrzymana
 ```
@@ -70,7 +71,8 @@ docker compose -p aip-bench -f docker-compose.bench.yml stop               # do 
 **Wieczór** (jedno polecenie, odłączone od ssh):
 
 ```sh
-setsid nohup sh tests/bench/run_bench.sh --device <id Findera z devices.yaml> --until 00:45 </dev/null >/dev/null 2>&1 &
+setsid nohup sh tests/bench/run_bench.sh --until 00:45 --temp-limit <próg S4 z B0> [--cpuset <3 rdzenie z B0>] [--smartware <adres z B0>] </dev/null >/dev/null 2>&1 &
+# id PLC, metryka łącza i liczniki skrypt bierze sam z config/devices.yaml (zasada 3); log: ~/aip-bench/run-<data>.log
 ```
 
 ## 4. Harmonogram wieczoru (pn–pt, P1)
@@ -176,5 +178,15 @@ Pobieranie ok. 16 GB – czas zależy od łącza internetowego zakładu (port `e
 - **Adres smartWARE** – ustalam w B0; niejednoznaczny → pytanie do Grzegorza.
 
 Zmiana w liście plików (rozdz. 2): dochodzi `tests/bench/pull_models.sh` (U2). Układ (projekt, sieci, fazy, S1–S5) bez zmian.
+
+**Po przeglądzie kodu (agent `reviewer`, 5.12) – doprecyzowania, układ bez zmian:**
+- `embed_chunks.txt` nie jest w repo: 200 fragmentów powstaje z `docs/*.md` (krótkie akapity łączone do ≥ 300 znaków), a zestaw zapisuje się z SHA-256 jako `~/aip-bench/embed-chunks-<sha>.json`. W rezerwie i w k8 porównujemy wyniki tylko przy tym samym SHA.
+- RAM przy dwóch modelach (M4 pkt 4) mierzę jako najlepszy model czatu + każdy model embeddingów, czyli układ 6B, nie dwa modele embeddingów.
+- `--temp-limit` (próg S4 z B0, 60–105 °C) jest obowiązkowy. Sonda odrzuca próg spoza zakresu, np. 0 przy niezaprogramowanym `passive`.
+- C i linia końcowa mieszczą się przed twardym końcem (jak w tabeli rozdz. 4). Części opcjonalne startują tylko, gdy ich szacowany czas mieści się przed tą rezerwą.
+- `query_ms` sondy to czas całego `docker exec … psql`, nie sam SQL. Ten sam narzut jest w linii bazowej.
+- `pull_models.sh` wymaga ≥ 10 min działania sondy (odniesienie). Przy STOP albo martwej sondzie zabija klienta i zatrzymuje Ollamę (`stop ollama`), bo samo zabicie `docker exec` nie kończy pobierania w kontenerze. Sondę uruchamiam przez `setsid nohup`.
+- `run_bench.sh` ma strażnika sondy: gdy sonda zginie w trakcie nocy, powstaje STOP, a Ollama zostaje zatrzymana.
+- T1: RAM modelu jako maksimum `anon`, `file_mapped` i ich sumy w oknie modelu. `memory.peak` rośnie od utworzenia kontenera, wspólnego dla modeli fazy A, więc nie mówi nic o pojedynczym modelu.
 
 Plan e6-pomiary-wstepne gotowy do przeglądu.

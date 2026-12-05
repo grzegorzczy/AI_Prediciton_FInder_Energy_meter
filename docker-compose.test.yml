@@ -142,6 +142,8 @@ services:
       - ./tests:/repo/tests:ro
       - ./pytest.ini:/repo/pytest.ini:ro
       - ./docker-compose.yml:/repo/docker-compose.yml:ro
+      - ./docker-compose.bench.yml:/repo/docker-compose.bench.yml:ro          # E6 pomiar (tests/test_bench_files.py)
+      - ./docker-compose.bench-cpuset.yml:/repo/docker-compose.bench-cpuset.yml:ro
     working_dir: /repo
     command: ["pytest", "-c", "/repo/pytest.ini"]
     mem_limit: 256m
