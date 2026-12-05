@@ -142,7 +142,11 @@ Pobieranie ok. 16 GB – czas zależy od łącza internetowego zakładu (port `e
 
 ## 9. Uwagi z review (`e6-pomiary-wstepne-review.md`, OK Z UWAGAMI) – wiążą zamiast odpowiednich miejsc wyżej
 
-**Terminy (Grzegorz, 4.12):** B0 w **poniedziałek 7.12** (dzień), pomiar **wtorek 8.12 od 22:00**, rezerwa 9–10.12.
+**Terminy (Grzegorz, zmiana 5.12 – zastępuje terminy z 4.12 i rozdz. 4):** B0 **sobota 5.12 wieczorem** (albo niedziela 6.12 rano),
+próba z jednym pytaniem zaraz po B0; noc pomiaru **niedziela 6.12 od 22:00** (twardy koniec 00:45); rezerwa **pn 7.12 – wt 8.12**.
+Raport `e6-pomiary-b0.md` w jednym commicie z digestem obrazu Ollamy. Model niepobrany w całości → noc bez niego (N2).
+S1 w czasie pobierania → przerwa, raport i decyzja Grzegorza o dokończeniu przed nocą (zamiast „po 22:00 tego samego dnia”).
+Granice A3 bez zmian (najpóźniej 11.12, od 13.12 bez obciążenia modelem).
 
 **U1 – S1 liczony z `link_status`, nie z odczytów Findera (E2-PLC1).**
 - Sprawdzone 4.12 (`app_reader`, 60 min): `link_status` urządzenia PLC (id i nazwa metryki z `config/devices.yaml`: `plc.id`, `link_metric`) ma odstęp p50 = p99 = maks. = **1,00 s**. Według `docs/status-codes.md` jest publikowany w każdym cyklu, także przy `meter_status` ≠ 0 i przy niedostępnym PLC.

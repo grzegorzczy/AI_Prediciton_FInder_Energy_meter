@@ -237,7 +237,7 @@ def test_compose_is_a_separate_project_without_production_links(compose):
 
 def test_ollama_service_limits_and_volume(compose):
     svc = compose["services"]["ollama"]
-    assert svc["image"].startswith("ollama/ollama:")
+    assert re.fullmatch(r"ollama/ollama:[^@ ]+@sha256:[0-9a-f]{64}", svc["image"])   # przypięty w B0 (5.12)
     assert svc["mem_limit"] == "7g" and svc["cpu_shares"] == 128 and "BENCH_CPUS" in str(svc["cpus"])
     env = svc["environment"]
     assert env["OLLAMA_NUM_PARALLEL"] == "1" and env["OLLAMA_CONTEXT_LENGTH"] == "8192"
@@ -417,12 +417,20 @@ def test_probe_rejects_out_of_range_temp_limit(probe_env):
 
 
 def test_run_bench_logs_bad_arguments_and_refuses_unpinned_image(tmp_path):
-    env = dict(os.environ, BENCH_OUT=str(tmp_path), PATH=f"/nonexistent:{os.environ['PATH']}")
+    # kopia repo z obrazem bez digestu (w repo obraz jest już przypięty po B0)
+    repo = tmp_path / "repo"
+    (repo / "tests" / "bench").mkdir(parents=True)
+    (repo / "tests" / "bench" / "run_bench.sh").write_bytes((BENCH / "run_bench.sh").read_bytes())
+    (repo / "docker-compose.bench.yml").write_text("services:\n  ollama:\n    image: ollama/ollama:pin-in-b0\n",
+                                                  encoding="utf-8")
+    out = tmp_path / "out"
+    env = dict(os.environ, BENCH_OUT=str(out), PATH=f"/nonexistent:{os.environ['PATH']}")
     for args, msg in ((["--device", "x"], "nieznany argument: --device"),
                       (["--temp-limit", "90"], "nieprzypięty digestem")):
-        res = subprocess.run(["sh", str(BENCH / "run_bench.sh"), *args], env=env, capture_output=True, timeout=20)
+        res = subprocess.run(["sh", str(repo / "tests" / "bench" / "run_bench.sh"), *args], env=env,
+                             capture_output=True, timeout=20)
         assert res.returncode == 1
-        logs = "".join(p.read_text(encoding="utf-8") for p in tmp_path.glob("run-*.log"))
+        logs = "".join(p.read_text(encoding="utf-8") for p in out.glob("run-*.log"))
         assert msg in logs                                     # W7: błąd w logu, nie w /dev/null
 
 
