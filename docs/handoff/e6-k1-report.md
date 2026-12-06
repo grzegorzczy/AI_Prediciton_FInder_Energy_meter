@@ -189,4 +189,5 @@ z granicami obu okien 020.
 
 **Do decyzji:** C7 – czy „w ostatnim miesiącu” / „przez ostatni miesiąc” to `last_n_days 30` (analogicznie do U2), a
 `last_month` tylko „w zeszłym / poprzednim miesiącu”? Proponuję tak, jednym zdaniem w prompcie, w k4.
+**Decyzja Grzegorza 6.12: tak** – wpisane do k4 w `e6-k0-plan.md`. k1 zamknięty.
 
