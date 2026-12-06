@@ -379,3 +379,247 @@ def test_run_refuses_incomplete_call(env):
 def test_context_needs_aware_now(env):
     with pytest.raises(ValueError):
         ToolContext(env["chat"], env["cfg"], datetime(2026, 12, 2, 10, 0))
+
+
+# --- T7 pump_condition ---------------------------------------------------------------------------------------------------------
+
+def test_t7_pump_condition_matches_reference(env):                                # Q12, Q13
+    r = call(env, "pump_condition", device=PUMP)
+    (e,) = ref(env, "pump_condition_now", device=PUMP)
+    s = r.summary
+    assert s["level"] == e["level"] == "warning" and s["level_kind"] == "vibration"
+    assert [ev["kind"] for ev in s["open_machine_events"]] == ["vibration", "anomaly"]          # 11:00 – po „teraz”
+    assert close(s["vibration_mm_s"], e["vibration"]) and s["running_minutes_used"] == 60
+    assert s["bearing_temperature_c"] == pytest.approx(61.0) and s["running_now"] is True
+    t = s["trend"]
+    assert t["local_day"] == "2026-12-02" and t["status"] == "ok" and close(t["days_to_target"], e["days_to_target"])
+    assert t["days_lower"] == 16 and t["days_upper"] is None and t["upper_open"] is True
+    assert s["anomaly"]["scored_minutes"] == 60 and s["anomaly"]["outside_minutes"] == 20
+    assert r.rows == []
+
+
+def test_t7_history_and_reasons(env):
+    r = call(env, "pump_condition", device=PUMP, history_days=7)
+    assert [row["local_day"] for row in r.rows] == [f"2026-11-{d}" for d in range(26, 31)] + ["2026-12-01", "2026-12-02"]
+    assert [row["status"] for row in r.rows[:2]] == ["no_trend", "no_trend"] and r.rows[0]["reason"] == "too_few_days"
+    assert all(row["days_to_target"] is None for row in r.rows[:2])
+
+
+def test_t7_without_trend_rows(env):
+    r = call(env, "pump_condition", now=datetime(2026, 11, 1, 12, 0, tzinfo=TZ), device=PUMP)
+    assert r.status == "no_trend_data" and r.summary["trend"] is None and r.summary["vibration_mm_s"] is None
+
+
+# --- T8 measurement_stats ------------------------------------------------------------------------------------------------------
+
+def test_t8_pump_max_yesterday_with_time(env):                                    # Q14, L1
+    r = call(env, "measurement_stats", device=PUMP, metric="bearing_temperature", agg="max", period={"kind": "yesterday"})
+    lo, hi = span(r)
+    (e,) = ref(env, "measurement_raw", device=PUMP, metric="bearing_temperature", **{"from": lo, "to": hi})
+    assert r.summary["max"] == pytest.approx(e["max"]) and r.summary["min"] == pytest.approx(e["min"])
+    assert close(r.summary["avg"], e["avg"]) and r.summary["samples"] == e["samples"]
+    assert datetime.fromisoformat(r.summary["at_max"]) == e["at_max"]
+    assert r.summary["resolution"] == "minute" and r.meta["source_table"] == "pump_1m"
+
+
+def test_t8_last_24_hours_uses_hours_and_edges(env):                              # Q15
+    r = call(env, "measurement_stats", device="finder_7m24_1", metric="voltage", agg="min",
+             period={"kind": "last_n_hours", "n": 24})
+    lo, hi = span(r)
+    first, last, _ = tbase.full_minutes(tbase.periods.Range(lo, hi, "last_n_hours"))
+    (e,) = ref(env, "measurement_raw", device="finder_7m24_1", metric="voltage", **{"from": first, "to": last})
+    assert r.summary["resolution"] == "hour" and "energy_1h" in r.meta["source_table"]
+    assert r.summary["min"] == pytest.approx(e["min"]) and r.summary["max"] == pytest.approx(e["max"])
+    assert close(r.summary["avg"], e["avg"]) and r.summary["samples"] == e["samples"]
+    assert datetime.fromisoformat(r.summary["at_min"]) == e["at_min"]
+    assert datetime.fromisoformat(r.summary["at_max"]) == e["at_max"]
+    assert r.meta["sources"] == ["real"]
+
+
+def test_t8_group_by_day(env):                                                    # L2
+    r = call(env, "measurement_stats", device="sim_mieszalnik", metric="voltage", period={"kind": "this_week"}, group_by="day")
+    lo, hi = span(r)
+    first, last, _ = tbase.full_minutes(tbase.periods.Range(lo, hi, "this_week"))
+    expected = ref(env, "measurement_by_local_day", device="sim_mieszalnik", metric="voltage", **{"from": first, "to": last})
+    assert [row["key"] for row in r.rows] == [e["day"].isoformat() for e in expected] == ["2026-11-30", "2026-12-01", "2026-12-02"]
+    for row, e in zip(r.rows, expected):
+        assert row["min"] == pytest.approx(e["min"]) and row["max"] == pytest.approx(e["max"]) and close(row["avg"], e["avg"])
+
+
+@pytest.mark.parametrize("metric,low,high", [("voltage", 207.0, 253.0), ("frequency", 49.8, 50.2)])
+def test_t8_outside_band(env, metric, low, high):                                 # L7
+    r = call(env, "measurement_stats", device="finder_7m24_1", metric=metric, agg="outside_band", period={"kind": "yesterday"})
+    lo, hi = span(r)
+    (e,) = ref(env, "minutes_outside_band", device="finder_7m24_1", metric=metric, low=low, high=high, **{"from": lo, "to": hi})
+    assert r.summary["data_minutes"] == e["data_minutes"] == 1440
+    assert r.summary["outside_minutes"] == e["outside_minutes"] > 0
+    assert r.summary["band"]["low"] == pytest.approx(low) and r.summary["band"]["high"] == pytest.approx(high)
+
+
+def test_t8_reactive_energy_sum(env):                                              # L6
+    r = call(env, "measurement_stats", device="finder_7m24_1", metric="reactive_energy", agg="sum", period={"kind": "yesterday"})
+    lo, hi = span(r)
+    (e,) = ref(env, "reactive_integral", device="finder_7m24_1", poll=1.0, **{"from": lo, "to": hi})
+    assert close(r.summary["sum_pos_varh"], e["pos_varh"]) and close(r.summary["sum_neg_varh"], e["neg_varh"])
+
+
+def test_t8_compare_previous(env):                                                # L5
+    r = call(env, "measurement_stats", device="sim_mieszalnik", metric="active_power", agg="avg", compare="previous",
+             period={"kind": "last_n_days", "n": 1})
+    lo, hi = span(r)
+    prev = r.meta["previous"]["period"]
+    p_lo, p_hi = datetime.fromisoformat(prev["from"]), datetime.fromisoformat(prev["to"])
+    f1, l1, _ = tbase.full_minutes(tbase.periods.Range(lo, hi, "x"))
+    f0, l0, _ = tbase.full_minutes(tbase.periods.Range(p_lo, p_hi, "x"))
+    (now_e,) = ref(env, "measurement_raw", device="sim_mieszalnik", metric="active_power", **{"from": f1, "to": l1})
+    (prev_e,) = ref(env, "measurement_raw", device="sim_mieszalnik", metric="active_power", **{"from": f0, "to": l0})
+    assert close(r.summary["avg"], now_e["avg"])
+    assert abs(r.summary["diff_avg_pct"] - (now_e["avg"] - prev_e["avg"]) / prev_e["avg"] * 100) < 0.01
+
+
+def test_t8_now_and_stale_now(env):
+    r = call(env, "measurement_stats", device="finder_7m24_1", metric="active_power", period={"kind": "now"})
+    assert r.summary["value"] == 100 and r.summary["age_s"] == pytest.approx(3)
+    stale = call(env, "measurement_stats", device="finder_7m24_1", metric="voltage", period={"kind": "now"})
+    assert stale.status == "no_data" and stale.summary["value"] is None                    # ostatnie napięcie o 9:00
+
+
+def test_t8_all_devices_and_limits(env):
+    r = call(env, "measurement_stats", device="all", metric="active_power", period={"kind": "yesterday"})
+    assert {row["device"] for row in r.rows} == set(METERS)
+    finder = next(row for row in r.rows if row["device"] == "finder_7m24_1")
+    assert finder["samples"] > 0
+    with pytest.raises(ToolError):
+        call(env, "measurement_stats", device="all", metric="active_power", period={"kind": "yesterday"}, group_by="day")
+    with pytest.raises(PeriodTooLong):
+        call(env, "measurement_stats", device="sim_mieszalnik", metric="voltage", group_by="hour",
+             period={"kind": "range", "from": "2026-10-25", "to": "2026-11-30"})
+
+
+# --- T9 data_quality -----------------------------------------------------------------------------------------------------------
+
+def test_t9_yesterday_finder_matches_reference(env):                              # Q16
+    r = call(env, "data_quality", device="finder_7m24_1", period={"kind": "yesterday"})
+    lo, hi = span(r)
+    (e,) = ref(env, "data_quality_minutes", device="finder_7m24_1", **{"from": lo, "to": hi})
+    (codes,) = ref(env, "meter_error_codes", device="finder_7m24_1", **{"from": lo, "to": hi})
+    (w,) = ref(env, "data_windows_in_period", **{"from": lo, "to": hi})
+    row = r.rows[0]
+    assert row["meter_error_s"] == e["meter_error_s"] == 2400 and row["gap_s"] == e["gap_s"]
+    assert row["no_data_minutes"] == e["no_data_minutes"] == 40
+    b = r.summary["breakdown"]["finder_7m24_1"]
+    assert b["error_codes"] == [{"code": 5, "samples": codes["code5_samples"]}] and b["error_count_increase"] == 3
+    assert b["max_data_age_ms"] == pytest.approx(1000 + 2390)
+    assert r.summary["breakdown"]["plc_link"]["bad_samples"] == codes["link_bad_samples"] == 30
+    assert [ev["id"] for ev in r.summary["data_events"]] == (w["data_events"] or [])
+    assert [x["id"] for x in r.summary["data_windows"]] == (w["windows"] or [])
+    assert r.meta["source_table"] == "energy_state_1m, measurements"
+
+
+def test_t9_long_period_uses_daily_rows_without_codes(env):                       # U2
+    r = call(env, "data_quality", device="sim_pakowaczka", period={"kind": "range", "from": "2026-10-20", "to": "2026-11-30"})
+    assert r.meta["source_table"] == "energy_daily" and r.summary["breakdown"] is None
+    lo, hi = span(r)
+    (e,) = ref(env, "data_quality_minutes", device="sim_pakowaczka", **{"from": lo, "to": hi})
+    assert r.rows[0]["gap_s"] == pytest.approx(e["gap_s"]) == 90 * 60
+    assert r.rows[0]["coverage"] < 1 and r.rows[0]["whole_days"] is True
+
+
+def test_t9_long_period_does_not_touch_measurements(env, monkeypatch):            # U2
+    from chat.tools import base as b
+
+    seen = []
+    orig = b.ToolContext.query
+
+    def spy(self, sql, params=None):
+        seen.append(sql)
+        return orig(self, sql, params)
+
+    monkeypatch.setattr(b.ToolContext, "query", spy)
+    call(env, "data_quality", device="finder_7m24_1", period={"kind": "range", "from": "2026-10-20", "to": "2026-11-30"})
+    assert seen and not any("measurements" in s for s in seen)
+
+
+def test_t9_all_devices_includes_pump_coverage(env):
+    r = call(env, "data_quality", period={"kind": "yesterday"})
+    rows = {row["device"]: row for row in r.rows}
+    assert set(rows) == {*METERS, PUMP}
+    assert rows[PUMP]["coverage"] == pytest.approx(1.0) and rows[PUMP]["meter_error_s"] is None
+
+
+# --- T10 csv_report ------------------------------------------------------------------------------------------------------------
+
+def _parse_csv(text):
+    assert text.startswith("\ufeff")
+    lines = text[1:].split("\r\n")
+    assert lines[-1] == ""
+    return [line.split(";") for line in lines[:-1]]
+
+
+def test_t10_energy_daily_all_november(env):                                      # Q17
+    r = call(env, "csv_report", report="energy_daily", device="all", period={"kind": "month", "date": "2026-11"})
+    table = _parse_csv(r.meta["csv"])
+    header, body = table[0], table[1:]
+    assert header[:5] == ["Doba", "Urządzenie", "Nazwa", "Energia [kWh]", "Koszt [zł]"]
+    assert len(body) == 30 * 5 == r.summary["rows"] and len(r.rows) == 20
+    assert body[0][0] == "01.11.2026" and {row[1] for row in body} == set(METERS)
+    lo, hi = span(r)
+    (q02,) = ref(env, "energy_device_period", devices=METERS, **{"from": lo, "to": hi})
+    total = sum(float(row[4].replace(",", ".")) for row in body)
+    assert close(total, q02["cost_zl"])
+    assert [s["device"] for s in r.meta["skipped"]] == [PUMP]
+
+
+def test_t10_other_reports(env):
+    ev = call(env, "csv_report", report="events", device=PUMP, period={"kind": "last_n_days", "n": 30})
+    assert len(_parse_csv(ev.meta["csv"])) == 1 + 3
+    st = call(env, "csv_report", report="state_periods", device="sim_pasteryzator", period={"kind": "yesterday"})
+    assert _parse_csv(st.meta["csv"])[1][1].startswith("01.12.2026 00:00")
+    mh = call(env, "csv_report", report="measurement_hourly", device="finder_7m24_1", metric="voltage",
+              period={"kind": "yesterday"})
+    assert len(_parse_csv(mh.meta["csv"])) == 1 + 24
+    pd = call(env, "csv_report", report="pump_daily", device=PUMP, period={"kind": "last_week"})
+    body = _parse_csv(pd.meta["csv"])[1:]
+    assert [row[0] for row in body] == ["28.11.2026", "29.11.2026"]                     # pomiary pompy od 28.11
+    assert body[0][2] == "0" and "," not in body[0][2]                                    # sobota: pompa stoi (pn–pt)
+    with pytest.raises(ToolError):
+        call(env, "csv_report", report="pump_daily", device="sim_chlodnia", period={"kind": "last_week"})
+
+
+# --- T11 energy_forecast -------------------------------------------------------------------------------------------------------
+
+def test_t11_next_month_from_day_type_means(env):                                 # D15
+    r = call(env, "energy_forecast", device="all", month="next")
+    hist = ref(env, "daily_estimate_kwh", devices=METERS, **{"from": datetime(2026, 11, 4, tzinfo=TZ),
+                                                            "to": datetime(2026, 12, 2, tzinfo=TZ)})
+    assert len(hist) == 28 == r.meta["history"]["full_days"]
+    cfg = env["cfg"]
+    by_type = {}
+    for h in hist:
+        by_type.setdefault(cfg.day_type(h["local_day"]), []).append(h["kwh"])
+    expected, d = 0.0, datetime(2027, 1, 1).date()
+    while d < datetime(2027, 2, 1).date():
+        vals = by_type[cfg.day_type(d)]
+        expected += sum(vals) / len(vals)
+        d += timedelta(days=1)
+    assert close(r.summary["energy_kwh"], expected)
+    price = sum(h["zl"] for h in hist) / sum(h["kwh"] for h in hist)
+    assert close(r.summary["cost_zl"], expected * price)
+    assert r.summary["energy_low_kwh"] <= r.summary["energy_kwh"] <= r.summary["energy_high_kwh"]
+    assert r.summary["remaining_days_by_type"] == {"workday": 19, "saturday": 5, "sunday_holiday": 7}   # 1.01 i 6.01 święta
+    assert r.summary["measured_kwh"] == 0 and r.period["from"].startswith("2027-01-01")
+
+
+def test_t11_current_month_adds_measured(env):
+    r = call(env, "energy_forecast", device="sim_chlodnia", month="current")
+    assert r.summary["measured_kwh"] > 0 and r.summary["energy_kwh"] > r.summary["measured_kwh"]
+    assert r.summary["price_provisional"] is True                                         # grudzień: stawki tymczasowe
+
+
+def test_t11_too_few_days(env):
+    r = call(env, "energy_forecast", now=datetime(2026, 11, 1, 12, 0, tzinfo=TZ), device="all", month="current")
+    assert r.status == "too_few_days" and r.summary == {} and r.meta["history"]["full_days"] == 12
+
+
+def test_t11_pump_has_no_energy(env):
+    assert call(env, "energy_forecast", device=PUMP).status == "no_energy_measurement"

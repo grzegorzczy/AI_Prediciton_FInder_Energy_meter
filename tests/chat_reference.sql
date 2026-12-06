@@ -120,3 +120,91 @@ SELECT id FROM events
 WHERE (%(device)s::text IS NULL OR device_id = %(device)s)
   AND opened_at < %(to)s AND coalesce(closed_at, 'infinity') > %(from)s AND opened_at <= %(now)s
 ORDER BY id;
+
+-- name: measurement_raw
+-- T8 / Q14, Q15: min / średnia / maks. z SUROWYCH pomiarów (nie z agregatów) i minuta wystąpienia min / maks.
+SELECT min(value) AS min, max(value) AS max, avg(value) AS avg, count(*) AS samples,
+       (SELECT date_trunc('minute', m2.time) FROM measurements m2 WHERE m2.device_id = %(device)s AND m2.metric = %(metric)s
+          AND m2.time >= %(from)s AND m2.time < %(to)s ORDER BY m2.value ASC, m2.time LIMIT 1) AS at_min,
+       (SELECT date_trunc('minute', m2.time) FROM measurements m2 WHERE m2.device_id = %(device)s AND m2.metric = %(metric)s
+          AND m2.time >= %(from)s AND m2.time < %(to)s ORDER BY m2.value DESC, m2.time LIMIT 1) AS at_max
+FROM measurements
+WHERE device_id = %(device)s AND metric = %(metric)s AND time >= %(from)s AND time < %(to)s;
+
+-- name: measurement_by_local_day
+-- T8 group_by day: doba lokalna z surowych pomiarów.
+SELECT (time AT TIME ZONE %(tz)s)::date AS day, min(value) AS min, max(value) AS max, avg(value) AS avg
+FROM measurements
+WHERE device_id = %(device)s AND metric = %(metric)s AND time >= %(from)s AND time < %(to)s
+GROUP BY 1 ORDER BY 1;
+
+-- name: minutes_outside_band
+-- T8 agg outside_band (L7): minuty z danymi i minuty, w których którakolwiek próbka napięcia jest poza [low, high]
+-- (jak panel „Poza pasmem U [min]”: min albo maks. minuty poza pasmem); częstotliwość – średnia minuty poza pasmem.
+SELECT count(*) AS data_minutes,
+       count(*) FILTER (WHERE CASE WHEN %(metric)s = 'voltage' THEN mn < %(low)s OR mx > %(high)s
+                                   ELSE av < %(low)s OR av > %(high)s END) AS outside_minutes
+FROM (SELECT date_trunc('minute', time) AS minute, min(value) AS mn, max(value) AS mx, avg(value) AS av
+      FROM measurements WHERE device_id = %(device)s AND metric = %(metric)s AND time >= %(from)s AND time < %(to)s
+      GROUP BY 1) x;
+
+-- name: reactive_integral
+-- T8 reactive_energy (L6): całka mocy biernej [varh] = Σ Q × okres próbek / 3600, osobno Q > 0 i |Q < 0|.
+SELECT sum(value) FILTER (WHERE value > 0) * %(poll)s / 3600.0 AS pos_varh,
+       abs(sum(value) FILTER (WHERE value < 0)) * %(poll)s / 3600.0 AS neg_varh
+FROM measurements
+WHERE device_id = %(device)s AND metric = 'reactive_power' AND time >= %(from)s AND time < %(to)s;
+
+-- name: pump_condition_now
+-- T7 / Q12, Q13: najwyższe otwarte zdarzenie machine, średnia drgań z 60 ostatnich minut pracy (surowe pomiary: minuta pracy =
+-- wszystkie próbki obrotów > 0), ostatni wiersz trend_daily.
+SELECT (SELECT severity FROM events WHERE device_id = %(device)s AND category = 'machine' AND opened_at <= %(now)s
+          AND (closed_at IS NULL OR closed_at > %(now)s)
+        ORDER BY array_position(ARRAY['info', 'warning', 'alarm', 'critical'], severity) DESC LIMIT 1) AS level,
+       (SELECT avg(v) FROM (
+            SELECT avg(m.value) AS v FROM measurements m
+            WHERE m.device_id = %(device)s AND m.metric = 'vibration_rms' AND m.time < date_trunc('minute', %(now)s::timestamptz)
+              AND m.time > %(now)s::timestamptz - INTERVAL '7 days'
+              AND date_trunc('minute', m.time) IN (
+                  SELECT date_trunc('minute', s.time) FROM measurements s
+                  WHERE s.device_id = %(device)s AND s.metric = 'speed' AND s.time > %(now)s::timestamptz - INTERVAL '7 days'
+                  GROUP BY 1 HAVING bool_and(s.value > 0))
+            GROUP BY date_trunc('minute', m.time) ORDER BY date_trunc('minute', m.time) DESC LIMIT 60) r) AS vibration,
+       (SELECT days_to_target FROM trend_daily WHERE device_id = %(device)s AND metric = 'vibration'
+          AND local_day <= (%(now)s::timestamptz AT TIME ZONE %(tz)s)::date ORDER BY local_day DESC LIMIT 1) AS days_to_target;
+
+-- name: data_quality_minutes
+-- T9 / Q16: sekundy błędu licznika i braku próbki, pokrycie (do 31 dni – z minut).
+SELECT sum(meter_error_s) AS meter_error_s, sum(gap_s) AS gap_s, count(*) FILTER (WHERE state = 'no_data') AS no_data_minutes
+FROM energy_state_1m
+WHERE device_id = %(device)s AND bucket >= %(from)s AND bucket < %(to)s;
+
+-- name: meter_error_codes
+-- T9 (L8): próbki wg kodu błędu licznika i sekundy PLC offline (link_status ≠ 0) z surowych pomiarów.
+SELECT (SELECT count(*) FROM measurements WHERE device_id = %(device)s AND metric = 'meter_error_code' AND value = 5
+          AND time >= %(from)s AND time < %(to)s) AS code5_samples,
+       (SELECT count(*) FROM measurements WHERE device_id = 'plc-01' AND metric = 'link_status' AND value <> 0
+          AND time >= %(from)s AND time < %(to)s) AS link_bad_samples;
+
+-- name: data_windows_in_period
+-- T9: okna data_windows przecinające zakres; zdarzenia diagnostyki danych w zakresie.
+SELECT (SELECT array_agg(id ORDER BY id) FROM data_windows WHERE start_time < %(to)s AND end_time > %(from)s) AS windows,
+       (SELECT array_agg(id ORDER BY id) FROM events WHERE category = 'data' AND opened_at < %(to)s AND opened_at <= %(now)s
+          AND coalesce(closed_at, 'infinity') > %(from)s) AS data_events;
+
+-- name: daily_estimate_kwh
+-- T11 (D15): doba lokalna × urządzenie z minut – energia z uzupełnieniem = energia / pokrycie doby (pokrycie ≥ 50 %),
+-- suma urządzeń na dobę; tylko doby, w których każde urządzenie ma szacunek.
+SELECT local_day, sum(wh / 1000.0 / cov) AS kwh, sum(zl / cov) AS zl FROM (
+    SELECT local_day, device_id, wh, zl,
+           cov_min * 60.0 / extract(epoch FROM ((local_day + 1)::timestamp AT TIME ZONE %(tz)s)
+                                              - (local_day::timestamp AT TIME ZONE %(tz)s)) AS cov
+    FROM (SELECT (s.bucket AT TIME ZONE %(tz)s)::date AS local_day, s.device_id, sum(s.energy_wh) AS wh, sum(s.cost_zl) AS zl,
+                 sum(s.coverage) AS cov_min
+          FROM energy_state_1m s
+          WHERE s.device_id = ANY(%(devices)s::text[]) AND s.bucket >= %(from)s AND s.bucket < %(to)s
+          GROUP BY 1, 2) g
+) x
+WHERE cov >= 0.5
+GROUP BY local_day HAVING count(*) = cardinality(%(devices)s::text[])
+ORDER BY local_day;

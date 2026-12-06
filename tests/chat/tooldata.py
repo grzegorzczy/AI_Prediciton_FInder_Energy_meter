@@ -110,6 +110,85 @@ EVENTS = [   # (device, category, kind, severity, opened, closed, transitions)
 ]
 
 
+# T8: pomiary liczników co 10 s (agregaty energy_1m/1h, energy_ext_1m/1h z odświeżenia). Kończą się o 9:00 2.12 – ostatnie
+# odczyty mocy dla T4 (NOW − 3 s, mieszalnik NOW − 20 min) są osobno. Napięcie i częstotliwość czasem poza pasmem (L7).
+SERIES_FROM = datetime(2026, 11, 30, 0, 0, tzinfo=TZ)
+SERIES_TO = datetime(2026, 12, 2, 9, 0, tzinfo=TZ)
+SERIES = {   # urządzenie → [(metryka, wyrażenie od g = sekunda od SERIES_FROM, jednostka)]
+    "sim_mieszalnik": [("active_power", "6000 + 4000 * sin(g / 700.0)", "W"),
+                       ("reactive_power", "0.3 * (6000 + 4000 * sin(g / 700.0))", "var"),
+                       ("voltage", "231 + 24 * sin(g / 610.0)", "V"), ("current", "9 + 6 * sin(g / 700.0)", "A"),
+                       ("power_factor", "0.92 + 0.03 * sin(g / 500.0)", "")],
+    "finder_7m24_1": [("active_power", "7 + sin(g / 300.0)", "W"), ("reactive_power", "2 * sin(g / 333.0)", "var"),
+                      ("voltage", "232 + 22 * sin(g / 650.0)", "V"), ("frequency", "50 + 0.25 * sin(g / 900.0)", "Hz"),
+                      ("thd_voltage", "2.5 + sin(g / 450.0)", "%"), ("phase_angle", "20 + 5 * sin(g / 400.0)", "°")],
+}
+SERIES_STEP_S = 10
+
+TREND_DAYS = 20       # trend_daily pompy: doby 13.11–2.12; od 28.11 status ok, wcześniej no_trend / too_few_days
+
+
+def _series(conn) -> None:
+    seconds = int((SERIES_TO - SERIES_FROM).total_seconds())
+    for dev, metrics in SERIES.items():
+        source = "real" if dev == "finder_7m24_1" else "sim"
+        for metric, expr, unit in metrics:
+            conn.execute("INSERT INTO measurements (time, device_id, metric, value, unit, source) "
+                         f"SELECT %s::timestamptz + g * INTERVAL '1 second', %s, %s, ({expr})::float8, %s, %s "
+                         "FROM generate_series(0, %s - 1, %s) AS g ON CONFLICT DO NOTHING",
+                         (SERIES_FROM, dev, metric, unit, source, seconds, SERIES_STEP_S))
+
+
+# T9: diagnostyka Findera 1.12 03:00–03:40 (kod błędu 5, licznik błędów 10 → 14, wiek danych) i PLC offline 03:00–03:05
+DIAG_FROM = datetime(2026, 12, 1, 3, 0, tzinfo=TZ)
+
+
+def _diagnostics(conn) -> None:
+    conn.execute("INSERT INTO devices (device_id, name, site, line, kind, source, meta) VALUES "
+                 "('plc-01', 'PLC', 'zaklad1', 'linia1', 'plc', 'real', '{}') ON CONFLICT (device_id) DO NOTHING")
+    rows = [("finder_7m24_1", "meter_error_code", "5", 2400), ("finder_7m24_1", "meter_error_count", "10 + floor(g / 600.0)", 2400),
+            ("finder_7m24_1", "meter_data_age_ms", "1000 + g", 2400), ("plc-01", "link_status", "3", 300)]
+    for dev, metric, expr, seconds in rows:
+        conn.execute("INSERT INTO measurements (time, device_id, metric, value, unit, source) "
+                     f"SELECT %s::timestamptz + g * INTERVAL '1 second', %s, %s, ({expr})::float8, '', 'real' "
+                     "FROM generate_series(0, %s - 1, 10) AS g", (DIAG_FROM, dev, metric, seconds))
+
+
+def _refresh(conn, view: str, start, end) -> None:
+    for attempt in range(10):                  # zadanie polityki w tle może akurat odświeżać (jak dbtools.refresh_all)
+        try:
+            conn.execute(f"CALL refresh_continuous_aggregate('{view}', %s, %s)", (start, end))
+            return
+        except psycopg.errors.LockNotAvailable:
+            if attempt == 9:
+                raise
+            time.sleep(1)
+
+
+def _condition(conn) -> None:
+    conn.execute("INSERT INTO anomaly_models (model_version, device_id, train_from, train_to, train_minutes, expected_minutes, "
+                 "features, quantile, threshold, n_estimators, random_state, sklearn_version, config_version) VALUES "
+                 "('m1', %s, '2026-10-01', '2026-10-15', 5000, 5200, ARRAY['vibration'], 0.995, -0.6, 100, 0, 'test', 'test')",
+                 (PUMP,))
+    # 60 ostatnich ocenionych minut pracy 2.12 (9:15–10:14), co trzecia poza progiem
+    conn.execute("INSERT INTO anomaly_scores (bucket, device_id, model_version, score, threshold, is_outside, features) "
+                 "SELECT b, %s, 'm1', CASE WHEN k %% 3 = 0 THEN -0.7 ELSE -0.4 END, -0.6, k %% 3 = 0, '{}' "
+                 "FROM generate_series(1, 70) k, LATERAL (SELECT %s::timestamptz - k * INTERVAL '1 minute' AS b) x",
+                 (PUMP, datetime(2026, 12, 2, 10, 15, tzinfo=TZ)))
+    for i in range(TREND_DAYS):
+        day = NOW.date() - timedelta(days=i)
+        if day >= date(2026, 11, 28):
+            dtt = 20.0 - i
+            conn.execute("INSERT INTO trend_daily (local_day, device_id, metric, target, day_median, eval_minutes, window_from, "
+                         "window_days, slope_per_day, r2, fitted, days_to_target, days_lower, days_upper, status, config_version) "
+                         "VALUES (%s, %s, 'vibration', 4.5, 2.0, 900, %s, 14, 0.03, 0.8, 2.0, %s, %s, %s, 'ok', 'test')",
+                         (day, PUMP, day - timedelta(days=14), dtt, dtt - 4, float("inf") if i == 0 else dtt + 5))
+        else:
+            conn.execute("INSERT INTO trend_daily (local_day, device_id, metric, target, day_median, eval_minutes, status, "
+                         "reason, config_version) VALUES (%s, %s, 'vibration', 4.5, 1.9, 900, 'no_trend', 'too_few_days', 'test')",
+                         (day, PUMP))
+
+
 def _devices(conn) -> None:
     sys.path.insert(0, str(REPO / "services" / "chat" / "src"))
     from chat.config import load_config
@@ -146,14 +225,12 @@ def seed(conn) -> None:
                                    "p_run": p_run, "p_idle": p_idle, "p_off": p_off, "provisional_from": PROVISIONAL_FROM})
     _energy_daily(conn, list(METERS))
     conn.execute(PUMP_SQL, {"device": PUMP, "start": PUMP_FROM, "end": COMPUTED_END})
-    for attempt in range(10):                  # zadanie polityki w tle może akurat odświeżać (jak dbtools.refresh_all)
-        try:
-            conn.execute("CALL refresh_continuous_aggregate('pump_1m', %s, %s)", (PUMP_FROM, NOW + timedelta(minutes=1)))
-            break
-        except psycopg.errors.LockNotAvailable:
-            if attempt == 9:
-                raise
-            time.sleep(1)
+    _refresh(conn, "pump_1m", PUMP_FROM, NOW + timedelta(minutes=1))
+    _series(conn)
+    _diagnostics(conn)
+    for view in ("energy_1m", "energy_ext_1m", "energy_1h", "energy_ext_1h"):
+        _refresh(conn, view, SERIES_FROM - timedelta(hours=1), NOW + timedelta(hours=1))
+    _condition(conn)
     # ostatnie odczyty liczników (T4: wiek ostatniego odczytu); mieszalnik – 20 min temu
     for dev in METERS:
         last = NOW - (timedelta(minutes=20) if dev == "sim_mieszalnik" else timedelta(seconds=3))
