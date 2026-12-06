@@ -1,0 +1,78 @@
+# Czat AI z danymi (etap 6A): słownik czatu i ustawienia usługi `chat`. Urządzenia – config/devices.yaml (zasada 3; tego pliku
+# czat nie zmienia, A1), kalendarz i strefa czasu – config/site.yaml. Walidacja: python -m chat.config --check
+# Wartości oznaczone [po pomiarze] są celowo puste (null): uzupełnia je raport e6-pomiary-wstepne.md (rozdz. 6 e6-k0-plan.md).
+# Usługa w trybie produkcyjnym (--strict) nie wystartuje, dopóki któraś z nich jest pusta.
+
+llm:
+  provider: ollama
+  ollama_url: http://ollama:11434        # sieć wewnętrzna usługi (D7); adres w k8
+  models: null           # [po pomiarze] lista dozwolona: [{name: "qwen2.5:3b", digest: "<sha256 manifestu>"}, …]; *-cloud zablokowane
+  default_model: null    # [po pomiarze] jeden z models (wybór ostateczny w k8 – D14, kryterium 17/20)
+  num_ctx: null          # [po pomiarze] start 8192; 4096, jeśli prefiks + wątek + odpowiedź się mieszczą; zapas na luki L1–L10 (N5)
+  num_thread: null       # [po pomiarze] liczba wątków (wariant CPU W1–W3)
+  keep_alive: null       # [po pomiarze] P11 – model stale w pamięci, jeśli RAM pozwala (np. "-1" albo "30m")
+  temperature: 0
+  seed: 20261208
+  strict_schema: false   # false = schemat odpowiedzi jak w pomiarze (nazwa narzędzia + obiekt args); true = anyOf per narzędzie
+
+thread:                  # D4: wątek rozmowy – do N ostatnich wymian (pytanie + wywołanie, bez wyników)
+  max_exchanges: null    # [po pomiarze] start 6 (tryb thread – przyrost czasu)
+  idle_timeout_min: 30
+
+response_time_target:    # [po pomiarze] P10: propozycja p50 ≤ 20 s / p95 ≤ 45 s – potwierdzenie albo korekta po nocy
+  p50_s: null
+  p95_s: null
+
+limits:                  # D3, U2
+  minute_data_days: 92
+  daily_data_days: 366
+  hourly_csv_days: 31
+  raw_measurements_days: 31     # U2: T9 z rozbiciem na kody z surowych measurements; dłużej – dobowe sumy z energy_daily
+  statement_timeout_s: 5        # zasada 4 (konta czatu: statement_timeout)
+  table_rows: 20                # tabela w odpowiedzi; reszta w CSV (D8)
+  sql_row_limit: 500            # D5: LIMIT dopisany lub zmniejszony
+  csv_valid_days: 7
+
+quality:                 # L7: pasma do agg outside_band = domyślne zmienne pulpitu „Jakość energii” (orientacyjne, nie ocena z normą)
+  voltage: { nominal: 230, band_pct: 10 }
+  frequency: { nominal: 50, band_abs: 0.2 }
+
+cloud:                   # D9, O1 (5.12): Gemini przez Google AI Studio; domyślnie wyłączona; klucz tylko w .env (zasada 6)
+  enabled: false
+  provider: gemini
+  model: null            # [k7] nazwa modelu Gemini – przed k7
+  api_key_env: GEMINI_API_KEY
+
+# D2: aliasy z odmianą; słowo z '*' = początek słowa (pomp* → pompa, pompy, pompie…). Bez polskich znaków też pasuje.
+# Każde id istnieje w devices.yaml, każde urządzenie ma alias, żaden alias nie wskazuje dwóch celów (test k1).
+aliases:
+  all: ["wszystk* maszyn*", "wszystk* urządze*", "wszystk* licznik*", "cały zakład", "całego zakładu", "całym zakładzie",
+        "cała flota", "całej floty"]
+  finder_7m24_1: ["finder*", "7m 24", "licznik* prawdziw*", "licznik* rzeczywist*", "prawdziw* licznik*"]
+  sim_pasteryzator: ["pasteryzator*"]
+  sim_chlodnia: ["chłodni*", "agregat* chłodnicz*"]
+  sim_mieszalnik: ["mieszalnik*"]
+  sim_pakowaczka: ["pakowaczk*", "pakowaczc*"]
+  sim_pump_p101: ["pomp*", "p 101", "p101"]
+
+# U1: przykłady few-shot do promptu routera – głównie T8 (luki L1, L2, L5, L6, L7). Każde wywołanie przechodzi walidację katalogu
+# i urządzeń (test k1). Parametry równe domyślnym pominięte – tak samo ma odpowiadać model.
+examples:
+  - question: "Ile energii zużył wczoraj pasteryzator?"
+    call: {tool: energy_summary, args: {device: sim_pasteryzator, period: {kind: yesterday}}}
+  - question: "Jaka była dziś maksymalna moc czynna na liczniku Finder i o której?"
+    call: {tool: measurement_stats, args: {device: finder_7m24_1, metric: active_power, agg: max, period: {kind: today}}}
+  - question: "Ile minut napięcie było poza pasmem w ostatnim tygodniu?"
+    call: {tool: measurement_stats, args: {device: finder_7m24_1, metric: voltage, agg: outside_band, period: {kind: last_week}}}
+  - question: "Pokaż średnią temperaturę łożyska pompy dzień po dniu w tym miesiącu."
+    call: {tool: measurement_stats, args: {device: sim_pump_p101, metric: bearing_temperature, agg: avg, group_by: day,
+                                           period: {kind: this_month}}}
+  - question: "Ile energii biernej pobrał wczoraj mieszalnik?"
+    call: {tool: measurement_stats, args: {device: sim_mieszalnik, metric: reactive_energy, agg: sum, period: {kind: yesterday}}}
+  - question: "Porównaj napięcie z ostatnich 24 godzin z poprzednią dobą."
+    call: {tool: measurement_stats, args: {device: finder_7m24_1, metric: voltage, compare: previous,
+                                           period: {kind: last_n_hours, n: 24}}}
+  - question: "Jakie jest teraz napięcie na liczniku Finder?"
+    call: {tool: measurement_stats, args: {device: finder_7m24_1, metric: voltage, period: {kind: now}}}
+  - question: "Wyłącz pompę."
+    call: {tool: out_of_scope, args: {reason: command}}

@@ -1,0 +1,154 @@
+"""E6-k1: config/chat.yaml – walidator, wartości [po pomiarze], zgodność z devices.yaml i site.yaml."""
+from __future__ import annotations
+
+import copy
+import os
+import subprocess
+import sys
+
+import pytest
+
+from chat.config import MEASUREMENT_KEYS, SIM_METER_METRICS, load_config_dicts, main
+from chat.errors import ConfigError
+from dbtools import REPO
+
+
+def load(chat, devices, site, **kw):
+    return load_config_dicts(chat, devices, site, **kw)
+
+
+def test_repo_config_loads(cfg):
+    assert cfg.timezone.key == "Europe/Warsaw"
+    assert {d.kind for d in cfg.devices.values()} == {"energy_meter", "pump"}
+    assert cfg.cloud["enabled"] is False and cfg.cloud["provider"] == "gemini"              # D9, O1
+    assert cfg.limits["minute_data_days"] == 92 and cfg.limits["daily_data_days"] == 366
+    assert cfg.limits["hourly_csv_days"] == 31 and cfg.limits["raw_measurements_days"] == 31  # U2
+    assert cfg.quality["voltage"] == {"nominal": 230, "band_pct": 10}                         # = zmienne pulpitu „Jakość”
+    assert cfg.llm["temperature"] == 0 and cfg.llm["strict_schema"] is False
+
+
+def test_measurement_values_are_placeholders_until_the_report(cfg):
+    assert cfg.pending == MEASUREMENT_KEYS          # wszystkie [po pomiarze] puste do raportu e6-pomiary-wstepne.md
+
+
+def test_strict_load_refuses_missing_measurement_values(raws):
+    with pytest.raises(ConfigError, match=r"\[po pomiarze\].*llm\.models"):
+        load(*raws, require_complete=True)
+
+
+def complete(chat):
+    chat = copy.deepcopy(chat)
+    chat["llm"].update(models=[{"name": "qwen2.5:3b", "digest": "cd232a7a8d590449a99eb8fe29b614ef9bf3624d2d17faa496e1135ba4188be0"}],
+                       default_model="qwen2.5:3b", num_ctx=8192,
+                       num_thread=3, keep_alive="-1")
+    chat["thread"]["max_exchanges"] = 6
+    chat["response_time_target"].update(p50_s=20, p95_s=45)
+    return chat
+
+
+def test_complete_config_passes_strict(raws):
+    chat, devices, site = raws
+    cfg = load(complete(chat), devices, site, require_complete=True)
+    assert cfg.pending == ()
+
+
+@pytest.mark.parametrize("change, msg", [
+    (lambda c: c["llm"].update(models=[{"name": "gpt-oss:120b-cloud", "digest": "abcdef123456"}]), "chmurze Ollamy"),
+    (lambda c: c["llm"].update(default_model="llama3.2:3b"), "nie jest na liście"),
+    (lambda c: c["llm"].update(models=[{"name": "qwen2.5:3b", "digest": "latest"}]), "sha256"),
+    (lambda c: c["llm"].update(models=[{"name": "qwen2.5:3b", "digest": "357c53fb659c"}]), "sha256"),        # C6: pełny skrót
+    (lambda c: c["llm"].update(ollama_url="https://ollama.com/api"), "lokalna Ollama"),                     # C6
+    (lambda c: c["llm"].update(keep_alive="forever"), "keep_alive"),
+    (lambda c: c["llm"].update(temperature=0.7), "temperature"),
+    (lambda c: c["llm"].update(provider="openai"), "tylko ollama"),
+    (lambda c: c["llm"].update(colour="red"), "nieznane pola"),
+    (lambda c: c.update(extra={}), "nieznane pola"),
+    (lambda c: c["limits"].update(minute_data_days=0), "dodatnia"),
+    (lambda c: c["limits"].pop("table_rows"), "table_rows"),
+    (lambda c: c["response_time_target"].update(p50_s=50, p95_s=45), "p50 większe"),
+    (lambda c: c["cloud"].update(enabled=True), "cloud.model"),
+    (lambda c: c["cloud"].update(provider="claude"), "gemini"),
+    (lambda c: c["cloud"].update(api_key_env="AIza-secret-key"), "nazwa zmiennej"),
+    (lambda c: c["quality"]["voltage"].update(band_pct=150), "0–100"),
+    (lambda c: c["aliases"].update(sim_nowa=["nowa*"]), "nie ma takiego urządzenia"),
+    (lambda c: c["aliases"].pop("sim_mieszalnik"), "bez aliasu"),
+    (lambda c: c["aliases"]["sim_chlodnia"].append("pasteryzator*"), "to samo"),
+    (lambda c: c["examples"].append({"question": "?", "call": {"tool": "measurement_stats",
+                                     "args": {"device": "sim_pump_p101", "metric": "voltage", "period": {"kind": "today"}}}}),
+     "nie mierzy"),
+    (lambda c: c["examples"].append({"question": "?", "call": {"tool": "energy_summary", "args": {}}}), "bez wymaganych"),
+    (lambda c: c["examples"].append({"question": "?", "call": {"tool": "nope", "args": {}}}), "nieznane narzędzie"),
+])
+def test_bad_config_is_rejected_with_location(raws, change, msg):
+    chat, devices, site = raws
+    chat = complete(chat)
+    change(chat)
+    with pytest.raises(ConfigError, match=msg):
+        load(chat, devices, site)
+
+
+def test_bad_timezone_and_unknown_device_kind(raws):
+    chat, devices, site = raws
+    with pytest.raises(ConfigError, match="strefa"):
+        load(chat, devices, {**site, "timezone": "Mars/Olympus"})
+    devices = copy.deepcopy(devices)
+    devices["devices"][0]["kind"] = "boiler"
+    with pytest.raises(ConfigError, match="nieobsługiwany"):
+        load(chat, devices, site)
+
+
+@pytest.mark.parametrize("change, msg", [
+    (lambda d: d["devices"][0].pop("source"), "source"),                                    # C6: bez zgadywania źródła
+    (lambda d: d["devices"][0].update(profile="nieznany"), "bez znanego profilu"),
+    (lambda d: d["devices"][0].update(source="test"), "real albo sim"),
+])
+def test_devices_yaml_is_not_guessed(raws, change, msg):
+    chat, devices, site = raws
+    devices = copy.deepcopy(devices)
+    change(devices)
+    with pytest.raises(ConfigError, match=msg):
+        load(chat, devices, site)
+
+
+def test_device_metrics_follow_devices_yaml(cfg, raws):
+    _, devices, _ = raws
+    finder = next(d for d in devices["devices"] if d["source"] == "real")
+    real = cfg.devices[finder["id"]]
+    assert {"voltage", "frequency", "thd_voltage", "meter_temperature", "reactive_energy", "reactive_ratio"} <= real.metrics
+    pump = next(d for d in cfg.devices.values() if d.kind == "pump")
+    assert pump.metrics == {"vibration", "bearing_temperature", "motor_current", "flow", "speed"} and not pump.has_energy
+    sim = [d for d in cfg.devices.values() if d.kind == "energy_meter" and d.source == "sim"]
+    assert sim and all("frequency" not in d.metrics and "reactive_energy" in d.metrics for d in sim)
+
+
+def test_sim_meter_metrics_match_the_simulator():
+    sys.path.insert(0, str(REPO / "services" / "simulator" / "src"))
+    from simulator.samples import METER_METRICS
+    published = {m for m, _ in METER_METRICS} - {"energy_import_wh"}
+    assert published == set(SIM_METER_METRICS)
+
+
+def test_no_secrets_and_no_device_ids_in_chat_code():
+    src = REPO / "services" / "chat" / "src" / "chat"
+    text = "".join(p.read_text(encoding="utf-8") for p in src.rglob("*.py"))                # także przyszłe tools/, llm/
+    for word in ("finder_7m24", "sim_pasteryzator", "sim_pump", "192.168.", "AIza", "password="):
+        assert word not in text, word                                       # zasady 3 i 6
+
+
+def test_cli_check_and_strict(capsys):
+    args = ["--chat", str(REPO / "config" / "chat.yaml"), "--devices", str(REPO / "config" / "devices.yaml"),
+            "--site", str(REPO / "config" / "site.yaml")]
+    assert main(["--check", *args]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("OK:") and "do uzupełnienia po pomiarze: llm.models" in out
+    assert main(["--check", "--strict", *args]) == 2
+    assert "[po pomiarze]" in capsys.readouterr().err
+
+
+def test_module_entry_point_runs():
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(REPO / "services" / "chat" / "src"),
+                                                                      os.environ.get("PYTHONPATH")]))}
+    res = subprocess.run([sys.executable, "-m", "chat.config", "--check"], cwd=REPO, env=env, capture_output=True,
+                         text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    assert "chmura wyłączona" in res.stdout

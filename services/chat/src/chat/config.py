@@ -1,0 +1,303 @@
+"""Wczytanie i walidacja config/chat.yaml razem z devices.yaml (zasada 3) i site.yaml (strefa czasu).
+
+Każdy błąd = ConfigError z miejscem. Wartości [po pomiarze] mogą być puste (null) – `pending` je wylicza; z require_complete=True
+(start usługi na produkcji, k8) pusta wartość jest błędem.
+Sprawdzenie bez bazy:  python -m chat.config --check [--strict] [--chat config/chat.yaml] [--devices …] [--site …]
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import yaml
+
+from . import catalog
+from .aliases import AliasIndex
+from .errors import CallError, ConfigError
+
+# Wartości ustalane po pomiarze wstępnym (e6-k0-plan.md rozdz. 6) – w repo puste do raportu e6-pomiary-wstepne.md
+MEASUREMENT_KEYS = ("llm.models", "llm.default_model", "llm.num_ctx", "llm.num_thread", "llm.keep_alive",
+                    "thread.max_exchanges", "response_time_target.p50_s", "response_time_target.p95_s")
+TOP_KEYS = {"llm", "thread", "response_time_target", "limits", "quality", "cloud", "aliases", "examples"}
+LLM_KEYS = {"provider", "ollama_url", "models", "default_model", "num_ctx", "num_thread", "keep_alive", "temperature", "seed",
+            "strict_schema"}
+LIMIT_KEYS = ("minute_data_days", "daily_data_days", "hourly_csv_days", "raw_measurements_days", "statement_timeout_s",
+              "table_rows", "sql_row_limit", "csv_valid_days")
+# Wielkości liczników symulatora (services/simulator: samples.METER_METRICS bez stanu licznika; test pilnuje zgodności)
+SIM_METER_METRICS = ("active_power", "reactive_power", "voltage", "current", "power_factor")
+PUMP_METRICS = tuple(n for n, m in catalog.METRICS.items() if "pump" in m.kinds)
+_KEEP_ALIVE = re.compile(r"^-1$|^0$|^\d+(s|m|h)$")
+_DIGEST = re.compile(r"^(sha256:)?[0-9a-f]{64}$")          # pełny skrót manifestu (B0: e6-pomiary-b0.md)
+
+
+@dataclass(frozen=True)
+class Device:
+    id: str
+    name: str
+    kind: str                        # energy_meter | pump
+    source: str                      # real | sim
+    metrics: frozenset[str]          # nazwy z catalog.METRICS
+
+    @property
+    def has_energy(self) -> bool:    # K0-D9: pompa nie ma pomiaru energii (T1–T3 → „brak pomiaru energii”)
+        return self.kind == "energy_meter"
+
+    def ref(self) -> catalog.DeviceRef:
+        return catalog.DeviceRef(self.kind, self.metrics)
+
+
+@dataclass(frozen=True)
+class ChatConfig:
+    timezone: ZoneInfo
+    devices: dict[str, Device]
+    aliases: AliasIndex
+    llm: dict
+    thread: dict
+    response_time_target: dict
+    limits: dict
+    quality: dict
+    cloud: dict
+    examples: tuple[dict, ...]       # {question, call} – call po catalog.validate
+    pending: tuple[str, ...]         # puste wartości [po pomiarze]
+
+    def device_refs(self) -> dict[str, catalog.DeviceRef]:
+        return {d.id: d.ref() for d in self.devices.values()}
+
+
+def _need(m: Any, key: str, where: str) -> Any:
+    if not isinstance(m, dict) or key not in m:
+        raise ConfigError(f"{where}: brak pola '{key}'")
+    return m[key]
+
+
+def _no_unknown(m: Any, allowed: set[str], where: str) -> None:
+    if not isinstance(m, dict):
+        raise ConfigError(f"{where}: oczekiwany słownik")
+    extra = sorted(set(m) - allowed)
+    if extra:
+        raise ConfigError(f"{where}: nieznane pola {extra}")
+
+
+def _pos_int(v: Any, where: str, allow_null: bool = False) -> int | None:
+    if v is None and allow_null:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+        raise ConfigError(f"{where}: oczekiwana dodatnia liczba całkowita")
+    return v
+
+
+def _pos_num(v: Any, where: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+        raise ConfigError(f"{where}: oczekiwana liczba dodatnia")
+    return float(v)
+
+
+def device_metrics(dev: dict, profiles: dict) -> frozenset[str]:
+    """Wielkości urządzenia (nazwy katalogu): profil rejestrów (real), stały zestaw symulatora (sim), pompa; plus pochodne L6/L7."""
+    kind = dev.get("kind")
+    if kind == "pump":
+        return frozenset(PUMP_METRICS)
+    if dev.get("source") == "real":
+        if dev.get("profile") not in profiles:
+            raise ConfigError(f"devices.yaml {dev.get('id')}: urządzenie real bez znanego profilu – nie wiadomo, co mierzy")
+        db = set((profiles[dev["profile"]] or {}).get("metrics", {}))
+        names = {n for n, m in catalog.METRICS.items() if m.db_metric in db and kind in m.kinds}
+    else:
+        names = set(SIM_METER_METRICS)
+    if "reactive_power" in names:
+        names.add("reactive_energy")                       # L6
+        if "active_power" in names:
+            names.add("reactive_ratio")                    # L7
+    return frozenset(names)
+
+
+def _devices(raw: dict) -> dict[str, Device]:
+    profiles = raw.get("profiles") or {}
+    rows = list(raw.get("devices") or []) + list((raw.get("simulator") or {}).get("devices") or [])
+    out: dict[str, Device] = {}
+    for d in rows:
+        did = _need(d, "id", "devices.yaml")
+        if did in out or did == "all":
+            raise ConfigError(f"devices.yaml: zdublowane albo zastrzeżone id {did!r}")
+        kind = _need(d, "kind", f"devices.yaml {did}")
+        if kind not in ("energy_meter", "pump"):
+            raise ConfigError(f"devices.yaml {did}: rodzaj {kind!r} nieobsługiwany przez czat")
+        source = _need(d, "source", f"devices.yaml {did}")
+        if source not in ("real", "sim"):
+            raise ConfigError(f"devices.yaml {did}: source {source!r} (oczekiwane real albo sim)")
+        out[did] = Device(did, str(_need(d, "name", f"devices.yaml {did}")), kind, source, device_metrics(d, profiles))
+    if not out:
+        raise ConfigError("devices.yaml: brak urządzeń")
+    return out
+
+
+def _llm(raw: Any) -> dict:
+    _no_unknown(raw, LLM_KEYS, "llm")
+    if _need(raw, "provider", "llm") != "ollama":
+        raise ConfigError("llm.provider: tylko ollama (chmura – sekcja cloud)")
+    url = _need(raw, "ollama_url", "llm")
+    if not isinstance(url, str) or not re.match(r"^https?://[^/]+", url):
+        raise ConfigError("llm.ollama_url: oczekiwany adres http(s)")
+    if "ollama.com" in url.lower():
+        raise ConfigError("llm.ollama_url: tylko lokalna Ollama, nie usługa w chmurze (D7)")
+    models = raw.get("models")
+    names: list[str] = []
+    if models is not None:
+        if not isinstance(models, list) or not models:
+            raise ConfigError("llm.models: oczekiwana niepusta lista {name, digest}")
+        for i, m in enumerate(models):
+            where = f"llm.models[{i}]"
+            _no_unknown(m, {"name", "digest"}, where)
+            name = _need(m, "name", where)
+            if not isinstance(name, str) or not name:
+                raise ConfigError(f"{where}.name: oczekiwany tekst")
+            if "cloud" in name.lower():
+                raise ConfigError(f"{where}: model {name!r} działa w chmurze Ollamy – zablokowany (D7)")
+            if not isinstance(_need(m, "digest", where), str) or not _DIGEST.match(m["digest"]):
+                raise ConfigError(f"{where}.digest: oczekiwany skrót sha256")
+            names.append(name)
+    default = raw.get("default_model")
+    if default is not None and default not in names:
+        raise ConfigError(f"llm.default_model: {default!r} nie jest na liście llm.models")
+    _pos_int(raw.get("num_ctx"), "llm.num_ctx", allow_null=True)
+    _pos_int(raw.get("num_thread"), "llm.num_thread", allow_null=True)
+    ka = raw.get("keep_alive")
+    if ka is not None and not (isinstance(ka, str) and _KEEP_ALIVE.match(ka)):
+        raise ConfigError("llm.keep_alive: oczekiwane \"-1\", \"0\" albo czas, np. \"30m\"")
+    if _need(raw, "temperature", "llm") != 0:
+        raise ConfigError("llm.temperature: 0 (powtarzalność wyboru narzędzia – D1)")
+    if isinstance(raw.get("seed"), bool) or not isinstance(_need(raw, "seed", "llm"), int):
+        raise ConfigError("llm.seed: oczekiwana liczba całkowita")
+    if not isinstance(_need(raw, "strict_schema", "llm"), bool):
+        raise ConfigError("llm.strict_schema: true albo false")
+    return dict(raw)
+
+
+def _cloud(raw: Any) -> dict:
+    _no_unknown(raw, {"enabled", "provider", "model", "api_key_env"}, "cloud")
+    if not isinstance(_need(raw, "enabled", "cloud"), bool):
+        raise ConfigError("cloud.enabled: true albo false")
+    if _need(raw, "provider", "cloud") != "gemini":
+        raise ConfigError("cloud.provider: gemini (O1, decyzja 5.12)")
+    env = _need(raw, "api_key_env", "cloud")
+    if not isinstance(env, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", env):
+        raise ConfigError("cloud.api_key_env: nazwa zmiennej środowiska (sam klucz tylko w .env – zasada 6)")
+    if raw["enabled"] and not raw.get("model"):
+        raise ConfigError("cloud.model: wymagany, gdy chmura włączona")
+    return dict(raw)
+
+
+def _quality(raw: Any) -> dict:
+    _no_unknown(raw, {"voltage", "frequency"}, "quality")
+    v = _need(raw, "voltage", "quality")
+    _no_unknown(v, {"nominal", "band_pct"}, "quality.voltage")
+    f = _need(raw, "frequency", "quality")
+    _no_unknown(f, {"nominal", "band_abs"}, "quality.frequency")
+    _pos_num(_need(v, "nominal", "quality.voltage"), "quality.voltage.nominal")
+    if not 0 < _pos_num(_need(v, "band_pct", "quality.voltage"), "quality.voltage.band_pct") < 100:
+        raise ConfigError("quality.voltage.band_pct: 0–100")
+    _pos_num(_need(f, "nominal", "quality.frequency"), "quality.frequency.nominal")
+    _pos_num(_need(f, "band_abs", "quality.frequency"), "quality.frequency.band_abs")
+    return dict(raw)
+
+
+def _get(d: dict, dotted: str) -> Any:
+    for part in dotted.split("."):
+        d = d.get(part) if isinstance(d, dict) else None
+    return d
+
+
+def load_config_dicts(chat: Any, devices_raw: Any, site_raw: Any, require_complete: bool = False) -> ChatConfig:
+    _no_unknown(chat, TOP_KEYS, "chat.yaml")
+    for key in TOP_KEYS:
+        _need(chat, key, "chat.yaml")
+    try:
+        tz = ZoneInfo(_need(site_raw, "timezone", "site.yaml"))
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        raise ConfigError("site.yaml timezone: nieznana strefa") from None
+    devices = _devices(devices_raw)
+    aliases = AliasIndex(chat["aliases"], set(devices))
+    llm = _llm(chat["llm"])
+    thread = chat["thread"]
+    _no_unknown(thread, {"max_exchanges", "idle_timeout_min"}, "thread")
+    _pos_int(thread.get("max_exchanges"), "thread.max_exchanges", allow_null=True)
+    _pos_int(_need(thread, "idle_timeout_min", "thread"), "thread.idle_timeout_min")
+    rtt = chat["response_time_target"]
+    _no_unknown(rtt, {"p50_s", "p95_s"}, "response_time_target")
+    for k in ("p50_s", "p95_s"):
+        _pos_int(rtt.get(k), f"response_time_target.{k}", allow_null=True)
+    if rtt.get("p50_s") and rtt.get("p95_s") and rtt["p50_s"] > rtt["p95_s"]:
+        raise ConfigError("response_time_target: p50 większe niż p95")
+    limits = chat["limits"]
+    _no_unknown(limits, set(LIMIT_KEYS), "limits")
+    for k in LIMIT_KEYS:
+        _pos_int(_need(limits, k, "limits"), f"limits.{k}")
+    quality = _quality(chat["quality"])
+    cloud = _cloud(chat["cloud"])
+    refs = {d.id: d.ref() for d in devices.values()}
+    examples = []
+    if not isinstance(chat["examples"], list) or not chat["examples"]:
+        raise ConfigError("examples: oczekiwana niepusta lista")
+    for i, ex in enumerate(chat["examples"]):
+        where = f"examples[{i}]"
+        _no_unknown(ex, {"question", "call"}, where)
+        q = _need(ex, "question", where)
+        if not isinstance(q, str) or not q.strip():
+            raise ConfigError(f"{where}.question: oczekiwany tekst")
+        try:
+            call = catalog.validate(_need(ex, "call", where), refs)
+        except CallError as exc:
+            raise ConfigError(f"{where}: {exc}") from None
+        if catalog.missing(call):
+            raise ConfigError(f"{where}: przykład bez wymaganych parametrów {catalog.missing(call)}")
+        examples.append({"question": q, "call": call, "raw": ex["call"]})
+    pending = tuple(k for k in MEASUREMENT_KEYS if _get(chat, k) is None)
+    if require_complete and pending:
+        raise ConfigError(f"brak wartości [po pomiarze]: {', '.join(pending)}")
+    if llm.get("models") is not None and llm.get("default_model") is None and require_complete:
+        raise ConfigError("llm.default_model: wymagany")
+    return ChatConfig(tz, devices, aliases, llm, dict(thread), dict(rtt), dict(limits), quality, cloud, tuple(examples), pending)
+
+
+def _read(path: str | Path) -> Any:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return yaml.safe_load(fh)
+    except OSError as exc:
+        raise ConfigError(f"{path}: {exc.strerror}") from None
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: błąd YAML ({exc})") from None
+
+
+def load_config(chat_path: str | Path = "config/chat.yaml", devices_path: str | Path = "config/devices.yaml",
+                site_path: str | Path = "config/site.yaml", require_complete: bool = False) -> ChatConfig:
+    return load_config_dicts(_read(chat_path), _read(devices_path), _read(site_path), require_complete)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m chat.config", description="Sprawdzenie configu czatu (bez bazy i modelu).")
+    parser.add_argument("--check", action="store_true", help="wczytaj, sprawdź i wypisz podsumowanie")
+    parser.add_argument("--strict", action="store_true", help="puste wartości [po pomiarze] = błąd (start na produkcji)")
+    parser.add_argument("--chat", default="config/chat.yaml")
+    parser.add_argument("--devices", default="config/devices.yaml")
+    parser.add_argument("--site", default="config/site.yaml")
+    args = parser.parse_args(argv)
+    try:
+        cfg = load_config(args.chat, args.devices, args.site, require_complete=args.strict)
+    except ConfigError as exc:
+        print(f"BŁĄD configu czatu: {exc}", file=sys.stderr)
+        return 2
+    print(f"OK: {len(cfg.devices)} urządzeń, {len(cfg.aliases.patterns)} aliasów, {len(catalog.TOOLS)} pozycji katalogu, "
+          f"{len(cfg.examples)} przykładów, chmura {'włączona' if cfg.cloud['enabled'] else 'wyłączona'}")
+    if cfg.pending:
+        print(f"do uzupełnienia po pomiarze: {', '.join(cfg.pending)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
