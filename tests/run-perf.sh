@@ -17,8 +17,8 @@ export TEST_APP_READER_PASSWORD TEST_GRAFANA_ADMIN_PASSWORD TEST_GRAFANA_SECRET_
 
 COMPOSE="docker compose -p aip-test -f docker-compose.test.yml -f docker-compose.perf.yml"
 cleanup() { $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true; }
-# AIP_PERF_KEEP=1: baza z rokiem danych zostaje do ręcznych eksperymentów (sprzątanie: docker compose -p aip-test ... down -v)
+# AIP_PERF_DAYS=N: krótszy zbiór (szybka próba). AIP_PERF_KEEP=1: baza z rokiem danych zostaje do ręcznych eksperymentów (sprzątanie: docker compose -p aip-test ... down -v)
 [ -n "${AIP_PERF_KEEP:-}" ] || trap cleanup EXIT
 
 $COMPOSE build pytest
-$COMPOSE run --rm -T -e AIP_PERF_KEEP="${AIP_PERF_KEEP:-}" pytest pytest -c /repo/pytest.ini -s -m perf "$@"
+$COMPOSE run --rm -T -e AIP_PERF_KEEP="${AIP_PERF_KEEP:-}" -e AIP_PERF_DAYS="${AIP_PERF_DAYS:-365}" pytest pytest -c /repo/pytest.ini -s -m perf "$@"

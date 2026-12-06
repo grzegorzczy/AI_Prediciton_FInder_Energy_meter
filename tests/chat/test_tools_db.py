@@ -405,6 +405,27 @@ def test_t7_history_and_reasons(env):
     assert all(row["days_to_target"] is None for row in r.rows[:2])
 
 
+def test_t7_no_forecast_reasons_pass_through(env):
+    """Powody braku prognozy (plan k3): slope, weak_fit (no_trend) i target_reached – bez liczby dni; w wyniku narzędzia
+    nie ma słowa „awaria” (zasada 8 – brzmienie w szablonach k4)."""
+    import json
+
+    admin = env["admin"]
+    rows = [("2026-11-10", "no_trend", "slope"), ("2026-11-11", "no_trend", "weak_fit"), ("2026-11-12", "target_reached", None)]
+    try:
+        for day, status, reason in rows:
+            admin.execute("INSERT INTO trend_daily (local_day, device_id, metric, target, day_median, eval_minutes, status, reason, "
+                          "config_version) VALUES (%s, %s, 'vibration', 4.5, 4.6, 900, %s, %s, 'test')",
+                          (day, PUMP, status, reason))
+        r = call(env, "pump_condition", now=datetime(2026, 11, 12, 12, 0, tzinfo=TZ), device=PUMP, history_days=3)
+        assert [(x["local_day"], x["status"], x["reason"]) for x in r.rows] == rows
+        assert all(x["days_to_target"] is None for x in r.rows)
+        assert r.summary["trend"]["status"] == "target_reached" and r.status == "ok"
+        assert "awari" not in json.dumps(r.__dict__, default=str, ensure_ascii=False).lower()
+    finally:
+        admin.execute("DELETE FROM trend_daily WHERE device_id = %s AND local_day BETWEEN '2026-11-10' AND '2026-11-12'", (PUMP,))
+
+
 def test_t7_without_trend_rows(env):
     r = call(env, "pump_condition", now=datetime(2026, 11, 1, 12, 0, tzinfo=TZ), device=PUMP)
     assert r.status == "no_trend_data" and r.summary["trend"] is None and r.summary["vibration_mm_s"] is None
