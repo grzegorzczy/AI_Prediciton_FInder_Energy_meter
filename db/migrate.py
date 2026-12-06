@@ -4,12 +4,15 @@
 Runs at every `docker compose up` as the one-shot `migrate` container (decision D4, note U5).
 Order, all under one advisory lock:
 
-1. roles: create/refresh app_writer and app_reader (passwords from the environment) and app_analytics
+1. roles: create/refresh app_writer and app_reader (passwords from the environment), app_analytics
    (stage 4: LOGIN only when APP_ANALYTICS_PASSWORD is set, otherwise NOLOGIN - the role must exist for the grants
-   in migration 015 before the password is added to .env), per-database privileges, default privileges;
+   in migration 015 before the password is added to .env) and the chat roles app_chat, app_chat_sql, app_chat_log
+   (stage 6, D6: same rule - NOLOGIN until APP_CHAT_*_PASSWORD is in .env, k8), per-database privileges,
+   default privileges;
 2. migrations: db/migrations/NNN_name.sql, each recorded in schema_migrations with a checksum;
    an already applied file whose content changed is an error (history is not rewritten);
-3. grants: re-apply SELECT for app_reader on everything that exists now.
+3. grants: re-apply SELECT for app_reader on everything that exists now, except chat_log (decision 5.12: question
+   texts and cloud payloads are not for dashboards).
 
 Migration files run in one transaction. A file containing the line
 ``-- migrate: no-transaction`` runs outside a transaction and must be split into statements by
@@ -39,6 +42,14 @@ NAME_RE = re.compile(r"^(\d{3,})_[a-z0-9_]+\.sql$")
 
 ROLES = ("app_writer", "app_reader")
 ANALYTICS = "app_analytics"         # stage 4 (E4-k2): reads source data, writes only its own tables (migration 015)
+# stage 6 (D6): chat roles; privileges in migration 021. Name -> (password variable, read only, connection limit)
+CHAT_ROLES = {
+    "app_chat": ("APP_CHAT_PASSWORD", True, 3),           # tools T1-T11: SELECT on their tables and functions
+    "app_chat_sql": ("APP_CHAT_SQL_PASSWORD", True, 3),   # SQL path: SELECT on chat_* views only
+    "app_chat_log": ("APP_CHAT_LOG_PASSWORD", False, 2),  # the only write of the chat: INSERT into chat_log
+}
+CHAT_STATEMENT_TIMEOUT = "5s"
+NOT_FOR_READER = ("chat_log",)
 
 
 class MigrationError(Exception):
@@ -106,6 +117,38 @@ def sync_analytics_role(conn: psycopg.Connection, password: str | None) -> None:
     conn.execute(sql.SQL("ALTER ROLE {} SET lock_timeout = '10s'").format(ident))
 
 
+def sync_chat_roles(conn: psycopg.Connection, passwords: dict[str, str | None]) -> None:
+    """Chat roles (D6, zasada twarda 4): 5 s per statement, small connection limit, read only by default for the two reading
+    roles (the privileges in 021 are the real boundary). NOLOGIN until the password exists - like app_analytics."""
+    for role, (variable, read_only, limit) in CHAT_ROLES.items():
+        ident = sql.Identifier(role)
+        conn.execute(
+            sql.SQL(
+                "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {name}) "
+                "THEN CREATE ROLE {ident} NOLOGIN; END IF; END $$"
+            ).format(name=sql.Literal(role), ident=ident)
+        )
+        password = passwords.get(role)
+        if password:
+            conn.execute(
+                sql.SQL(
+                    "ALTER ROLE {ident} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT {limit} "
+                    "PASSWORD {pw}"
+                ).format(ident=ident, limit=sql.Literal(limit), pw=sql.Literal(password))
+            )
+        else:
+            conn.execute(
+                sql.SQL("ALTER ROLE {ident} WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT {limit} "
+                        "PASSWORD NULL").format(ident=ident, limit=sql.Literal(limit))
+            )
+            LOG.warning("%s not set: role %s exists without login (needed before the chat service)", variable, role)
+        conn.execute(sql.SQL("ALTER ROLE {} SET statement_timeout = {}").format(ident, sql.Literal(CHAT_STATEMENT_TIMEOUT)))
+        conn.execute(sql.SQL("ALTER ROLE {} SET idle_in_transaction_session_timeout = '30s'").format(ident))
+        conn.execute(sql.SQL("ALTER ROLE {} SET lock_timeout = '2s'").format(ident))
+        conn.execute(sql.SQL("ALTER ROLE {} SET default_transaction_read_only = {}").format(
+            ident, sql.Literal("on" if read_only else "off")))
+
+
 def sync_roles(conn: psycopg.Connection, dbname: str, passwords: dict[str, str]) -> None:
     # A failed statement must not be echoed to the server log: it would contain a password.
     conn.execute("SET log_min_error_statement = 'panic'")
@@ -134,15 +177,17 @@ def sync_roles(conn: psycopg.Connection, dbname: str, passwords: dict[str, str])
 
     conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(db))
     sync_analytics_role(conn, passwords.get(ANALYTICS))
-    conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO app_writer, app_reader, app_analytics").format(db))
+    sync_chat_roles(conn, passwords)
+    roles = sql.SQL(", ").join(sql.Identifier(r) for r in ("app_writer", "app_reader", ANALYTICS, *CHAT_ROLES))
+    conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db, roles))
     conn.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
-    conn.execute("GRANT USAGE ON SCHEMA public TO app_writer, app_reader, app_analytics")
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(roles))
     conn.execute(
         sql.SQL(
             "ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public GRANT SELECT ON TABLES TO app_reader"
         ).format(owner=owner)
     )
-    LOG.info("roles synchronized: %s", ", ".join((*ROLES, ANALYTICS)))
+    LOG.info("roles synchronized: %s", ", ".join((*ROLES, ANALYTICS, *CHAT_ROLES)))
 
 
 def list_migrations(directory: Path) -> list[Path]:
@@ -200,13 +245,21 @@ def apply_migrations(conn: psycopg.Connection, directory: Path) -> tuple[int, in
 
 
 def final_grants(conn: psycopg.Connection) -> None:
-    conn.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_reader")
+    # one transaction: app_reader never holds SELECT on chat_log between the blanket grant and the revoke (review k2 C1)
+    with conn.transaction():
+        conn.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_reader")
+        # the blanket grant above would undo REVOKE from migration 021 at every start: take it back here (decision 5.12);
+        # REVOKE on a hypertable is propagated by TimescaleDB to its chunks (test: chunk ACL after the next migrate)
+        for table in NOT_FOR_READER:
+            if conn.execute("SELECT to_regclass(%s)", (f"public.{table}",)).fetchone()[0] is not None:
+                conn.execute(sql.SQL("REVOKE ALL ON {} FROM app_reader").format(sql.Identifier(table)))
 
 
 def run() -> int:
     dbname = getenv("POSTGRES_DB")
     passwords = {"app_writer": getenv("APP_WRITER_PASSWORD"), "app_reader": getenv("APP_READER_PASSWORD"),
-                 ANALYTICS: os.environ.get("APP_ANALYTICS_PASSWORD") or None}
+                 ANALYTICS: os.environ.get("APP_ANALYTICS_PASSWORD") or None,
+                 **{role: os.environ.get(variable) or None for role, (variable, _, _) in CHAT_ROLES.items()}}
     directory = Path(getenv("MIGRATIONS_DIR", "/migrations"))
 
     conn = connect()

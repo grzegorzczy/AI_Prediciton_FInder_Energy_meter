@@ -195,7 +195,7 @@ cd /home/jumo/ai-predykcja && git pull --ff-only
 ```
 
 Kontrola bez wypisywania wartości (oczekiwane: `600 jumo`, dokładnie 6 zmiennych `*_PASSWORD` po 48 znaków,
-wszystkie różne, `CLOUD_LLM_API_KEY` pusty):
+wszystkie różne, `GEMINI_API_KEY` pusty):
 
 ```bash
 stat -c '%a %U' .env; git check-ignore -v .env

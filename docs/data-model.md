@@ -12,8 +12,11 @@ zmienić, gdy powstanie `docs/modbus-map.md` i `docs/decisions.md`.
 - Źródło każdej wartości: `real` (PLC) albo `sim` (symulator).
 - Urządzenia definiuje `config/devices.yaml`; tabela `devices` jest jego odbiciem
   synchronizowanym przy starcie, a nie miejscem ręcznej edycji.
-- Trzy role w bazie: `app_writer` (ingest), `app_analytics` (usługa analytics, etap 4: odczyt danych źródłowych, zapis
-  tylko do tabel analityki) i `app_reader` (Grafana, czat; tylko SELECT, `statement_timeout`).
+- Role w bazie: `app_writer` (ingest), `app_analytics` (usługa analytics, etap 4: odczyt danych źródłowych, zapis
+  tylko do tabel analityki), `app_reader` (Grafana; tylko SELECT, `statement_timeout`; **bez `chat_log`**) oraz od etapu 6
+  (migracja 021, D6) role czatu: `app_chat` (narzędzia – SELECT na ich tabelach i funkcjach), `app_chat_sql` (ścieżka SQL –
+  SELECT tylko na widokach `chat_*`) i `app_chat_log` (INSERT do `chat_log`). Role czatu: 5 s na zapytanie, mały limit
+  połączeń, NOLOGIN bez hasła w `.env`.
 
 ## Zgodność z MQTT
 
@@ -329,21 +332,50 @@ albo doba), `streak` i `streak_since` (ciąg w toku – np. 40 z 60 minut poza p
 `updated_at`. Po restarcie usługa odtwarza stan z tej tabeli i z otwartych zdarzeń – ponowne przetworzenie zapasu minut nie
 dubluje zdarzeń i nie podwaja liczników (W4, W5 review k3). Przebieg wsteczny kasuje stan i liczy od nowa.
 
-### `chat_log`
+### `chat_log` (migracja 021, E6-k2)
+
+Dziennik czatu (D11). Hypertable po `time` (porcje 30 dni), **retencja 1 rok** (P12). Zapis wyłącznie rolą `app_chat_log` (czyta tylko kolumny `id`, `time` – RETURNING);
+`app_reader` (Grafana) go nie czyta (decyzja 5.12 – `migrate.py` cofa ogólny GRANT przy każdym starcie). Klucz `(time, id)`.
 
 | Kolumna | Typ | Opis |
 | --- | --- | --- |
-| id | BIGSERIAL PK | |
-| time | TIMESTAMPTZ | |
-| question | TEXT | |
-| provider | TEXT | `ollama` / nazwa dostawcy chmurowego |
+| id | BIGSERIAL | numer wpisu |
+| time | TIMESTAMPTZ | chwila pytania |
+| session_id | TEXT | rozmowa (karta przeglądarki) |
+| question | TEXT | pytanie |
+| provider | TEXT | `ollama` / dostawca chmurowy (`gemini`) |
 | model | TEXT | |
-| path | TEXT | `tool` / `sql` |
-| tool_or_sql | TEXT | użyte narzędzie z parametrami albo SQL |
+| path | TEXT | `tool` / `sql` (także SQL odrzucony przez walidator); NULL – dopytanie, odmowa (CHECK: `status = ok` ⇒ jest `path`) |
+| tool_or_sql | TEXT | narzędzie albo SQL |
+| tool_args | JSONB | parametry narzędzia |
+| period_from, period_to | TIMESTAMPTZ | zakres danych odpowiedzi |
+| result_rows | INTEGER | |
 | answer | TEXT | |
-| confidence | TEXT | `high` / `medium` |
-| sent_to_cloud | BOOLEAN | wymagane przez zasadę twardą nr 5 |
+| confidence | TEXT | `high` (narzędzie) / `medium` (SQL) |
+| status | TEXT | `ok` / `clarify` / `refused` / `error` / `timeout` |
+| error | TEXT | |
+| prompt_tokens, output_tokens | INTEGER | |
+| sent_to_cloud | BOOLEAN | zasada twarda 5 |
+| cloud_payload | JSONB | dokładna treść wysłana do chmury; CHECK: `sent_to_cloud` ⇔ `cloud_payload` to niepusty obiekt JSON |
 | latency_ms | INTEGER | |
+| app_version | TEXT | |
+
+### Widoki `chat_*` (migracja 021, E6-k2)
+
+Jedyne relacje widoczne dla ścieżki SQL (`app_chat_sql`, D5). Działają z prawami właściciela – rola nie ma dostępu do tabel
+bazowych. Czas lokalny (Europe/Warsaw) w kolumnach `*_local` (timestamp bez strefy), energia w kWh, każda kolumna ma `COMMENT`
+po polsku (opis idzie do promptu jako schemat).
+
+| Widok | Źródło | Uwagi |
+| --- | --- | --- |
+| `chat_devices` | `devices` | bez `meta` |
+| `chat_energy_minute` | `energy_state_1m` | `minute_utc` (filtr po indeksie) i `minute_local`; retencja 1 rok |
+| `chat_energy_daily` | `energy_daily` | `day_hours` 23/24/25; minuty stanów z JSONB rozpisane na `run_min`, `idle_min`, `off_min`, `no_data_min` |
+| `chat_events` | `events` | `opened_local`, `closed_local`, `is_open` |
+| `chat_pump_minute` | `pump_1m_calc` | średnie i maksima minuty, `running` |
+| `chat_trend_daily` | `trend_daily` | szacowana liczba dni (kalendarzowych) do przekroczenia progu z przedziałem (zasada 8) |
+| `chat_data_windows` | `data_windows` | czas lokalny |
+| `chat_tariffs` | `tariffs` | stawki z datami obowiązywania i znacznikiem „tymczasowe” (L9) |
 
 ## Ustalenia z etapu 2
 
