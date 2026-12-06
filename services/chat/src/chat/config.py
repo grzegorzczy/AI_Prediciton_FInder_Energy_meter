@@ -10,6 +10,7 @@ import argparse
 import re
 import sys
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -64,6 +65,13 @@ class ChatConfig:
     cloud: dict
     examples: tuple[dict, ...]       # {question, call} – call po catalog.validate
     pending: tuple[str, ...]         # puste wartości [po pomiarze]
+    holidays: frozenset[date] = frozenset()   # site.yaml calendar.holidays – typ dnia (L9) w wynikach T1, T3, T5, T11
+
+    def day_type(self, d: date) -> str:
+        """Typ dnia jak w analityce (site.yaml): workday (pn–pt bez świąt) / saturday / sunday_holiday."""
+        if d in self.holidays or d.isoweekday() == 7:
+            return "sunday_holiday"
+        return "saturday" if d.isoweekday() == 6 else "workday"
 
     def device_refs(self) -> dict[str, catalog.DeviceRef]:
         return {d.id: d.ref() for d in self.devices.values()}
@@ -285,7 +293,19 @@ def load_config_dicts(chat: Any, devices_raw: Any, site_raw: Any, require_comple
         raise ConfigError(f"brak wartości [po pomiarze]: {', '.join(pending)}")
     if llm.get("models") is not None and llm.get("default_model") is None and require_complete:
         raise ConfigError("llm.default_model: wymagany")
-    return ChatConfig(tz, devices, aliases, llm, dict(thread), dict(rtt), dict(limits), quality, cloud, tuple(examples), pending)
+    return ChatConfig(tz, devices, aliases, llm, dict(thread), dict(rtt), dict(limits), quality, cloud, tuple(examples), pending,
+                      _holidays(site_raw))
+
+
+def _holidays(site_raw: Any) -> frozenset[date]:
+    raw = ((site_raw or {}).get("calendar") or {}).get("holidays") or []
+    out = set()
+    for item in raw:
+        try:
+            out.add(item if isinstance(item, date) else date.fromisoformat(str(item)))
+        except ValueError:
+            raise ConfigError(f"site.yaml calendar.holidays: niepoprawna data {item!r}") from None
+    return frozenset(out)
 
 
 def _read(path: str | Path) -> Any:
