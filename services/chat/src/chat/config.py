@@ -206,6 +206,31 @@ def _quality(raw: Any) -> dict:
     return dict(raw)
 
 
+def _example_device(question: str, call: dict, aliases: AliasIndex, where: str) -> None:
+    """Review k1 (U1): przykład nie może uczyć zgadywania. Urządzenie w wywołaniu = to, które pytanie wymienia (alias);
+    pytanie bez urządzenia → wywołanie bez `device` (jedyny dozwolony brak – kod dopyta); „all” tylko przy „wszystkie …”
+    albo gdy to wartość domyślna parametru, a pytanie nie wymienia konkretnego urządzenia."""
+    tool = catalog.TOOL_BY_NAME[call["tool"]]
+    dev_params = {p.name: p for p in tool.params if p.type in ("device", "pump_device")}
+    other = [m for m in catalog.missing(call) if m not in dev_params]
+    if other:
+        raise ConfigError(f"{where}: przykład bez wymaganych parametrów {other}")
+    named, all_ = aliases.devices(question), aliases.mentions_all(question)
+    for name, p in dev_params.items():
+        value = call["args"].get(name)
+        if value is None:
+            if named:
+                raise ConfigError(f"{where}: pytanie wymienia {named}, a wywołanie nie podaje {name}")
+            if all_:
+                raise ConfigError(f"{where}: pytanie mówi o wszystkich urządzeniach – w wywołaniu {name}: all")
+        elif value == "all":
+            if named or not (all_ or p.default == "all"):
+                raise ConfigError(f"{where}: {name}=all, a pytanie nie mówi o wszystkich urządzeniach")
+        elif named != [value]:
+            raise ConfigError(f"{where}: {name}={value}, a pytanie wymienia {named or 'żadne urządzenie'} – przykład uczyłby "
+                              "zgadywania")
+
+
 def _get(d: dict, dotted: str) -> Any:
     for part in dotted.split("."):
         d = d.get(part) if isinstance(d, dict) else None
@@ -253,8 +278,7 @@ def load_config_dicts(chat: Any, devices_raw: Any, site_raw: Any, require_comple
             call = catalog.validate(_need(ex, "call", where), refs)
         except CallError as exc:
             raise ConfigError(f"{where}: {exc}") from None
-        if catalog.missing(call):
-            raise ConfigError(f"{where}: przykład bez wymaganych parametrów {catalog.missing(call)}")
+        _example_device(q, call, aliases, where)
         examples.append({"question": q, "call": call, "raw": ex["call"]})
     pending = tuple(k for k in MEASUREMENT_KEYS if _get(chat, k) is None)
     if require_complete and pending:

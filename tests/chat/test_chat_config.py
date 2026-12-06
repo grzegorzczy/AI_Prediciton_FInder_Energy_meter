@@ -78,6 +78,21 @@ def test_complete_config_passes_strict(raws):
      "nie mierzy"),
     (lambda c: c["examples"].append({"question": "?", "call": {"tool": "energy_summary", "args": {}}}), "bez wymaganych"),
     (lambda c: c["examples"].append({"question": "?", "call": {"tool": "nope", "args": {}}}), "nieznane narzędzie"),
+    # review k1 U1: przykład nie może uczyć zgadywania urządzenia
+    (lambda c: c["examples"].append({"question": "Jakie jest teraz napięcie?", "call": {"tool": "measurement_stats",
+                                     "args": {"device": "finder_7m24_1", "metric": "voltage", "period": {"kind": "now"}}}}),
+     "uczyłby zgadywania"),
+    (lambda c: c["examples"].append({"question": "Ile zużył mieszalnik wczoraj?", "call": {"tool": "energy_summary",
+                                     "args": {"device": "sim_pasteryzator", "period": {"kind": "yesterday"}}}}),
+     "uczyłby zgadywania"),
+    (lambda c: c["examples"].append({"question": "Ile zużył mieszalnik wczoraj?", "call": {"tool": "energy_summary",
+                                     "args": {"period": {"kind": "yesterday"}}}}), "nie podaje device"),
+    (lambda c: c["examples"].append({"question": "Pokaż otwarte alarmy wszystkich maszyn.", "call": {"tool": "events",
+                                     "args": {"open_only": True}}}), "device: all"),
+    (lambda c: c["examples"].append({"question": "Ile zużyła hala wczoraj?", "call": {"tool": "energy_summary",
+                                     "args": {"device": "all", "period": {"kind": "yesterday"}}}}), "wszystkich urządzeniach"),
+    (lambda c: c["examples"].append({"question": "Ile energii wczoraj?", "call": {"tool": "energy_summary",
+                                     "args": {"device": "sim_mieszalnik"}}}), r"bez wymaganych parametrów \['period'\]"),
 ])
 def test_bad_config_is_rejected_with_location(raws, change, msg):
     chat, devices, site = raws
@@ -152,3 +167,21 @@ def test_module_entry_point_runs():
                          text=True, timeout=60)
     assert res.returncode == 0, res.stderr
     assert "chmura wyłączona" in res.stdout
+
+
+@pytest.mark.parametrize("question, call", [
+    ("Jakie alarmy są otwarte?", {"tool": "events", "args": {"open_only": True}}),                      # T6: device niewymagany
+    ("Pokaż zdarzenia mieszalnika z wczoraj.", {"tool": "events", "args": {"device": "sim_mieszalnik",
+                                                                           "period": {"kind": "yesterday"}}}),
+    ("Raport CSV za wczoraj.", {"tool": "csv_report", "args": {"report": "energy_daily", "period": {"kind": "yesterday"}}}),
+    ("Prognoza zużycia na ten miesiąc.", {"tool": "energy_forecast", "args": {}}),                     # T11: domyślnie all
+    ("Stan techniczny P-101.", {"tool": "pump_condition", "args": {"device": "sim_pump_p101"}}),        # T7: pump_device
+    ("Ile zużyły wszystkie maszyny wczoraj?", {"tool": "energy_summary", "args": {"device": "all",
+                                                                                 "period": {"kind": "yesterday"}}}),
+])
+def test_example_device_rule_accepts_correct_examples_c4(raws, question, call):
+    # review k1 U1 (reviewer C4): reguła „urządzenie z pytania” nie odrzuca poprawnych przykładów
+    chat, devices, site = raws
+    chat = complete(chat)
+    chat["examples"].append({"question": question, "call": call})
+    assert load(chat, devices, site).examples[-1]["question"] == question

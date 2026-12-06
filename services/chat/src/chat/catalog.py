@@ -220,6 +220,9 @@ def prompt_text() -> str:
         lines.append(f"- {t.name}: {t.description} Args: {params}.")
     metric_lines = ", ".join(f"{name} ({'/'.join(m.kinds)})" for name, m in METRICS.items())
     lines.append(f"Metrics for measurement_stats: {metric_lines}.")
+    # U2 (review k1): potocznie „w ostatnim tygodniu” = ostatnie 7 dni, a „w zeszłym tygodniu” = poprzedni tydzień kalendarzowy
+    lines.append("Periods: last_week / last_month = previous calendar week / month (\"w zeszłym / poprzednim tygodniu\"); "
+                 "\"w ostatnim tygodniu\", \"przez ostatni tydzień\" = last_n_days n=7.")
     lines.append("Omit arguments whose value equals the default.")
     return "\n".join(lines)
 

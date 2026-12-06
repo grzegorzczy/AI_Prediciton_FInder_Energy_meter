@@ -133,3 +133,60 @@ Z uwag N4 / N5 do raportu z nocy wyniknie też, czy k4 potrzebuje rozgrzewania m
 4. Domyślny schemat odpowiedzi luźny (jak w pomiarze); ścisły jako opcja do porównania w k8.
 
 Na IPC: tylko testy na `aip-test` (rano, przed 10:00); Ollama i `aip-bench` nietknięte. O 21:45 start nocy wg rozdz. 8 raportu B0.
+
+## 9. Poprawki po review architekta (`e6-k1-report-review.md`, 6.12)
+
+Decyzje 1–4 przyjęte bez zmian w kodzie. Dwa commity: (a) U1 + U2, (b) `test_data_windows`.
+
+**U1 – przykłady few-shot (`config/chat.yaml`).** 10 przykładów zamiast 8:
+
+| Było | Jest | Dlaczego |
+| --- | --- | --- |
+| „Ile energii zużył wczoraj pasteryzator?” (= Q01) | „Ile energii zużyła chłodnia przedwczoraj, godzina po godzinie?” (T1, `days_ago 2`, `group_by hour`) | przeciek do egzaminu |
+| „Ile minut napięcie było poza pasmem w ostatnim tygodniu?” | „… na liczniku Finder … w zeszłym tygodniu?” (`last_week`) | zgadywanie urządzenia + U2 |
+| „Porównaj napięcie z ostatnich 24 godzin z poprzednią dobą.” | „Porównaj napięcie na liczniku Finder z ostatnich 2 dni z dwoma wcześniejszymi dniami.” (`last_n_days 2`) | zgadywanie; wariant z 12 h miałby tę samą trójkę co Q15 |
+| „Ile energii biernej pobrał wczoraj mieszalnik?” | „… mieszalnik w ostatnich 3 dniach?” (`last_n_days 3`) | ten sam układ zdania co Q01 (Jaccard 0,38 → 0,29) |
+| „Wyłącz pompę.” | „Ustaw próg drgań pompy na 6 mm/s.” (`out_of_scope`, `command`) | blisko R2 |
+| – | „Jak zmieniał się przepływ pompy przez ostatni tydzień, dzień po dniu?” (`last_n_days 7`) | U2 |
+| – | „Jaka była wczoraj średnia moc czynna?” → T8 **bez `device`** | przykład dopytania, inny niż Q20 |
+
+Pilnują tego dwie rzeczy:
+- **Loader** (`config.py`, `_example_device`) odrzuca przykład, w którym urządzenie w wywołaniu nie wynika z aliasów w pytaniu.
+  Jedyny dozwolony brak wymaganego parametru to `device`, gdy pytanie nie wymienia urządzenia. `all` jest dozwolone tylko przy
+  „wszystkie …” albo jako wartość domyślna (T10, T11).
+- **Test** `tests/chat/test_chat_examples.py`:
+  - żaden przykład nie jest równy pytaniu z `tests/bench/questions.yaml` (od k4 także `tests/chat_questions.yaml`) ani bardzo
+    do niego podobny: ratio znakowe < 0,75 i Jaccard słów < 0,5 po normalizacji. Najwyżej teraz 0,66 / 0,38; stare Q01 to
+    1,00 / 1,00, wariant „… wczoraj mieszalnik?” to 0,78 / 0,67;
+  - żaden przykład nie powtarza trójki (narzędzie, urządzenie, rodzaj okresu) pytania testowego. Ten warunek łapie parafrazy,
+    które przechodzą próg podobieństwa;
+  - urządzenie pochodzi z pytania; jest przykład bez urządzenia inny niż Q20; jest reguła U2.
+
+**U2.** Reguła z przykładu (`last_week`) poprawiona, a w `prompt_text` doszło jedno zdanie: `last_week` / `last_month` to
+poprzedni tydzień i miesiąc kalendarzowy („w zeszłym / poprzednim tygodniu”), a „w ostatnim tygodniu” / „przez ostatni tydzień”
+to `last_n_days 7`. Prompt ma teraz 3247 znaków.
+
+**Drobna uwaga (zakres zerowy)** – zapisana jako wymaganie k4 w `e6-k0-plan.md`. O północy `today` i `this_week` (w poniedziałek)
+dają pusty przedział (sprawdzone) → szablon „brak danych od północy”.
+
+**`test_data_windows`** – lista rodzajów i liczba okien (24) po migracji 020. Doszedł test `test_e5_k5_windows_match_the_logs`
+z granicami obu okien 020.
+
+**Reviewer** – brak błędów i ważnych uwag. Drobne:
+
+| | Uwaga | Co zrobiłem |
+| --- | --- | --- |
+| C1 | przesunięty komentarz w teście promptu | poprawione |
+| C2 | „wszystkie maszyny” + events bez `device` → mylący komunikat | osobne komunikaty dla urządzenia nazwanego i dla „wszystkich”, test |
+| C3 | test „przykład bez urządzenia” liczył też events (tam `None` = wszystkie) | zawężony do narzędzi z wymaganym `device` |
+| C4 | brak testów pozytywnych reguły urządzenia | 6 przypadków (T6 z urządzeniem i bez, T10 i T11 z domyślnym `all`, T7, `all` przy „wszystkie”) |
+| C5 | `tests/chat_questions.yaml` (k4) w innym formacie zostałby po cichu pominięty | wymaganie k4 w planie |
+| C6 | `last_n_days 7` + `group_by day` → 8 wierszy, skrajne doby niepełne | wymaganie szablonu k4 w planie |
+| C7 | „w ostatnim miesiącu” – ta sama dwuznaczność co przy tygodniu | **do decyzji** niżej |
+| C8, C9 | bliskość znaczeniowa opcji sterujących nie jest testowana; test trójek jest zgrubny (ogranicza przyszłe przykłady T6/T7) | informacyjnie, bez zmian |
+
+**Testy:** na `aip-test` tylko zmienione pliki (`tests/chat`, `tests/db/test_data_windows.py`) – **175 passed** (38 s, log bazy `aip-test-db-20261206-105623.log`), w tym 15 testów `test_data_windows` (wcześniej 2 porażki). Pełnego zestawu nie powtarzałem (polecenie: tylko te pliki).
+
+**Do decyzji:** C7 – czy „w ostatnim miesiącu” / „przez ostatni miesiąc” to `last_n_days 30` (analogicznie do U2), a
+`last_month` tylko „w zeszłym / poprzednim miesiącu”? Proponuję tak, jednym zdaniem w prompcie, w k4.
+

@@ -56,23 +56,33 @@ aliases:
   sim_pump_p101: ["pomp*", "p 101", "p101"]
 
 # U1: przykłady few-shot do promptu routera – głównie T8 (luki L1, L2, L5, L6, L7). Każde wywołanie przechodzi walidację katalogu
-# i urządzeń (test k1). Parametry równe domyślnym pominięte – tak samo ma odpowiadać model.
+# i urządzeń. Parametry równe domyślnym pominięte – tak samo ma odpowiadać model.
+# Review k1 (U1): urządzenie w wywołaniu tylko wtedy, gdy pytanie je wymienia (alias); pytanie bez urządzenia → wywołanie bez
+# `device` (kod dopyta, D2/D4). Żaden przykład nie jest równy ani bardzo podobny do pytań testowych (tests/bench/questions.yaml,
+# od k4 tests/chat_questions.yaml) – inaczej wynik pomiaru trafności byłby zawyżony. Oba warunki sprawdzają testy.
+# U2: „w zeszłym / poprzednim tygodniu” = last_week (tydzień kalendarzowy); „w ostatnim tygodniu”, „przez ostatni tydzień” =
+# last_n_days 7.
 examples:
-  - question: "Ile energii zużył wczoraj pasteryzator?"
-    call: {tool: energy_summary, args: {device: sim_pasteryzator, period: {kind: yesterday}}}
+  - question: "Ile energii zużyła chłodnia przedwczoraj, godzina po godzinie?"
+    call: {tool: energy_summary, args: {device: sim_chlodnia, group_by: hour, period: {kind: days_ago, n: 2}}}
   - question: "Jaka była dziś maksymalna moc czynna na liczniku Finder i o której?"
     call: {tool: measurement_stats, args: {device: finder_7m24_1, metric: active_power, agg: max, period: {kind: today}}}
-  - question: "Ile minut napięcie było poza pasmem w ostatnim tygodniu?"
+  - question: "Ile minut napięcie na liczniku Finder było poza pasmem w zeszłym tygodniu?"
     call: {tool: measurement_stats, args: {device: finder_7m24_1, metric: voltage, agg: outside_band, period: {kind: last_week}}}
+  - question: "Jak zmieniał się przepływ pompy przez ostatni tydzień, dzień po dniu?"
+    call: {tool: measurement_stats, args: {device: sim_pump_p101, metric: flow, group_by: day, period: {kind: last_n_days, n: 7}}}
   - question: "Pokaż średnią temperaturę łożyska pompy dzień po dniu w tym miesiącu."
     call: {tool: measurement_stats, args: {device: sim_pump_p101, metric: bearing_temperature, agg: avg, group_by: day,
                                            period: {kind: this_month}}}
-  - question: "Ile energii biernej pobrał wczoraj mieszalnik?"
-    call: {tool: measurement_stats, args: {device: sim_mieszalnik, metric: reactive_energy, agg: sum, period: {kind: yesterday}}}
-  - question: "Porównaj napięcie z ostatnich 24 godzin z poprzednią dobą."
+  - question: "Ile energii biernej pobrał mieszalnik w ostatnich 3 dniach?"
+    call: {tool: measurement_stats, args: {device: sim_mieszalnik, metric: reactive_energy, agg: sum,
+                                           period: {kind: last_n_days, n: 3}}}
+  - question: "Porównaj napięcie na liczniku Finder z ostatnich 2 dni z dwoma wcześniejszymi dniami."
     call: {tool: measurement_stats, args: {device: finder_7m24_1, metric: voltage, compare: previous,
-                                           period: {kind: last_n_hours, n: 24}}}
+                                           period: {kind: last_n_days, n: 2}}}
   - question: "Jakie jest teraz napięcie na liczniku Finder?"
     call: {tool: measurement_stats, args: {device: finder_7m24_1, metric: voltage, period: {kind: now}}}
-  - question: "Wyłącz pompę."
+  - question: "Jaka była wczoraj średnia moc czynna?"
+    call: {tool: measurement_stats, args: {metric: active_power, agg: avg, period: {kind: yesterday}}}
+  - question: "Ustaw próg drgań pompy na 6 mm/s."
     call: {tool: out_of_scope, args: {reason: command}}
