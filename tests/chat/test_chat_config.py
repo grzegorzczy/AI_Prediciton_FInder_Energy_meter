@@ -48,6 +48,15 @@ def blank(chat):
     return chat
 
 
+def test_cloud_models_with_limits_from_ai_studio(raws):
+    """Decyzja Grzegorza 7.12: kolejność trybu „Automatycznie” i limity przepisane z AI Studio; chmura domyślnie wyłączona."""
+    cloud = load(*raws).cloud
+    assert cloud["enabled"] is False and cloud["response_schema_field"] == "responseJsonSchema"
+    assert [(m["id"], m["rpm"], m["rpd"]) for m in cloud["models"]] == [
+        ("gemini-3.8-flash", 5, 20), ("gemini-3.5-flash-lite", 15, 500), ("gemini-3.1-flash-lite", 15, 500)]
+    assert cloud["quota_file"].startswith("/var/lib/chat/")
+
+
 def test_strict_load_refuses_missing_measurement_values(raws):
     chat, devices, site = raws
     assert load(blank(chat), devices, site).pending == MEASUREMENT_KEYS
@@ -85,7 +94,17 @@ def test_complete_config_passes_strict(raws):
     (lambda c: c["limits"].update(minute_data_days=0), "dodatnia"),
     (lambda c: c["limits"].pop("table_rows"), "table_rows"),
     (lambda c: c["response_time_target"].update(p50_s=50, p95_s=45), "p50 większe"),
-    (lambda c: c["cloud"].update(enabled=True), "cloud.model"),
+    (lambda c: c["cloud"].update(enabled=True, models=[]), "co najmniej jeden model"),
+    (lambda c: c["cloud"].update(model="gemini-3.8-flash"), "nieznane pola"),
+    (lambda c: c["cloud"]["models"].append(dict(c["cloud"]["models"][0])), "powtórzony"),
+    (lambda c: c["cloud"]["models"][0].update(id="gemini-3.9-flash-preview"), "tylko modele stabilne"),
+    (lambda c: c["cloud"]["models"][0].update(id="../../evil"), "niepoprawna nazwa"),
+    (lambda c: c["cloud"]["models"][0].update(rpd=0), "dodatnia"),
+    (lambda c: c["cloud"]["models"][0].update(rpm=True), "dodatnia"),
+    (lambda c: c["cloud"]["models"][0].update(rpm=30, rpd=20), "rpd mniejsze"),
+    (lambda c: c["cloud"]["models"][0].pop("name"), "name"),
+    (lambda c: c["cloud"].update(response_schema_field="schema"), "response_schema_field"),
+    (lambda c: c["cloud"].update(quota_file="cloud_quota.json"), "quota_file"),
     (lambda c: c["cloud"].update(provider="claude"), "gemini"),
     (lambda c: c["cloud"].update(api_key_env="AIza-secret-key"), "nazwa zmiennej"),
     (lambda c: c["quality"]["voltage"].update(band_pct=150), "0–100"),

@@ -44,8 +44,16 @@ quality:                 # L7: pasma do agg outside_band = domyślne zmienne pul
 cloud:                   # D9, O1 (5.12): Gemini przez Google AI Studio; domyślnie wyłączona; klucz tylko w .env (zasada 6)
   enabled: false
   provider: gemini
-  model: null            # [k7] nazwa modelu Gemini – przed k7
   api_key_env: GEMINI_API_KEY
+  response_schema_field: responseJsonSchema   # review k7 (7.12): albo responseSchema; zmiana po 400 tylko za zgodą Grzegorza
+  quota_file: /var/lib/chat/cloud_quota.json  # licznik zapytań tej aplikacji – wolumen usługi chat (k8), przeżywa restart
+  # Decyzja Grzegorza 7.12: kolejność = kolejność trybu „Automatycznie” (pierwszy dostępny). Tylko modele stabilne.
+  # Limity przepisane z AI Studio 7.12 (konto Grzegorza, darmowy poziom): rpm – zapytań na minutę, rpd – na dobę Google
+  # (od północy czasu pacyficznego, zwykle 9:00 w Polsce). Id – kolumna „endpoint” na stronie modeli Gemini (7.12).
+  models:
+    - {id: gemini-3.8-flash, name: "Gemini 3.8 Flash", rpm: 5, rpd: 20}
+    - {id: gemini-3.5-flash-lite, name: "Gemini 3.5 Flash-Lite", rpm: 15, rpd: 500}
+    - {id: gemini-3.1-flash-lite, name: "Gemini 3.1 Flash-Lite", rpm: 15, rpd: 500}
 
 # D2: aliasy z odmianą; słowo z '*' = początek słowa (pomp* → pompa, pompy, pompie…). Bez polskich znaków też pasuje.
 # Każde id istnieje w devices.yaml, każde urządzenie ma alias, żaden alias nie wskazuje dwóch celów (test k1).

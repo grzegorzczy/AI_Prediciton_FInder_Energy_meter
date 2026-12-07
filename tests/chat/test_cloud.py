@@ -91,12 +91,15 @@ def fake_gemini():
     fake.close()
 
 
-def cloud_cfg(enabled=True, model="gemini-test"):
-    return {"enabled": enabled, "provider": "gemini", "model": model, "api_key_env": "GEMINI_API_KEY"}
+def cloud_cfg(enabled=True, models=("gemini-test",), schema_field="responseJsonSchema"):
+    return {"enabled": enabled, "provider": "gemini", "api_key_env": "GEMINI_API_KEY", "response_schema_field": schema_field,
+            "quota_file": "/var/lib/chat/cloud_quota.json",
+            "models": [{"id": m, "name": m, "rpm": 5, "rpd": 20} for m in models]}
 
 
-def make(fake, **kw):
-    return GeminiProvider(cloud_cfg(), SCHEMA, env={"GEMINI_API_KEY": KEY}, base_url=fake.url, timeout_s=5, **kw)
+def make(fake, model="gemini-test", cfg=None, **kw):
+    return GeminiProvider(cfg or cloud_cfg(), SCHEMA, model=model, env={"GEMINI_API_KEY": KEY}, base_url=fake.url,
+                          timeout_s=5, **kw)
 
 
 class RecordingLocal(LLMProvider):
@@ -213,7 +216,7 @@ def test_history_must_be_exchanges(fake_gemini):
 def test_payload_builder_takes_no_result_argument():
     """Zasada 5 na poziomie interfejsu: funkcja składająca ładunek nie przyjmuje wyników ani odpowiedzi."""
     assert list(inspect.signature(cloud_payload).parameters) == ["question", "schema_text", "history", "now",
-                                                                  "response_schema"]
+                                                                  "response_schema", "schema_field"]
 
 
 def test_write_sql_sends_question_and_view_description_only(fake_gemini):
@@ -234,7 +237,8 @@ def test_429_polish_message_single_request(fake_gemini):
     with pytest.raises(QuotaExceeded) as info:
         make(fake_gemini).choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
     msg = str(info.value)
-    assert "limit" in msg and "429" in msg and "Spróbuj ponownie za ok. 30 s" in msg
+    assert "limit" in msg and "429" in msg and "gemini-test" in msg
+    assert info.value.kind is None and info.value.retry_after_s == 30 and info.value.model == "gemini-test"
     assert len(fake_gemini.requests) == 1
     assert info.value.cloud_payload == json.loads(fake_gemini.requests[0]["body"])   # próba też do chat_log (zasada 5)
     assert KEY not in msg
@@ -244,7 +248,7 @@ def test_429_does_not_fall_back_to_local(fake_gemini):
     fake_gemini.replies.append((429, {}, b"{}"))
     local = RecordingLocal()
     with pytest.raises(QuotaExceeded):
-        select.choose_tool(cloud_cfg(), True, local, lambda: make(fake_gemini), "Ile wczoraj?", [], NOW)
+        select.choose_tool(cloud_cfg(), True, local, lambda choice: make(fake_gemini), "Ile wczoraj?", [], NOW)
     assert local.calls == 0 and len(fake_gemini.requests) == 1
 
 
@@ -292,8 +296,8 @@ def test_connection_error_is_one_attempt():
         calls.append(request.full_url)
         raise OSError("connection refused")
 
-    provider = GeminiProvider(cloud_cfg(), SCHEMA, env={"GEMINI_API_KEY": KEY}, base_url="http://127.0.0.1:9/v1beta",
-                              opener=opener)
+    provider = GeminiProvider(cloud_cfg(), SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": KEY},
+                              base_url="http://127.0.0.1:9/v1beta", opener=opener)
     with pytest.raises(ProviderError, match="Brak połączenia") as info:
         provider.choose_tool("Ile wczoraj?", [], NOW)
     assert len(calls) == 1 and info.value.cloud_payload is not None
@@ -305,7 +309,7 @@ def test_local_error_never_switches_to_cloud(fake_gemini):
     local = RecordingLocal(error=ProviderError("Model lokalny nie odpowiedział w czasie."))
     created = []
 
-    def factory():
+    def factory(choice):
         created.append(1)
         return make(fake_gemini)
 
@@ -321,9 +325,9 @@ def test_cloud_only_on_explicit_true(fake_gemini):
     local = RecordingLocal()
     for value in (1, "true", "tak", None):
         with pytest.raises(TypeError):
-            select.provider_for(cloud_cfg(), value, local, lambda: make(fake_gemini))
-    assert select.provider_for(cloud_cfg(), False, local, lambda: make(fake_gemini)) is local
-    assert select.provider_for(cloud_cfg(), True, local, lambda: make(fake_gemini)).is_cloud
+            select.provider_for(cloud_cfg(), value, local, lambda choice: make(fake_gemini))
+    assert select.provider_for(cloud_cfg(), False, local, lambda choice: make(fake_gemini)) is local
+    assert select.provider_for(cloud_cfg(), True, local, lambda choice: make(fake_gemini)).is_cloud
     assert fake_gemini.requests == []
 
 
@@ -340,7 +344,7 @@ def test_key_only_in_header(fake_gemini):
 
 def test_key_read_from_process_environment(fake_gemini, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
-    provider = GeminiProvider(cloud_cfg(), SCHEMA, base_url=fake_gemini.url)
+    provider = GeminiProvider(cloud_cfg(), SCHEMA, model="gemini-test", base_url=fake_gemini.url)
     provider.choose_tool("Ile wczoraj?", [], NOW)
     assert fake_gemini.requests[0]["headers"]["x-goog-api-key"] == KEY
 
@@ -348,7 +352,7 @@ def test_key_read_from_process_environment(fake_gemini, monkeypatch):
 @pytest.mark.parametrize("env", [{}, {"GEMINI_API_KEY": ""}, {"GEMINI_API_KEY": "   "}, {"OTHER_KEY": KEY}])
 def test_missing_key_clear_error(fake_gemini, env):
     with pytest.raises(ProviderNotAvailable, match="GEMINI_API_KEY") as info:
-        GeminiProvider(cloud_cfg(), SCHEMA, env=env, base_url=fake_gemini.url)
+        GeminiProvider(cloud_cfg(), SCHEMA, model="gemini-test", env=env, base_url=fake_gemini.url)
     assert info.value.cloud_payload is None and fake_gemini.requests == []
 
 
@@ -357,20 +361,20 @@ def test_no_way_to_pass_the_key_directly():
     assert not {p for p in params if "key" in p.lower()}
     cfg = {**cloud_cfg(), "api_key_env": "AIza-real-key-pasted-here"}                 # klucz zamiast nazwy zmiennej
     with pytest.raises(ProviderNotAvailable, match="nazwa zmiennej"):
-        GeminiProvider(cfg, SCHEMA, env={"GEMINI_API_KEY": KEY})
+        GeminiProvider(cfg, SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": KEY})
 
 
 # --- konfiguracja i adres ------------------------------------------------------------------------------------------------------
 
 def test_disabled_cloud_cannot_be_created():
     with pytest.raises(CloudDisabled):
-        GeminiProvider(cloud_cfg(enabled=False), SCHEMA, env={"GEMINI_API_KEY": KEY})
+        GeminiProvider(cloud_cfg(enabled=False), SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": KEY})
 
 
-@pytest.mark.parametrize("model", [None, "", "../../evil", "gemini test", "gemini?key=x", "Gemini-UPPER"])
+@pytest.mark.parametrize("model", [None, "", "../../evil", "gemini test", "gemini?key=x", "Gemini-UPPER", "gemini-other"])
 def test_bad_model_name(model):
-    with pytest.raises(ProviderNotAvailable, match="cloud.model"):
-        GeminiProvider(cloud_cfg(model=model), SCHEMA, env={"GEMINI_API_KEY": KEY})
+    with pytest.raises(ProviderNotAvailable, match="cloud.models"):
+        GeminiProvider(cloud_cfg(models=("gemini-test", "../../evil")), SCHEMA, model=model, env={"GEMINI_API_KEY": KEY})
 
 
 @pytest.mark.parametrize("url", [
@@ -387,7 +391,7 @@ def test_url_outside_google_ai_studio_is_refused(url):
     with pytest.raises(ValueError, match="niedozwolony"):
         check_base_url(url)
     with pytest.raises(ValueError):
-        GeminiProvider(cloud_cfg(), SCHEMA, env={"GEMINI_API_KEY": KEY}, base_url=url)
+        GeminiProvider(cloud_cfg(), SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": KEY}, base_url=url)
 
 
 def test_allowed_urls():

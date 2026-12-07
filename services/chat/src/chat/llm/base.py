@@ -14,7 +14,7 @@ Do uzupełnienia w k4 (router, ollama.py, fake.py):
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Iterable, Protocol
 
@@ -31,13 +31,25 @@ class ProviderError(Exception):
     `cloud_payload` – treść, którą próbowano wysłać do chmury (do chat_log, zasada 5); None, gdy nic nie wyszło z komputera.
     Router (k4) pokazuje komunikat i kończy pytanie: błąd nie przełącza na inny tryb ani innego dostawcę (D4, D9)."""
 
-    def __init__(self, message: str, *, cloud_payload: dict | None = None):
+    def __init__(self, message: str, *, cloud_payload: dict | None = None, model: str | None = None):
         super().__init__(message)
         self.cloud_payload = cloud_payload
+        self.model = model
+        # tryb „Automatycznie” (decyzja 7.12): wcześniejsze próby tego samego kroku zakończone 429 – każda poszła do chmury,
+        # więc każda trafia do chat_log osobnym wpisem (zasada 5); chatlog.attempt_entries
+        self.earlier_attempts: tuple["FailedAttempt", ...] = ()
 
 
 class QuotaExceeded(ProviderError):
-    """Przekroczony limit dostawcy (HTTP 429, darmowy limit Google AI Studio – O1). Bez ponawiania w pętli."""
+    """Przekroczony limit dostawcy (HTTP 429, darmowy limit Google AI Studio – O1) albo limit z naszego licznika (wtedy
+    cloud_payload = None – nic nie wyszło). kind: "day" / "minute" / None (nie da się rozpoznać z odpowiedzi Google);
+    retry_after_s – czas ponowienia podany przez Google (nagłówek Retry-After albo RetryInfo), jeśli był."""
+
+    def __init__(self, message: str, *, cloud_payload: dict | None = None, model: str | None = None,
+                 kind: str | None = None, retry_after_s: float | None = None):
+        super().__init__(message, cloud_payload=cloud_payload, model=model)
+        self.kind = kind
+        self.retry_after_s = retry_after_s
 
 
 class ProviderNotAvailable(ProviderError):
@@ -59,6 +71,15 @@ class Exchange:
 
 
 @dataclass(frozen=True)
+class FailedAttempt:
+    """Próba wysłania do modelu w chmurze zakończona błędem (np. 429), po której tryb „Automatycznie” spróbował następnego
+    modelu. Do chat_log jako osobny wpis ze statusem error (zasada 5: każde użycie chmury)."""
+    model: str
+    error: str
+    cloud_payload: dict | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
 class LLMReply:
     """Odpowiedź dostawcy. value: choose_tool → dict {"tool", "args"} (surowy, przed catalog.validate); write_sql → str (SQL).
     cloud_payload: dokładnie ta treść, która poszła do chmury (chat_log.cloud_payload); None – model lokalny."""
@@ -68,6 +89,7 @@ class LLMReply:
     cloud_payload: dict | None = None
     prompt_tokens: int | None = None
     output_tokens: int | None = None
+    earlier_attempts: tuple[FailedAttempt, ...] = ()       # tryb „Automatycznie”: nieudane próby przed tą odpowiedzią
 
     @property
     def sent_to_cloud(self) -> bool:

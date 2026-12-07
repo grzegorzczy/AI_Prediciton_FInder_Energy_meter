@@ -186,8 +186,14 @@ def _llm(raw: Any) -> dict:
     return dict(raw)
 
 
+CLOUD_MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9.\-]{0,63}$")        # idzie do ścieżki adresu API
+CLOUD_SCHEMA_FIELDS = ("responseJsonSchema", "responseSchema")       # review k7 (7.12), pyt. 2
+
+
 def _cloud(raw: Any) -> dict:
-    _no_unknown(raw, {"enabled", "provider", "model", "api_key_env"}, "cloud")
+    """Sekcja cloud (D9, O1; decyzja Grzegorza 7.12 – wybór modelu i licznik limitów). models – kolejność = kolejność trybu
+    „Automatycznie”; tylko modele stabilne (bez „preview”: ostrzejsze limity, mogą zniknąć – review k7)."""
+    _no_unknown(raw, {"enabled", "provider", "api_key_env", "response_schema_field", "quota_file", "models"}, "cloud")
     if not isinstance(_need(raw, "enabled", "cloud"), bool):
         raise ConfigError("cloud.enabled: true albo false")
     if _need(raw, "provider", "cloud") != "gemini":
@@ -195,9 +201,42 @@ def _cloud(raw: Any) -> dict:
     env = _need(raw, "api_key_env", "cloud")
     if not isinstance(env, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", env):
         raise ConfigError("cloud.api_key_env: nazwa zmiennej środowiska (sam klucz tylko w .env – zasada 6)")
-    if raw["enabled"] and not raw.get("model"):
-        raise ConfigError("cloud.model: wymagany, gdy chmura włączona")
-    return dict(raw)
+    if _need(raw, "response_schema_field", "cloud") not in CLOUD_SCHEMA_FIELDS:
+        raise ConfigError(f"cloud.response_schema_field: jedno z {', '.join(CLOUD_SCHEMA_FIELDS)}")
+    qf = _need(raw, "quota_file", "cloud")
+    if not isinstance(qf, str) or not qf.startswith("/") or not qf.endswith(".json"):
+        raise ConfigError("cloud.quota_file: ścieżka bezwzględna do pliku .json (wolumen usługi chat)")
+    models = raw.get("models")
+    if models is None:
+        models = []
+    if not isinstance(models, list):
+        raise ConfigError("cloud.models: lista modeli")
+    if raw["enabled"] and not models:
+        raise ConfigError("cloud.models: wymagany co najmniej jeden model, gdy chmura włączona")
+    seen = set()
+    for i, m in enumerate(models):
+        where = f"cloud.models[{i}]"
+        _no_unknown(m, {"id", "name", "rpm", "rpd"}, where)
+        mid = _need(m, "id", where)
+        if not isinstance(mid, str) or not CLOUD_MODEL_ID.match(mid):
+            raise ConfigError(f"{where}.id: niepoprawna nazwa modelu Gemini")
+        if "preview" in mid or "exp" in mid.split("-"):
+            raise ConfigError(f"{where}.id: tylko modele stabilne (bez preview / exp – review k7)")
+        if mid in seen:
+            raise ConfigError(f"{where}.id: model {mid} powtórzony")
+        seen.add(mid)
+        name = _need(m, "name", where)
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{where}.name: nazwa do okna czatu")
+        for k in ("rpm", "rpd"):
+            v = _need(m, k, where)
+            if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+                raise ConfigError(f"{where}.{k}: dodatnia liczba całkowita (limit z AI Studio)")
+        if m["rpd"] < m["rpm"]:
+            raise ConfigError(f"{where}: rpd mniejsze niż rpm")
+    out = dict(raw)
+    out["models"] = [dict(m) for m in models]
+    return out
 
 
 def _quality(raw: Any) -> dict:

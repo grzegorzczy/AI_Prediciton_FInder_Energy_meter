@@ -1,0 +1,138 @@
+"""Wybór modelu w chmurze dla jednego pytania (decyzja Grzegorza 7.12) – tryb „Automatycznie” albo konkretny model.
+
+* „Automatycznie” (domyślny): zawsze pierwszy DOSTĘPNY model wg kolejności cloud.models. Model po HTTP 429 jest pomijany
+  (dobowy – do północy czasu pacyficznego, minutowy – 60 s; licznik: quota.py), a to samo pytanie idzie do następnego
+  dostępnego modelu. Po odnowieniu limitu pierwszy model znów jest dostępny, więc wybór sam na niego wraca (bez stanu
+  „ostatnio używany”).
+* Konkretny model: bez przełączania. Gdy model jest niedostępny (nasz licznik) albo zwróci 429 – komunikat po polsku
+  z propozycją innego dostępnego modelu; wybiera użytkownik.
+
+Granice: przy cloud.enabled: false obiektu nie da się utworzyć (CloudDisabled) i nic nie powstaje. Błąd chmury nigdy nie
+przełącza na model lokalny (select.py, D9). Inne błędy niż 429 (sieć, 5xx, zła odpowiedź) kończą pytanie bez próby
+następnego modelu. Każda próba, która wyszła z komputera, trafia do chat_log (LLMReply/ProviderError.earlier_attempts).
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, tzinfo
+from typing import Callable, Iterable, Mapping
+
+from .base import CloudDisabled, Exchange, FailedAttempt, LLMProvider, LLMReply, ProviderNotAvailable, QuotaExceeded
+from .quota import AVAILABLE, NOTE, ModelStatus, QuotaBook
+
+AUTO = "auto"
+AUTO_LABEL = "Automatycznie"
+
+
+def _hm(moment: datetime, tz: tzinfo) -> str:
+    local = moment.astimezone(tz)
+    return f"{local.hour}:{local.minute:02d}"
+
+
+class CloudChoice(LLMProvider):
+    """Dostawca chmurowy z wyborem modelu. make(model_id) tworzy dostawcę jednego modelu (GeminiProvider); choice – AUTO albo
+    id modelu z cloud.models (z okna czatu); tz – strefa zakładu (godziny w komunikatach)."""
+
+    name = "gemini"
+    is_cloud = True
+
+    def __init__(self, cloud: Mapping, quota: QuotaBook, make: Callable[[str], LLMProvider], choice: str, tz: tzinfo):
+        if not isinstance(cloud, Mapping) or cloud.get("enabled") is not True:
+            raise CloudDisabled("Model w chmurze jest wyłączony (config/chat.yaml: cloud.enabled: false).")
+        if choice != AUTO:
+            try:
+                quota.limit(choice)
+            except ValueError:
+                raise ProviderNotAvailable(f"Nieznany model w chmurze: {choice!r} – wybierz model z listy albo "
+                                           f"„{AUTO_LABEL}”.") from None
+        self.quota, self._make, self.choice, self._tz = quota, make, choice, tz
+
+    @property
+    def model(self) -> str | None:
+        return None if self.choice == AUTO else self.choice
+
+    def choose_tool(self, question: str, history: Iterable[Exchange], now: datetime) -> LLMReply:
+        history = tuple(history)
+        return self._ask(lambda p: p.choose_tool(question, history, now))
+
+    def write_sql(self, question: str, schema_text: str, now: datetime) -> LLMReply:
+        return self._ask(lambda p: p.write_sql(question, schema_text, now))
+
+    # --- wnętrze --------------------------------------------------------------------------------------------------------------
+
+    def _ask(self, call: Callable[[LLMProvider], LLMReply]) -> LLMReply:
+        return self._auto(call) if self.choice == AUTO else self._manual(call)
+
+    def _send(self, model_id: str, call: Callable[[LLMProvider], LLMReply], failed: list[FailedAttempt]) -> LLMReply:
+        provider = self._make(model_id)                        # brak klucza itp. → błąd przed wysłaniem, bez liczenia
+        self.quota.record_sent(model_id)
+        try:
+            return replace(call(provider), earlier_attempts=tuple(failed))
+        except QuotaExceeded:
+            raise
+        except Exception as exc:                               # noqa: BLE001 – dopinamy wcześniejsze próby do chat_log
+            if hasattr(exc, "earlier_attempts"):
+                exc.earlier_attempts = tuple(failed)
+            raise
+
+    def _auto(self, call: Callable[[LLMProvider], LLMReply]) -> LLMReply:
+        failed: list[FailedAttempt] = []
+        tried: set[str] = set()
+        while True:
+            model_id = self.quota.first_available(skip=tried)
+            if model_id is None:
+                exc = QuotaExceeded(self._none_available_text(), cloud_payload=None)
+                exc.earlier_attempts = tuple(failed)
+                raise exc
+            tried.add(model_id)
+            try:
+                return self._send(model_id, call, failed)
+            except QuotaExceeded as exc:                        # 429 → licznik pomija model, próbujemy następny
+                self.quota.record_429(model_id, exc.kind, exc.retry_after_s)
+                failed.append(FailedAttempt(model_id, str(exc), exc.cloud_payload))
+
+    def _manual(self, call: Callable[[LLMProvider], LLMReply]) -> LLMReply:
+        status = self.quota.status(self.choice)
+        if status.state != AVAILABLE:                          # nasz licznik – nic nie wysyłamy
+            raise QuotaExceeded(self._manual_text(status), cloud_payload=None, model=self.choice)
+        try:
+            return self._send(self.choice, call, [])
+        except QuotaExceeded as exc:
+            status = self.quota.record_429(self.choice, exc.kind, exc.retry_after_s)
+            raise QuotaExceeded(self._manual_text(status), cloud_payload=exc.cloud_payload, model=self.choice,
+                                kind=exc.kind, retry_after_s=exc.retry_after_s) from None
+
+    def _manual_text(self, s: ModelStatus) -> str:
+        text = (f"Model {s.name} jest teraz niedostępny: {s.text(self._tz)} (dziś {s.used_today}/{s.rpd} zapytań tej aplikacji). "
+                "Pytanie nie zostało przetworzone. ")
+        other = self.quota.first_available(skip={s.id})
+        if other is not None:
+            return text + (f"Dostępny jest {self.quota.limit(other).name} – wybierz go w oknie czatu albo tryb "
+                           f"„{AUTO_LABEL}”.")
+        return text + self._earliest_text()
+
+    def _none_available_text(self) -> str:
+        return ("Żaden model w chmurze nie jest teraz dostępny (limity darmowe). Pytanie nie zostało przetworzone. "
+                + self._earliest_text())
+
+    def _earliest_text(self) -> str:
+        snap = self.quota.snapshot()
+        soonest = min(snap, key=lambda s: s.available_at or s.reset_at)
+        when = _hm(soonest.available_at or soonest.reset_at, self._tz)
+        return (f"Najwcześniej dostępny: {soonest.name} o {when}. Możesz wyłączyć przełącznik chmury i zapytać "
+                "model lokalny.")
+
+
+def choices(cloud: Mapping) -> list[tuple[str, str]]:
+    """Lista wyboru w oknie czatu (k6): („auto”, „Automatycznie”) i modele z cloud.models w kolejności listy."""
+    return [(AUTO, AUTO_LABEL)] + [(m["id"], m["name"]) for m in cloud.get("models") or ()]
+
+
+def panel_rows(quota: QuotaBook, tz: tzinfo) -> dict:
+    """Panel „Limity chmury dziś” (k6): wiersz na model + dopisek. Teksty gotowe do wyświetlenia (strefa zakładu)."""
+    rows = []
+    for s in quota.snapshot():
+        rows.append({"model": s.id, "name": s.name, "today": f"{s.used_today} / {s.rpd}",
+                     "minute": f"{s.used_minute} / {s.rpm}", "reset": _hm(s.reset_at, tz), "state": s.state,
+                     "state_text": s.text(tz)})
+    return {"rows": rows, "note": NOTE}

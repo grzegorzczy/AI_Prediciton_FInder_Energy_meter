@@ -66,6 +66,14 @@ class ChatLogEntry:
         return replace(self, provider=provider, model=model, status="error", error=str(exc), cloud_payload=exc.cloud_payload)
 
 
+def attempt_entries(entry: ChatLogEntry, attempts) -> list[ChatLogEntry]:
+    """Tryb „Automatycznie” (decyzja 7.12): każda wcześniejsza próba zakończona 429 poszła do chmury, więc ma własny wpis
+    (status error, model tej próby, jej cloud_payload) – zasada 5. attempts: LLMReply/ProviderError.earlier_attempts."""
+    return [replace(entry, provider="gemini", model=a.model, status="error", error=a.error, cloud_payload=a.cloud_payload,
+                    path=None, answer=None, result_rows=None, confidence=None, prompt_tokens=None, output_tokens=None)
+            for a in attempts]
+
+
 def check(entry: ChatLogEntry) -> None:
     """Sprawdzenie przed zapisem (te same reguły co CHECK w 021 + zasada 5 po stronie kodu)."""
     if not isinstance(entry.session_id, str) or not 1 <= len(entry.session_id) <= 64:

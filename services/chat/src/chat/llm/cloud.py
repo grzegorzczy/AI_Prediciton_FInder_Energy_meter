@@ -12,8 +12,10 @@ Granice (testy: tests/chat/test_cloud.py, test_no_egress.py):
     nie pójdzie pod inny adres.
   * Adres: tylko https://generativelanguage.googleapis.com; dla testów także http na adresie IP pętli zwrotnej (atrapa).
     W config/chat.yaml nie ma pola adresu – produkcja zawsze idzie do Google AI Studio.
-  * HTTP 429 (darmowy limit) → QuotaExceeded z komunikatem po polsku. Jedno żądanie na pytanie: bez ponawiania, bez przełączania
-    na model lokalny ani na inny tryb. Każdy błąd przenosi `cloud_payload` – próba wysłania też trafia do chat_log.
+  * HTTP 429 (darmowy limit) → QuotaExceeded z rodzajem limitu (dobowy / minutowy / nierozpoznany – z treści błędu Google).
+    Jeden obiekt = jeden model z cloud.models, jedno żądanie na wywołanie, bez ponawiania. Wybór modelu, przejście na następny
+    w trybie „Automatycznie” i licznik limitów – cloud_choice.py (decyzja 7.12). Nigdy nie przełączamy na model lokalny.
+    Każdy błąd przenosi `cloud_payload` – próba wysłania też trafia do chat_log.
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ PROVIDER = "gemini"
 GOOGLE_AI_STUDIO = "https://generativelanguage.googleapis.com/v1beta"
 GOOGLE_HOST = "generativelanguage.googleapis.com"
 MAX_RESPONSE_BYTES = 1 << 20
+MAX_ERROR_BYTES = 64 << 10
 DEFAULT_TIMEOUT_S = 30.0
 _MODEL = re.compile(r"^[a-z0-9][a-z0-9.\-]{0,63}$")             # nazwa modelu idzie do ścieżki adresu
 SQL_SCHEMA = {"type": "object", "properties": {"sql": {"type": "string"}}, "required": ["sql"]}
@@ -64,7 +67,7 @@ def check_base_url(url: str) -> str:
 
 
 def cloud_payload(question: str, schema_text: str, history: Iterable[Exchange], now: datetime,
-                  response_schema: dict) -> dict:
+                  response_schema: dict, schema_field: str = "responseJsonSchema") -> dict:
     """Jedyne miejsce składające treść żądania do chmury (zasada 5, D9). Wejście: pytanie, schemat (tekst konfiguracji, bez danych),
     historia pytanie/wywołanie (D4), „teraz”, schemat odpowiedzi JSON. Wynik = ciało żądania generateContent, zapisywane
     w chat_log.cloud_payload. Funkcja czysta: te same dane → ta sama treść (podgląd przed wysłaniem = to, co wyjdzie)."""
@@ -80,7 +83,7 @@ def cloud_payload(question: str, schema_text: str, history: Iterable[Exchange], 
     return {"systemInstruction": {"parts": [{"text": schema_text}]},
             "contents": contents,
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
-                                 "responseJsonSchema": response_schema}}
+                                 schema_field: response_schema}}
 
 
 def payload_bytes(payload: dict) -> bytes:
@@ -100,21 +103,26 @@ def _default_opener(request: urllib.request.Request, timeout: float):
 class GeminiProvider(LLMProvider):
     """Gemini (Google AI Studio). cloud – sekcja cloud z config/chat.yaml (po config._cloud); tool_schema – stały prefiks
     wyboru narzędzia (base.tool_schema_text, od k4 – prefiks routera). env – środowisko procesu (domyślnie os.environ);
-    base_url i opener tylko dla testów (atrapa HTTP)."""
+    model – id jednego modelu z cloud.models. base_url i opener tylko dla testów (atrapa HTTP)."""
 
     name = PROVIDER
     is_cloud = True
 
-    def __init__(self, cloud: Mapping, tool_schema: str, *, env: Mapping[str, str] | None = None,
+    def __init__(self, cloud: Mapping, tool_schema: str, *, model: str, env: Mapping[str, str] | None = None,
                  base_url: str = GOOGLE_AI_STUDIO, opener: Opener | None = None, timeout_s: float = DEFAULT_TIMEOUT_S,
                  strict_schema: bool = False):
         if not isinstance(cloud, Mapping) or cloud.get("enabled") is not True:
             raise CloudDisabled("Model w chmurze jest wyłączony (config/chat.yaml: cloud.enabled: false).")
         if cloud.get("provider") != PROVIDER:
             raise ProviderNotAvailable(f"cloud.provider: obsługiwany tylko {PROVIDER} (O1).")
-        model = cloud.get("model")
         if not isinstance(model, str) or not _MODEL.match(model):
-            raise ProviderNotAvailable("cloud.model: brak albo niepoprawna nazwa modelu Gemini w config/chat.yaml.")
+            raise ProviderNotAvailable("cloud.models: niepoprawna nazwa modelu Gemini.")
+        listed = [m.get("id") for m in cloud.get("models") or () if isinstance(m, Mapping)]
+        if model not in listed:
+            raise ProviderNotAvailable(f"cloud.models: modelu {model} nie ma na liście w config/chat.yaml.")
+        schema_field = cloud.get("response_schema_field", "responseJsonSchema")
+        if schema_field not in ("responseJsonSchema", "responseSchema"):
+            raise ProviderNotAvailable("cloud.response_schema_field: responseJsonSchema albo responseSchema.")
         env_name = cloud.get("api_key_env")
         if not isinstance(env_name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", env_name):
             raise ProviderNotAvailable("cloud.api_key_env: oczekiwana nazwa zmiennej środowiska.")
@@ -124,6 +132,7 @@ class GeminiProvider(LLMProvider):
         if not isinstance(tool_schema, str) or not tool_schema.strip():
             raise ValueError("tool_schema: oczekiwany niepusty tekst")
         self.model = model
+        self._schema_field = schema_field
         self._enabled = True
         self._key = key.strip()
         self._url = f"{check_base_url(base_url)}/models/{model}:generateContent"
@@ -138,10 +147,10 @@ class GeminiProvider(LLMProvider):
     # --- podgląd treści (D9: przed wysłaniem) – bez sieci --------------------------------------------------------------------
 
     def preview_choose_tool(self, question: str, history: Iterable[Exchange], now: datetime) -> dict:
-        return cloud_payload(question, self._tool_schema, history, now, self._tool_response)
+        return cloud_payload(question, self._tool_schema, history, now, self._tool_response, self._schema_field)
 
     def preview_write_sql(self, question: str, schema_text: str, now: datetime) -> dict:
-        return cloud_payload(question, f"{SQL_INSTRUCTION}\n{schema_text}", (), now, SQL_SCHEMA)
+        return cloud_payload(question, f"{SQL_INSTRUCTION}\n{schema_text}", (), now, SQL_SCHEMA, self._schema_field)
 
     # --- LLMProvider ----------------------------------------------------------------------------------------------------------
 
@@ -171,8 +180,13 @@ class GeminiProvider(LLMProvider):
             with self._opener(request, self._timeout) as resp:
                 raw = resp.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
-            exc.close()
-            raise _http_error(exc.code, exc.headers, payload) from None
+            try:
+                body = exc.read(MAX_ERROR_BYTES) if exc.code == 429 else b""
+            except OSError:
+                body = b""
+            finally:
+                exc.close()
+            raise _http_error(exc.code, exc.headers, payload, body, self.model) from None
         except (urllib.error.URLError, TimeoutError, OSError):
             raise ProviderError("Brak połączenia z modelem w chmurze (Gemini). Pytanie nie zostało przetworzone.",
                                 cloud_payload=payload) from None
@@ -181,13 +195,39 @@ class GeminiProvider(LLMProvider):
         return _parse(raw, payload)
 
 
-def _http_error(code: int, headers: Any, payload: dict) -> ProviderError:
+def quota_kind(body: bytes) -> tuple[str | None, float | None]:
+    """Rodzaj limitu z treści błędu 429 Google (google.rpc.QuotaFailure → quotaId z „PerDay” / „PerMinute”; RetryInfo →
+    retryDelay „39s”). Format nieopisany na stronach limitów Gemini (sprawdzone 7.12) – stąd ostrożnie: czego nie da się
+    odczytać, to None (licznik traktuje to jak limit minutowy)."""
+    try:
+        details = json.loads(body.decode("utf-8"))["error"]["details"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None, None
+    kind, retry = None, None
+    for d in details if isinstance(details, list) else ():
+        if not isinstance(d, dict):
+            continue
+        for v in d.get("violations") or () if str(d.get("@type", "")).endswith("QuotaFailure") else ():
+            qid = str(v.get("quotaId", "")) if isinstance(v, dict) else ""
+            if "PerDay" in qid:
+                kind = "day"
+            elif "PerMinute" in qid and kind is None:
+                kind = "minute"
+        if str(d.get("@type", "")).endswith("RetryInfo"):
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(d.get("retryDelay", "")))
+            retry = float(m.group(1)) if m else None
+    return kind, retry
+
+
+def _http_error(code: int, headers: Any, payload: dict, body: bytes = b"", model: str | None = None) -> ProviderError:
     if code == 429:
-        retry = (headers.get("Retry-After") if headers is not None else None) or ""
-        wait = f" Spróbuj ponownie za ok. {int(retry)} s." if retry.strip().isdigit() else " Spróbuj ponownie później."
-        return QuotaExceeded("Przekroczony darmowy limit zapytań modelu w chmurze (Gemini, HTTP 429). Pytanie nie zostało "
-                             f"przetworzone.{wait} Możesz też wyłączyć przełącznik chmury i zapytać model lokalny.",
-                             cloud_payload=payload)
+        kind, retry = quota_kind(body)
+        header = (headers.get("Retry-After") if headers is not None else None) or ""
+        if retry is None and header.strip().isdigit():
+            retry = float(header.strip())
+        what = {"day": "dobowy", "minute": "minutowy"}.get(kind, "")
+        return QuotaExceeded(f"Model {model} w chmurze przekroczył {what + ' ' if what else ''}darmowy limit zapytań (HTTP 429).",
+                             cloud_payload=payload, model=model, kind=kind, retry_after_s=retry)
     if code in (401, 403):
         return ProviderError(f"Klucz API modelu w chmurze został odrzucony (HTTP {code}) – sprawdź klucz w .env.",
                              cloud_payload=payload)

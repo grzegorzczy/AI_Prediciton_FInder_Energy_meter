@@ -17,11 +17,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from chat.llm import base, cloud, select
+from chat.llm import base, cloud, cloud_choice, quota, select
 from chat.llm.base import CloudDisabled, LLMProvider, LLMReply, tool_schema_text
 
 NOW = datetime(2026, 12, 7, 10, 15, tzinfo=ZoneInfo("Europe/Warsaw"))
-DISABLED = {"enabled": False, "provider": "gemini", "model": "gemini-test", "api_key_env": "GEMINI_API_KEY"}
+DISABLED = {"enabled": False, "provider": "gemini", "api_key_env": "GEMINI_API_KEY", "response_schema_field": "responseJsonSchema",
+            "quota_file": "/var/lib/chat/cloud_quota.json", "models": [{"id": "gemini-test", "name": "Gemini test", "rpm": 5,
+                                                                         "rpd": 20}]}
 
 
 @dataclass(frozen=True)
@@ -86,7 +88,7 @@ def test_detector_sees_connections(egress):
 
 def test_local_question_with_cloud_disabled_makes_no_connection(egress):
     local, created = Local(), []
-    factory = lambda: created.append(1) or cloud.GeminiProvider(DISABLED, SCHEMA, env={"GEMINI_API_KEY": "k"})  # noqa: E731
+    factory = lambda c: created.append(1) or cloud.GeminiProvider(DISABLED, SCHEMA, model=c, env={"GEMINI_API_KEY": "k"})  # noqa: E731,E501
     reply = select.choose_tool(DISABLED, False, local, factory, "Jaki jest stan chłodni?", [], NOW)
     assert reply.value["tool"] == "device_status" and not reply.sent_to_cloud
     select.write_sql(DISABLED, False, local, factory, "Która doba miała największe zużycie?", "chat_devices(id)", NOW)
@@ -95,7 +97,7 @@ def test_local_question_with_cloud_disabled_makes_no_connection(egress):
 
 def test_cloud_switch_with_cloud_disabled_makes_no_connection(egress):
     local, created = Local(), []
-    factory = lambda: created.append(1) or cloud.GeminiProvider(DISABLED, SCHEMA, env={"GEMINI_API_KEY": "k"})  # noqa: E731
+    factory = lambda c: created.append(1) or cloud.GeminiProvider(DISABLED, SCHEMA, model=c, env={"GEMINI_API_KEY": "k"})  # noqa: E731,E501
     with pytest.raises(CloudDisabled):
         select.choose_tool(DISABLED, True, local, factory, "Jaki jest stan chłodni?", [], NOW)
     with pytest.raises(CloudDisabled):
@@ -106,16 +108,16 @@ def test_cloud_switch_with_cloud_disabled_makes_no_connection(egress):
 @pytest.mark.parametrize("cfg", [DISABLED, {**DISABLED, "enabled": None}, {**DISABLED, "enabled": "true"}, {}, None])
 def test_disabled_cloud_provider_cannot_be_created(egress, cfg):
     with pytest.raises(CloudDisabled):
-        cloud.GeminiProvider(cfg, SCHEMA, env={"GEMINI_API_KEY": "k"})
+        cloud.GeminiProvider(cfg, SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": "k"})
     with pytest.raises(CloudDisabled):
-        select.provider_for(cfg, True, Local(), lambda: pytest.fail("fabryka nie może być wołana"))
+        select.provider_for(cfg, True, Local(), lambda c: pytest.fail("fabryka nie może być wołana"))
     assert egress == []
 
 
 def test_provider_switched_off_after_creation_sends_nothing(egress):
     """Druga linia w `_post`: nawet obiekt, któremu ktoś wyłączył flagę po utworzeniu, nie otwiera gniazda."""
     enabled = {**DISABLED, "enabled": True}
-    provider = cloud.GeminiProvider(enabled, SCHEMA, env={"GEMINI_API_KEY": "k"})       # tworzenie bez sieci
+    provider = cloud.GeminiProvider(enabled, SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": "k"})       # tworzenie bez sieci
     assert egress == []
     provider._enabled = False
     with pytest.raises(CloudDisabled):
@@ -127,7 +129,7 @@ def test_provider_switched_off_after_creation_sends_nothing(egress):
 
 def test_preview_makes_no_connection(egress):
     enabled = {**DISABLED, "enabled": True}
-    provider = cloud.GeminiProvider(enabled, SCHEMA, env={"GEMINI_API_KEY": "k"})
+    provider = cloud.GeminiProvider(enabled, SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": "k"})
     provider.preview_choose_tool("Jaki jest stan chłodni?", [], NOW)
     provider.preview_write_sql("Ile?", "chat_devices(id)", NOW)
     assert egress == []
@@ -142,7 +144,7 @@ def blocked(*a, **k):
     raise OSError("blocked")
 socket.socket.connect = socket.socket.connect_ex = socket.socket.sendto = blocked
 socket.create_connection = socket.getaddrinfo = blocked
-import chat.llm.base, chat.llm.cloud, chat.llm.select, chat.chatlog
+import chat.llm.base, chat.llm.cloud, chat.llm.cloud_choice, chat.llm.quota, chat.llm.select, chat.chatlog
 print(len(attempts))
 """
 
@@ -160,10 +162,20 @@ def test_repo_config_cloud_disabled_full_run(egress, cfg):
     assert cfg.cloud["enabled"] is False
     local = Local()
     schema = tool_schema_text(cfg.devices.values())
-    factory = lambda: cloud.GeminiProvider(cfg.cloud, schema)                                  # noqa: E731
+    factory = lambda choice: cloud.GeminiProvider(cfg.cloud, schema, model=choice)              # noqa: E731
     select.choose_tool(cfg.cloud, False, local, factory, "Jaki jest stan chłodni?", [], NOW)
     with pytest.raises(CloudDisabled):
         select.choose_tool(cfg.cloud, True, local, factory, "Jaki jest stan chłodni?", [], NOW)
     with pytest.raises(CloudDisabled):
-        cloud.GeminiProvider(cfg.cloud, schema, env={"GEMINI_API_KEY": "k"})
+        cloud.GeminiProvider(cfg.cloud, schema, model=cfg.cloud["models"][0]["id"], env={"GEMINI_API_KEY": "k"})
     assert local.calls == 1 and egress == []
+
+
+def test_cloud_choice_with_cloud_disabled_makes_no_connection(egress, tmp_path):
+    """Decyzja 7.12: wybór modelu (Automatycznie / konkretny) przy wyłączonej chmurze – obiekt nie powstaje, licznik nic nie liczy."""
+    book = quota.QuotaBook(quota.limits_from_config(DISABLED), tmp_path / "q.json")
+    for choice in (cloud_choice.AUTO, "gemini-test"):
+        with pytest.raises(CloudDisabled):
+            cloud_choice.CloudChoice(DISABLED, book, lambda m: pytest.fail("fabryka nie może być wołana"), choice,
+                                     ZoneInfo("Europe/Warsaw"))
+    assert book.status("gemini-test").used_today == 0 and egress == []

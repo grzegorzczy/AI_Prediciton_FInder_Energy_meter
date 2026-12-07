@@ -41,12 +41,42 @@ bez prawdziwego wywołania Gemini. `config/`, `docker-compose.yml`, migracje –
   **kontener `chat` w sieci bez wyjścia na `aip-test`** (śr 9.12, druga część testu „zero ruchu”); `reviewer` (obowiązkowy w k7);
   prawdziwe wywołanie Gemini (jedno, ręcznie, za zgodą Grzegorza, czw 10.12).
 
-## Pytania
+## Pytania z pierwszej wersji – stan po review 7.12 (`e6-pomiary-wstepne-report-review.md`)
 
-1. **`cloud.model`** w `config/chat.yaml` jest nadal `null`. Którego modelu Gemini użyć? Wybierz z listy w AI Studio przy zakładaniu klucza.
-   W testach jest `gemini-test`.
-2. **`responseJsonSchema`** (zwykły JSON Schema) zamiast starszego `responseSchema`. Nazwę pola i to, czy jest dostępna dla wybranego modelu,
-   trzeba sprawdzić przy jedynym ręcznym wywołaniu. Jeśli wróci HTTP 400, przechodzimy na `responseSchema` z `strict_schema: true`,
-   bo `responseSchema` nie przyjmuje obiektu `args` bez `properties`.
-3. Czy `LLMReply` (decyzja 1) zostaje jako kontrakt dla k4 (`OllamaProvider`, `FakeProvider`)?
-4. k5: przy poprawce SQL do chmury może pójść tylko komunikat walidatora, nigdy tekst błędu bazy. Zapisane w `base.py`. Potwierdzasz?
+1. Model – zastąpione decyzją Grzegorza 7.12: lista `cloud.models` (niżej). 2. Pole schematu – w configu (`response_schema_field`),
+oba warianty na atrapie; zmiana po 400 tylko za zgodą Grzegorza. 3. `LLMReply` – kontrakt dla k4 (test kontraktu trzech dostawców w k4).
+4. Poprawka SQL – tylko komunikat walidatora albo SQLSTATE ze stałym opisem, ta sama droga dla modelu lokalnego i chmury (k5).
+
+## Uzupełnienie 7.12 – wybór modelu w chmurze i licznik limitów (decyzja Grzegorza 7.12)
+
+| Plik | Co robi |
+| --- | --- |
+| `config/chat.yaml` | `cloud.models` – kolejność = kolejność trybu „Automatycznie”: `gemini-3.8-flash` (5/min, 20/doba), `gemini-3.5-flash-lite` (15/500), `gemini-3.1-flash-lite` (15/500), komentarz „przepisane z AI Studio 7.12”; `response_schema_field`, `quota_file` (wolumen `chat`, k8). `cloud.model` usunięte. Chmura dalej `enabled: false` |
+| `services/chat/src/chat/config.py` | walidacja: id modelu (do adresu), bez „preview”/„exp”, bez powtórzeń, `rpm`/`rpd` dodatnie, `rpd` ≥ `rpm`, ścieżka pliku bezwzględna `.json` |
+| `services/chat/src/chat/llm/quota.py` | `QuotaBook`: licznik zapytań tej aplikacji na model (dobowo i w oknie 60 s), blokady po 429, doba Google od północy `America/Los_Angeles`, plik JSON zapisywany atomowo; `snapshot()` dla panelu |
+| `services/chat/src/chat/llm/cloud_choice.py` | `CloudChoice` (dostawca chmurowy z wyborem): „Automatycznie” – pierwszy dostępny, po 429 to samo pytanie do następnego; konkretny model – bez przełączania, komunikat z propozycją innego modelu; `choices()` i `panel_rows()` dla k6 |
+| `services/chat/src/chat/llm/cloud.py` | `GeminiProvider(model=…)` – jeden model z listy; 429 → `QuotaExceeded(kind=day/minute/None, retry_after_s)` z treści błędu Google |
+| `services/chat/src/chat/llm/select.py`, `base.py`, `chatlog.py` | `cloud_choice` w `provider_for`/`choose_tool`/`write_sql`; `FailedAttempt` i `earlier_attempts` w `LLMReply`/`ProviderError`; `chatlog.attempt_entries` – osobny wpis `chat_log` dla każdej próby, która wyszła (zasada 5) |
+| `tests/chat/test_cloud_quota.py` | atrapa HTTP + zamrożony zegar (lista w rozdz. „Testy” niżej) |
+
+**Ustalenia w kodzie, do potwierdzenia w review:**
+
+1. **Licznik liczy każde wysłane żądanie**, także zakończone 429 albo błędem sieci. Wolimy zatrzymać się za wcześnie niż za późno.
+   Żądanie odrzucone przed wysłaniem (brak klucza, nasz licznik) się nie liczy.
+2. **Nasz licznik blokuje przed wysłaniem w obu trybach.** Gdy licznik doszedł do RPD albo RPM, żądanie nie wychodzi; w trybie ręcznym
+   od razu komunikat. Okno minuty jest przesuwne (60 s od każdego żądania). Nie wiem, czy Google liczy minutę tak samo – to ostrożniejszy wariant.
+3. **Rodzaj 429** czytam z treści błędu Google (`QuotaFailure.violations[].quotaId` z „PerDay” / „PerMinute”, `RetryInfo.retryDelay`).
+   Strona limitów Gemini (sprawdzona 7.12) tej treści nie opisuje, więc to nie jest pewne. Gdy rodzaju nie da się odczytać → blokada 60 s
+   (albo dłużej, jeśli Google podał czas ponowienia, ale nie dalej niż do odnowienia dobowego). Stan „wyczerpany wg Google” = 429 dobowy
+   przy naszym liczniku poniżej RPD.
+4. **Tryb „Automatycznie”, inne błędy niż 429** (sieć, 5xx, zła odpowiedź) kończą pytanie bez próby następnego modelu – tylko limit
+   uzasadnia przejście. Nigdy nie przechodzimy na model lokalny.
+5. **Odnowienie w strefie Los Angeles**, wyświetlane w strefie zakładu: zwykle 9:00, w tygodniach różnej zmiany czasu (14–28.3.2027,
+   31.10–7.11.2027) 8:00 – test.
+6. **Id modeli** wziąłem z kolumny „endpoint” na stronie modeli Gemini (7.12): `gemini-3.8-flash`, `gemini-3.5-flash-lite`,
+   `gemini-3.1-flash-lite` – wszystkie oznaczone jako stabilne. Nazwy w AI Studio u Grzegorza do porównania przy kluczu.
+7. **Plik licznika**: `/var/lib/chat/cloud_quota.json`; wolumen dla usługi `chat` dopisuję w k8 (`docker-compose.yml`). Uszkodzony plik →
+   licznik od zera z ostrzeżeniem w logu.
+8. Panel (k6) dostaje gotowe teksty z `panel_rows()`: „3 / 20”, „1 / 5”, „9:00”, stan po polsku i dopisek
+   „Liczone z zapytań tej aplikacji; dokładne dane w AI Studio”. **Kolejność ratunkowa** (decisions.md): w razie braku czasu w śr 9.12
+   panel po powrocie, tryb „Automatycznie” zostaje.
