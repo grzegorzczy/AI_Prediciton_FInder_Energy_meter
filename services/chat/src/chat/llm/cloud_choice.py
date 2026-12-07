@@ -103,8 +103,8 @@ class CloudChoice(LLMProvider):
                                 kind=exc.kind, retry_after_s=exc.retry_after_s) from None
 
     def _manual_text(self, s: ModelStatus) -> str:
-        text = (f"Model {s.name} jest teraz niedostępny: {s.text(self._tz)} (dziś {s.used_today}/{s.rpd} zapytań tej aplikacji). "
-                "Pytanie nie zostało przetworzone. ")
+        text = (f"Model {s.name} jest teraz niedostępny – {s.source_text}: {s.text(self._tz)} (dziś {s.used_today}/{s.rpd} "
+                "zapytań tej aplikacji). Pytanie nie zostało przetworzone. ")
         other = self.quota.first_available(skip={s.id})
         if other is not None:
             return text + (f"Dostępny jest {self.quota.limit(other).name} – wybierz go w oknie czatu albo tryb "

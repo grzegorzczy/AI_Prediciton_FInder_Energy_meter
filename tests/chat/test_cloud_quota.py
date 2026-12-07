@@ -261,7 +261,7 @@ def test_manual_429_suggests_another_model_without_switching(fake, book, clock):
     with pytest.raises(QuotaExceeded) as info:
         ask(c, clock)
     msg = str(info.value)
-    assert "Gemini A jest teraz niedostępny: wyczerpany wg Google (do 9:00)" in msg
+    assert "Gemini A jest teraz niedostępny – limit wg Google (HTTP 429): wyczerpany wg Google (do 9:00)" in msg
     assert "Dostępny jest Gemini B – wybierz go w oknie czatu albo tryb „Automatycznie”" in msg
     assert info.value.cloud_payload == json.loads(fake.requests[0]["body"]) and len(fake.requests) == 1
     with pytest.raises(QuotaExceeded, match="Gemini B"):                     # dalej bez wysyłania, dopóki człowiek nie zmieni
@@ -274,8 +274,22 @@ def test_manual_model_exhausted_by_own_counter_sends_nothing(fake, book, clock):
         book.record_sent("gemini-a")
     with pytest.raises(QuotaExceeded) as info:
         ask(chooser(fake, book, "gemini-a"), clock)
-    assert "wyczerpany do 9:00 (dziś 20/20 zapytań tej aplikacji)" in str(info.value)
+    assert "– limit wg licznika aplikacji: wyczerpany do 9:00 (dziś 20/20 zapytań tej aplikacji)" in str(info.value)
     assert info.value.cloud_payload is None and fake.requests == []
+
+
+def test_manual_minute_limit_message_names_its_source(fake, book, clock):
+    """Review k7 (7.12), pkt 2: komunikat mówi, czy limit jest z licznika aplikacji, czy z odpowiedzi Google."""
+    c = chooser(fake, book, "gemini-a")
+    for _ in range(5):
+        ask(c, clock)
+    with pytest.raises(QuotaExceeded, match="limit wg licznika aplikacji: limit minutowy"):
+        ask(c, clock)
+    clock.advance(seconds=61)
+    fake.replies += [MINUTE_429]
+    with pytest.raises(QuotaExceeded, match=r"limit wg Google \(HTTP 429\): limit minutowy"):
+        ask(c, clock)
+    assert len(fake.requests) == 6
 
 
 def test_manual_unknown_model_is_refused(fake, book):

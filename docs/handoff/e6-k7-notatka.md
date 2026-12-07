@@ -59,7 +59,7 @@ oba warianty na atrapie; zmiana po 400 tylko za zgodą Grzegorza. 3. `LLMReply` 
 | `services/chat/src/chat/llm/select.py`, `base.py`, `chatlog.py` | `cloud_choice` w `provider_for`/`choose_tool`/`write_sql`; `FailedAttempt` i `earlier_attempts` w `LLMReply`/`ProviderError`; `chatlog.attempt_entries` – osobny wpis `chat_log` dla każdej próby, która wyszła (zasada 5) |
 | `tests/chat/test_cloud_quota.py` | atrapa HTTP + zamrożony zegar (lista w rozdz. „Testy” niżej) |
 
-**Ustalenia w kodzie, do potwierdzenia w review:**
+**Ustalenia w kodzie** – punkty 1–4 i 7 przyjęte przez Grzegorza 7.12; komunikat trybu ręcznego mówi, skąd ograniczenie: „limit wg licznika aplikacji” albo „limit wg Google (HTTP 429)” (`ModelStatus.source_text`, test):
 
 1. **Licznik liczy każde wysłane żądanie**, także zakończone 429 albo błędem sieci. Wolimy zatrzymać się za wcześnie niż za późno.
    Żądanie odrzucone przed wysłaniem (brak klucza, nasz licznik) się nie liczy.

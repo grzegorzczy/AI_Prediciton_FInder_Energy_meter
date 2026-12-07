@@ -71,6 +71,12 @@ class ModelStatus:
     state: str
     reset_at: datetime
     available_at: datetime | None
+    by_google: bool = False           # stan z odpowiedzi Google (HTTP 429), nie z licznika aplikacji
+
+    @property
+    def source_text(self) -> str:
+        """Skąd ograniczenie (review k7, 7.12): z odpowiedzi Google albo z licznika tej aplikacji."""
+        return "limit wg Google (HTTP 429)" if self.by_google else "limit wg licznika aplikacji"
 
     def text(self, tz: ZoneInfo) -> str:
         """Stan po polsku, godzina odnowienia w strefie zakładu (np. „wyczerpany do 9:00”)."""
@@ -195,20 +201,20 @@ class QuotaBook:
         used = self._count.get(m.id, 0)
         minute = self._sent.get(m.id, [])
         blocked = self._blocked.get(m.id)
-        state, until = AVAILABLE, None
-        if blocked and blocked[1] == KIND_DAY:
-            state, until = (EXHAUSTED if used >= m.rpd else EXHAUSTED_GOOGLE), reset
-        elif used >= m.rpd:
+        state, until, by_google = AVAILABLE, None, False
+        if used >= m.rpd:                                          # licznik aplikacji
             state, until = EXHAUSTED, reset
+        elif blocked and blocked[1] == KIND_DAY:                   # 429 dobowy przy liczniku poniżej RPD
+            state, until, by_google = EXHAUSTED_GOOGLE, reset, True
         else:
-            ends = []
-            if blocked:                                            # 429 minutowy (albo nierozpoznany)
-                ends.append(blocked[0])
-            if len(minute) >= m.rpm:                               # nasz licznik minutowy
-                ends.append(sorted(minute)[len(minute) - m.rpm] + MINUTE_S)
+            own = sorted(minute)[len(minute) - m.rpm] + MINUTE_S if len(minute) >= m.rpm else None
+            google = blocked[0] if blocked else None                # 429 minutowy (albo nierozpoznany)
+            ends = [e for e in (own, google) if e is not None]
             if ends:
-                state, until = MINUTE_LIMIT, datetime.fromtimestamp(max(ends), timezone.utc)
-        return ModelStatus(m.id, m.name, used, m.rpd, len(minute), m.rpm, state, reset, until)
+                end = max(ends)
+                state, until = MINUTE_LIMIT, datetime.fromtimestamp(end, timezone.utc)
+                by_google = google is not None and google == end
+        return ModelStatus(m.id, m.name, used, m.rpd, len(minute), m.rpm, state, reset, until, by_google)
 
     def _load(self) -> None:
         if self._path is None or not self._path.exists():
