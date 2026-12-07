@@ -132,7 +132,7 @@ Niesprawdzone do prawdziwego wywołania (czw 10.12): czy Google przyjmuje enum w
 w przewodnikach piszą małymi), i zachowanie `thinkingLevel` na 3.1 Flash-Lite. Przy 400 – poprawka w jednym miejscu (`cloud_payload`).
 
 **Sekrety (pkt C):** w produkcyjnym `.env` na IPC są już hasła ról czatu, Basic Auth i `GEMINI_API_KEY` (wpisał Grzegorz; `.env` nie
-czytam). Klucz Gemini będzie wymieniony przed czwartkiem – kod czyta go ze zmiennej przy tworzeniu dostawcy, wystarczy restart `chat`.
+czytam). Klucz Gemini będzie wymieniony przed czwartkiem – kod czyta go ze zmiennej środowiska, a Compose wczytuje `.env` przy tworzeniu kontenera – po wymianie `docker compose up -d chat` (sam `restart` nie wystarczy).
 
 ## Co uruchomione (stan 7.12, po poprawkach)
 
