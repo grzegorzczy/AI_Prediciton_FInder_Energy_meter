@@ -98,6 +98,7 @@ def test_complete_config_passes_strict(raws):
     (lambda c: c["cloud"].update(model="gemini-3.8-flash"), "nieznane pola"),
     (lambda c: c["cloud"]["models"].append(dict(c["cloud"]["models"][0])), "powtórzony"),
     (lambda c: c["cloud"]["models"][0].update(id="gemini-3.9-flash-preview"), "tylko modele stabilne"),
+    (lambda c: c["cloud"]["models"][0].update(id="gemini-flash-latest"), "tylko modele stabilne"),
     (lambda c: c["cloud"]["models"][0].update(id="../../evil"), "niepoprawna nazwa"),
     (lambda c: c["cloud"]["models"][0].update(rpd=0), "dodatnia"),
     (lambda c: c["cloud"]["models"][0].update(rpm=True), "dodatnia"),

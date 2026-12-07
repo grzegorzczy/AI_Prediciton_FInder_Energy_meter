@@ -17,11 +17,21 @@ from dataclasses import replace
 from datetime import datetime, tzinfo
 from typing import Callable, Iterable, Mapping
 
-from .base import CloudDisabled, Exchange, FailedAttempt, LLMProvider, LLMReply, ProviderNotAvailable, QuotaExceeded
+from .base import (CloudDisabled, Exchange, FailedAttempt, LLMProvider, LLMReply, ProviderError, ProviderNotAvailable,
+                   QuotaExceeded)
 from .quota import AVAILABLE, NOTE, ModelStatus, QuotaBook
 
 AUTO = "auto"
 AUTO_LABEL = "Automatycznie"
+Maker = Callable[[str, Callable[[], None]], LLMProvider]     # (id modelu, rezerwacja przed wysłaniem) → dostawca jednego modelu
+
+
+class _CounterBlocked(QuotaExceeded):
+    """Licznik aplikacji nie dał rezerwacji tuż przed wysłaniem (inne pytanie zajęło limit). Nic nie wyszło z komputera."""
+
+    def __init__(self, status: ModelStatus):
+        super().__init__(f"{status.name}: {status.source_text}", cloud_payload=None, model=status.id)
+        self.status = status
 
 
 def _hm(moment: datetime, tz: tzinfo) -> str:
@@ -30,13 +40,14 @@ def _hm(moment: datetime, tz: tzinfo) -> str:
 
 
 class CloudChoice(LLMProvider):
-    """Dostawca chmurowy z wyborem modelu. make(model_id) tworzy dostawcę jednego modelu (GeminiProvider); choice – AUTO albo
+    """Dostawca chmurowy z wyborem modelu. make(model_id, before_send) tworzy dostawcę jednego modelu (GeminiProvider
+    z before_send = rezerwacja w liczniku); choice – AUTO albo
     id modelu z cloud.models (z okna czatu); tz – strefa zakładu (godziny w komunikatach)."""
 
     name = "gemini"
     is_cloud = True
 
-    def __init__(self, cloud: Mapping, quota: QuotaBook, make: Callable[[str], LLMProvider], choice: str, tz: tzinfo):
+    def __init__(self, cloud: Mapping, quota: QuotaBook, make: Maker, choice: str, tz: tzinfo):
         if not isinstance(cloud, Mapping) or cloud.get("enabled") is not True:
             raise CloudDisabled("Model w chmurze jest wyłączony (config/chat.yaml: cloud.enabled: false).")
         if choice != AUTO:
@@ -64,15 +75,26 @@ class CloudChoice(LLMProvider):
         return self._auto(call) if self.choice == AUTO else self._manual(call)
 
     def _send(self, model_id: str, call: Callable[[LLMProvider], LLMReply], failed: list[FailedAttempt]) -> LLMReply:
-        provider = self._make(model_id)                        # brak klucza itp. → błąd przed wysłaniem, bez liczenia
-        self.quota.record_sent(model_id)
+        """Jedno wywołanie modelu. Rezerwacja w liczniku dzieje się w dostawcy tuż przed otwarciem połączenia (po złożeniu
+        ładunku), pod jedną blokadą – żądanie odrzucone wcześniej się nie liczy, a równoległe pytania nie przejdą ponad limit.
+        Każdy wyjątek po wcześniejszym 429 niesie earlier_attempts – te próby wyszły do chmury i idą do chat_log (zasada 5)."""
+        def reserve() -> None:
+            status = self.quota.reserve(model_id)
+            if status is not None:
+                raise _CounterBlocked(status)
+
         try:
+            provider = self._make(model_id, reserve)
             return replace(call(provider), earlier_attempts=tuple(failed))
         except QuotaExceeded:
-            raise
-        except Exception as exc:                               # noqa: BLE001 – dopinamy wcześniejsze próby do chat_log
-            if hasattr(exc, "earlier_attempts"):
+            raise                                              # 429 albo licznik – obsługa w _auto / _manual
+        except Exception as exc:                               # noqa: BLE001 – dowolny błąd: dopinamy wcześniejsze próby
+            try:
                 exc.earlier_attempts = tuple(failed)
+            except AttributeError:                             # wyjątek bez __dict__ – opakowanie, żeby próby nie zginęły
+                err = ProviderError("Nieoczekiwany błąd przy pytaniu do modelu w chmurze.")
+                err.earlier_attempts = tuple(failed)
+                raise err from exc
             raise
 
     def _auto(self, call: Callable[[LLMProvider], LLMReply]) -> LLMReply:
@@ -87,6 +109,8 @@ class CloudChoice(LLMProvider):
             tried.add(model_id)
             try:
                 return self._send(model_id, call, failed)
+            except _CounterBlocked:                            # inne pytanie zajęło limit w międzyczasie – nic nie wyszło
+                continue
             except QuotaExceeded as exc:                        # 429 → licznik pomija model, próbujemy następny
                 self.quota.record_429(model_id, exc.kind, exc.retry_after_s)
                 failed.append(FailedAttempt(model_id, str(exc), exc.cloud_payload))
@@ -97,6 +121,8 @@ class CloudChoice(LLMProvider):
             raise QuotaExceeded(self._manual_text(status), cloud_payload=None, model=self.choice)
         try:
             return self._send(self.choice, call, [])
+        except _CounterBlocked as exc:
+            raise QuotaExceeded(self._manual_text(exc.status), cloud_payload=None, model=self.choice) from None
         except QuotaExceeded as exc:
             status = self.quota.record_429(self.choice, exc.kind, exc.retry_after_s)
             raise QuotaExceeded(self._manual_text(status), cloud_payload=exc.cloud_payload, model=self.choice,

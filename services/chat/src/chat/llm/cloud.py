@@ -103,14 +103,16 @@ def _default_opener(request: urllib.request.Request, timeout: float):
 class GeminiProvider(LLMProvider):
     """Gemini (Google AI Studio). cloud – sekcja cloud z config/chat.yaml (po config._cloud); tool_schema – stały prefiks
     wyboru narzędzia (base.tool_schema_text, od k4 – prefiks routera). env – środowisko procesu (domyślnie os.environ);
-    model – id jednego modelu z cloud.models. base_url i opener tylko dla testów (atrapa HTTP)."""
+    model – id jednego modelu z cloud.models. before_send – wołane tuż przed otwarciem połączenia, po złożeniu ładunku
+    (rezerwacja w liczniku limitów, cloud_choice.py); może zgłosić QuotaExceeded – wtedy nic nie wychodzi.
+    base_url i opener tylko dla testów (atrapa HTTP)."""
 
     name = PROVIDER
     is_cloud = True
 
     def __init__(self, cloud: Mapping, tool_schema: str, *, model: str, env: Mapping[str, str] | None = None,
                  base_url: str = GOOGLE_AI_STUDIO, opener: Opener | None = None, timeout_s: float = DEFAULT_TIMEOUT_S,
-                 strict_schema: bool = False):
+                 strict_schema: bool = False, before_send: Callable[[], None] | None = None):
         if not isinstance(cloud, Mapping) or cloud.get("enabled") is not True:
             raise CloudDisabled("Model w chmurze jest wyłączony (config/chat.yaml: cloud.enabled: false).")
         if cloud.get("provider") != PROVIDER:
@@ -133,7 +135,8 @@ class GeminiProvider(LLMProvider):
             raise ValueError("tool_schema: oczekiwany niepusty tekst")
         self.model = model
         self._schema_field = schema_field
-        self._enabled = True
+        self._cloud = cloud                                              # _post sprawdza cloud.enabled przed każdym wysłaniem
+        self._before_send = before_send
         self._key = key.strip()
         self._url = f"{check_base_url(base_url)}/models/{model}:generateContent"
         self._opener = opener or _default_opener
@@ -171,11 +174,22 @@ class GeminiProvider(LLMProvider):
     # --- HTTP: jedno żądanie, bez ponawiania ----------------------------------------------------------------------------------
 
     def _post(self, payload: dict) -> tuple[Any, tuple[int | None, int | None]]:
-        if not self._enabled:                                            # druga linia: nic nie wychodzi bez włączonej chmury
+        if self._cloud.get("enabled") is not True:                       # druga linia: nic nie wychodzi bez włączonej chmury
             raise CloudDisabled("Model w chmurze jest wyłączony.")
         request = urllib.request.Request(self._url, data=payload_bytes(payload), method="POST",
                                          headers={"Content-Type": "application/json; charset=utf-8",
                                                   "x-goog-api-key": self._key})
+        if self._before_send is not None:
+            self._before_send()                                          # licznik limitów: rezerwacja albo QuotaExceeded
+        try:
+            return self._exchange(request, payload)
+        except ProviderError:
+            raise
+        except Exception:                                                # noqa: BLE001 – zasada 5: żądanie mogło wyjść,
+            raise ProviderError("Odpowiedź modelu w chmurze została przerwana albo jest nieczytelna. Pytanie nie zostało "
+                                "przetworzone.", cloud_payload=payload, model=self.model) from None   # więc niesie treść
+
+    def _exchange(self, request: urllib.request.Request, payload: dict) -> tuple[Any, tuple[int | None, int | None]]:
         try:
             with self._opener(request, self._timeout) as resp:
                 raw = resp.read(MAX_RESPONSE_BYTES + 1)
@@ -207,14 +221,15 @@ def quota_kind(body: bytes) -> tuple[str | None, float | None]:
     for d in details if isinstance(details, list) else ():
         if not isinstance(d, dict):
             continue
-        for v in d.get("violations") or () if str(d.get("@type", "")).endswith("QuotaFailure") else ():
+        violations = d.get("violations") if str(d.get("@type", "")).endswith("QuotaFailure") else None
+        for v in violations if isinstance(violations, list) else ():
             qid = str(v.get("quotaId", "")) if isinstance(v, dict) else ""
             if "PerDay" in qid:
                 kind = "day"
             elif "PerMinute" in qid and kind is None:
                 kind = "minute"
         if str(d.get("@type", "")).endswith("RetryInfo"):
-            m = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(d.get("retryDelay", "")))
+            m = re.fullmatch(r"(\d{1,6}(?:\.\d+)?)s", str(d.get("retryDelay", "")))
             retry = float(m.group(1)) if m else None
     return kind, retry
 

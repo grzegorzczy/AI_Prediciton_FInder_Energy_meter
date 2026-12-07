@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ log = logging.getLogger(__name__)
 
 GOOGLE_DAY_TZ = ZoneInfo("America/Los_Angeles")
 MINUTE_S = 60.0
+MAX_BLOCK_S = 2 * 86400.0             # blokada dłuższa niż doba Google = uszkodzony plik albo cofnięty zegar
 FILE_VERSION = 1
 
 AVAILABLE = "available"
@@ -155,14 +157,29 @@ class QuotaBook:
 
     # --- zapis ----------------------------------------------------------------------------------------------------------------
 
-    def record_sent(self, model_id: str) -> None:
-        """Żądanie do modelu za chwilę wyjdzie z komputera – liczymy je (dobowo i w oknie minuty) i zapisujemy plik."""
+    def reserve(self, model_id: str) -> ModelStatus | None:
+        """Sprawdzenie i policzenie żądania POD JEDNĄ BLOKADĄ, tuż przed wysłaniem (reviewer k7: przy kilku pytaniach naraz
+        osobne sprawdzenie i zapis przepuszczały ponad limit). None – zarezerwowane, żądanie może wyjść; ModelStatus –
+        model niedostępny, nic nie liczymy."""
         self.limit(model_id)
         with self._lock:
             now = self._now()
-            self._count[model_id] = self._count.get(model_id, 0) + 1
-            self._sent.setdefault(model_id, []).append(now.timestamp())
-            self._save()
+            status = self._status(self._by_id[model_id], now)
+            if status.state != AVAILABLE:
+                return status
+            self._record(model_id, now)
+            return None
+
+    def record_sent(self, model_id: str) -> None:
+        """Policzenie żądania bez sprawdzania stanu (testy, narzędzia). Droga wysyłania używa reserve()."""
+        self.limit(model_id)
+        with self._lock:
+            self._record(model_id, self._now())
+
+    def _record(self, model_id: str, now: datetime) -> None:
+        self._count[model_id] = self._count.get(model_id, 0) + 1
+        self._sent.setdefault(model_id, []).append(now.timestamp())
+        self._save()
 
     def record_429(self, model_id: str, kind: str | None, retry_after_s: float | None = None) -> ModelStatus:
         """HTTP 429 od Google. kind: "day" (limit dobowy) → blokada do północy PT; "minute" albo None (nie da się rozpoznać)
@@ -190,9 +207,9 @@ class QuotaBook:
             self._count = {}
             self._blocked = {m: b for m, b in self._blocked.items() if b[1] != KIND_DAY}
         ts = now.timestamp()
-        for m, times in self._sent.items():
-            self._sent[m] = [t for t in times if ts - t < MINUTE_S]
-        self._blocked = {m: b for m, b in self._blocked.items() if b[0] > ts}
+        for m, times in self._sent.items():                       # znaczniki z przyszłości (cofnięty zegar) odpadają
+            self._sent[m] = [t for t in times if 0 <= ts - t < MINUTE_S]
+        self._blocked = {m: b for m, b in self._blocked.items() if ts < b[0] <= ts + MAX_BLOCK_S}
         return now
 
     def _status(self, m: ModelLimit, now: datetime) -> ModelStatus:
@@ -236,9 +253,9 @@ class QuotaBook:
                     self._count[mid] = count
                 sent = row.get("sent", [])
                 if isinstance(sent, list):
-                    self._sent[mid] = [float(t) for t in sent if isinstance(t, (int, float)) and not isinstance(t, bool)]
+                    self._sent[mid] = [float(t) for t in sent if _finite(t)]
                 blocked = row.get("blocked")
-                if (isinstance(blocked, list) and len(blocked) == 2 and isinstance(blocked[0], (int, float))
+                if (isinstance(blocked, list) and len(blocked) == 2 and _finite(blocked[0])
                         and blocked[1] in (KIND_DAY, KIND_MINUTE)):
                     self._blocked[mid] = (float(blocked[0]), blocked[1])
         except (OSError, ValueError, TypeError) as exc:
@@ -260,6 +277,11 @@ class QuotaBook:
             os.replace(tmp, self._path)
         except OSError as exc:                                     # pełny dysk / brak wolumenu: licznik działa w pamięci
             log.warning("licznik limitów chmury: zapis %s nieudany (%s)", self._path, exc)
+
+
+def _finite(v: object) -> bool:
+    """Liczba skończona (json.loads przyjmuje Infinity i NaN – reviewer k7)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def limits_from_config(cloud: Mapping) -> list[ModelLimit]:

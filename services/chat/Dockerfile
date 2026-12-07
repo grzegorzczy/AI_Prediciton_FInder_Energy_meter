@@ -8,6 +8,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY src /app/src
-RUN chmod -R a+rX /app
+RUN chmod -R a+rX /app \
+    && install -d -o chat -g chat -m 0750 /var/lib/chat   # licznik limitów chmury (k7); wolumen w k8 przejmuje właściciela
 USER chat
 CMD ["python", "-m", "chat.config", "--check", "--chat", "/config/chat.yaml", "--devices", "/config/devices.yaml", "--site", "/config/site.yaml"]

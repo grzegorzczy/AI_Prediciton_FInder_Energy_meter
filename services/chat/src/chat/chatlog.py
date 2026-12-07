@@ -70,7 +70,8 @@ def attempt_entries(entry: ChatLogEntry, attempts) -> list[ChatLogEntry]:
     """Tryb „Automatycznie” (decyzja 7.12): każda wcześniejsza próba zakończona 429 poszła do chmury, więc ma własny wpis
     (status error, model tej próby, jej cloud_payload) – zasada 5. attempts: LLMReply/ProviderError.earlier_attempts."""
     return [replace(entry, provider="gemini", model=a.model, status="error", error=a.error, cloud_payload=a.cloud_payload,
-                    path=None, answer=None, result_rows=None, confidence=None, prompt_tokens=None, output_tokens=None)
+                    path=None, tool_or_sql=None, tool_args=None, period_from=None, period_to=None, answer=None,
+                    result_rows=None, confidence=None, prompt_tokens=None, output_tokens=None, latency_ms=None)
             for a in attempts]
 
 

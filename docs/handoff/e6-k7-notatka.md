@@ -2,7 +2,8 @@
 
 Data: 2026-12-07. Gałąź: `worktree-agent-a6ab978111cbd25b9`, bez scalenia do `main` (scalenie po review architekta).
 Zakres: dostawca Gemini (O1), audyt w `chat_log` (zasada 5), „zero ruchu przy wyłączonej chmurze” (D9). Bez bazy, bez sieci,
-bez prawdziwego wywołania Gemini. `config/`, `docker-compose.yml`, migracje – bez zmian. `.env.example` już miał `GEMINI_API_KEY=`.
+bez prawdziwego wywołania Gemini. Od 7.12 zmienione `config/chat.yaml` (sekcja `cloud`) i `services/chat/Dockerfile` (katalog licznika);
+`docker-compose.yml`, migracje – bez zmian. `.env.example` już miał `GEMINI_API_KEY=`.
 
 ## Pliki
 
@@ -20,8 +21,9 @@ bez prawdziwego wywołania Gemini. `config/`, `docker-compose.yml`, migracje –
    (dostawca, model, tokeny, `cloud_payload`). Błąd niesie `cloud_payload` w wyjątku, więc próbę wysłania (np. HTTP 429) też da się zapisać.
 2. **`cloud_payload` = całe ciało żądania `generateContent`** (`systemInstruction` = schemat, `contents` = historia + „teraz” + pytanie,
    `generationConfig`). Wysyłane bajty = `payload_bytes(cloud_payload)`, a do `chat_log` trafia ten sam słownik (JSONB porządkuje klucze,
-   ale treść jest ta sama). Funkcja nie ma parametru na wynik. Historia przechodzi przez `catalog.validate` i dopuszcza tylko pola `tool`/`args`,
-   więc wynik nie ma którędy wejść.
+   ale treść jest ta sama). Funkcja nie ma parametru na wynik, a historia przechodzi przez `catalog.validate` i dopuszcza tylko pola
+   `tool`/`args`. **Zastrzeżenie (reviewer):** `schema_text` w `write_sql` i pola tekstowe w historii (np. `clarify.question`, daty okresu)
+   nie są sprawdzane co do treści – za to, żeby nie trafiły tam wartości z bazy, odpowiada router (k4) i opis widoków (k5).
 3. **Podgląd (D9)**: `preview_choose_tool` / `preview_write_sql` dają tę samą treść bez sieci. Router (k4/k6) musi wysłać z tym samym `now`, co podgląd.
 4. **Klucz**: tylko zmienna o nazwie z `cloud.api_key_env`. Konstruktor nie ma parametru na klucz. Klucz idzie w nagłówku `x-goog-api-key`,
    nie w adresie. Przekierowania HTTP są wyłączone, żeby nagłówek nie poszedł pod inny adres.
@@ -80,3 +82,29 @@ oba warianty na atrapie; zmiana po 400 tylko za zgodą Grzegorza. 3. `LLMReply` 
 8. Panel (k6) dostaje gotowe teksty z `panel_rows()`: „3 / 20”, „1 / 5”, „9:00”, stan po polsku i dopisek
    „Liczone z zapytań tej aplikacji; dokładne dane w AI Studio”. **Kolejność ratunkowa** (decisions.md): w razie braku czasu w śr 9.12
    panel po powrocie, tryb „Automatycznie” zostaje.
+
+## Reviewer k7 (7.12) i poprawki
+
+| Pkt | Waga | Ustalenie | Poprawka |
+| --- | --- | --- | --- |
+| 1 | błąd | wyjątki po wysłaniu spoza `OSError` (np. `IncompleteRead`) i 429 z nietypową treścią szły bez `cloud_payload` i bez `earlier_attempts` (zasada 5) | `_post`: każdy wyjątek po wysłaniu → `ProviderError` z treścią; `quota_kind` odporne na zły typ; `CloudChoice` dopina `earlier_attempts` do każdego wyjątku |
+| 2 | ryzyko | wyścig: sprawdzenie stanu i liczenie osobno – 5 pytań naraz przy RPD 1 dawało 5 żądań | `QuotaBook.reserve()` – sprawdzenie i liczenie pod jedną blokadą, wołane przez dostawcę tuż przed otwarciem połączenia (`before_send`) |
+| 3 | ryzyko | `Infinity`/`NaN`/odległa blokada w pliku wyłączały chmurę; znaczniki z przyszłości trzymały limit | wczytuję tylko liczby skończone; blokada > 2 doby i znaczniki z przyszłości odpadają |
+| 4 | ryzyko | zasada 5 dla `schema_text` i pól tekstowych historii zależy od routera | zastrzeżenie w decyzji 2 (wyżej); test dla k4/k5 w ich krokach |
+| 5 | proces | notatka nieaktualna, nowe testy nieuruchomione | rozdział niżej |
+| 6 | uwaga | błąd fabryki po 429 gubił wcześniejsze próby | fabryka w `try`, próby dopięte |
+| 7 | uwaga | licznik liczył żądanie odrzucone przed wysłaniem (`now` bez strefy) | rezerwacja po złożeniu ładunku – nie liczy |
+| 8 | uwaga | wpis próby po 429 dziedziczył narzędzie, okres i czas odpowiedzi końcowej | `attempt_entries` je zeruje |
+| 9 | uwaga | „druga linia” w `_post` była stałą | `_post` sprawdza `cloud.enabled` z konfiguracji przy każdym wysłaniu |
+| 10 | uwaga | alias `…-latest` przechodził jako „stabilny” | odrzucany w walidacji |
+| 11 | uwaga (k8) | brak `/var/lib/chat` w obrazie – plik licznika zapisany przez root/nie zapisany | `Dockerfile`: katalog właściciela `chat`; w k6/k8 usługa `chat` jako **jeden proces** (licznik w pamięci jednego procesu) |
+
+Każda poprawka ma test (`test_cloud_quota.py`, rozdz. „poprawki po reviewer k7”, `test_no_egress.py`, `test_chat_config.py`).
+
+## Co uruchomione (stan 7.12, po poprawkach)
+
+- `tests/chat` bez bazy (`-m "not perf"`, bez `test_tools_db.py`) w kontenerze `aip-pytest:local` z `--network none` na IPC
+  (poza projektem `aip-test`): **314 passed**.
+- **Nie uruchomione:** pełny pytest na `aip-test` (z bazą, w tym `test_tools_db.py` i testy 021), budowa obrazu `chat` z nowym
+  `Dockerfile`, zapis do prawdziwej `chat_log` rolą `app_chat_log`, kontener `chat` w sieci bez wyjścia (śr 9.12), prawdziwe wywołanie
+  Gemini (jedno, ręcznie, za zgodą Grzegorza, czw 10.12).

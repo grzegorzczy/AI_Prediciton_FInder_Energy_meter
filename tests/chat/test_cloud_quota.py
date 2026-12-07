@@ -6,8 +6,12 @@ pacyficznego (9:00 w Polsce, 8:00 w tygodniach różnej zmiany czasu), powrót n
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
+import threading
+import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -74,9 +78,10 @@ def book(tmp_path, clock):
     return QuotaBook(limits_from_config(CLOUD), tmp_path / "cloud_quota.json", clock=clock)
 
 
-def chooser(fake, book, choice=AUTO, cloud=CLOUD):
-    make = lambda mid: GeminiProvider(cloud, SCHEMA, model=mid, env={"GEMINI_API_KEY": KEY},  # noqa: E731
-                                      base_url=fake.url, timeout_s=5)
+def chooser(fake, book, choice=AUTO, cloud=CLOUD, opener=None):
+    def make(mid, before_send):
+        return GeminiProvider(cloud, SCHEMA, model=mid, env={"GEMINI_API_KEY": KEY}, base_url=fake.url, timeout_s=5,
+                              before_send=before_send, opener=opener)
     return CloudChoice(cloud, book, make, choice, PL)
 
 
@@ -415,3 +420,110 @@ def test_repo_config_auto_starts_with_first_listed_model(cfg, fake, tmp_path, cl
     cloud = {**cfg.cloud, "enabled": True}                                  # repo: wyłączona – tu tylko kolejność
     b = QuotaBook(limits_from_config(cloud), tmp_path / "q.json", clock=clock)
     assert ask(chooser(fake, b, AUTO, cloud), clock).model == "gemini-3.8-flash"
+
+
+# --- poprawki po reviewer k7 (7.12) -------------------------------------------------------------------------------------------
+
+def test_broken_response_after_sending_still_carries_payload(fake, book, clock):
+    """Pkt 1: zerwana odpowiedź (IncompleteRead nie jest OSError) – żądanie wyszło, więc błąd niesie cloud_payload, a próba
+    po wcześniejszym 429 – earlier_attempts."""
+    def opener(request, timeout):
+        if request.full_url.endswith("gemini-b:generateContent"):
+            raise http.client.IncompleteRead(b"")
+        return urllib.request.build_opener().open(request, timeout=timeout)
+
+    fake.replies += [DAY_429]
+    with pytest.raises(Exception) as info:
+        ask(chooser(fake, book, opener=opener), clock)
+    exc = info.value
+    assert type(exc).__name__ == "ProviderError" and "przerwana" in str(exc)
+    assert exc.cloud_payload is not None and [a.model for a in exc.earlier_attempts] == ["gemini-a"]
+    assert book.status("gemini-b").used_today == 1                            # wyszło – policzone
+
+
+def test_malformed_429_body_is_unknown_kind(fake, book, clock):
+    fake.replies += [(429, {}, b'{"error": {"details": [{"@type": "x.QuotaFailure", "violations": 5}]}}')]
+    reply = ask(chooser(fake, book), clock)
+    assert reply.model == "gemini-b" and book.status("gemini-a").state == MINUTE_LIMIT
+
+
+def test_parallel_questions_never_exceed_the_limit(fake, tmp_path, clock):
+    """Pkt 2: rezerwacja pod jedną blokadą – 5 pytań naraz przy rpd 1 → jedno żądanie, reszta bez wysyłania."""
+    cloud = {**CLOUD, "models": [{"id": "gemini-a", "name": "Gemini A", "rpm": 5, "rpd": 1}]}
+    b = QuotaBook(limits_from_config(cloud), tmp_path / "q.json", clock=clock)
+
+    def make(mid, before_send):
+        time.sleep(0.01)                                                     # okno wyścigu z raportu reviewera
+        return GeminiProvider(cloud, SCHEMA, model=mid, env={"GEMINI_API_KEY": KEY}, base_url=fake.url, timeout_s=5,
+                              before_send=before_send)
+
+    results = []
+
+    def one():
+        try:
+            results.append(ask(CloudChoice(cloud, b, make, "gemini-a", PL), clock).model)
+        except QuotaExceeded as exc:
+            results.append(exc.cloud_payload)
+
+    threads = [threading.Thread(target=one) for _ in range(5)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(fake.requests) == 1 and b.status("gemini-a").used_today == 1
+    assert sorted(map(str, results)) == sorted(["gemini-a"] + ["None"] * 4)
+
+
+def test_error_before_sending_is_not_counted(fake, book):
+    """Pkt 7: ładunek składany przed rezerwacją – „teraz” bez strefy nie wysyła i nie liczy."""
+    with pytest.raises(ValueError):
+        chooser(fake, book).choose_tool("Ile?", [], datetime(2026, 12, 7, 10, 15))
+    assert book.status("gemini-a").used_today == 0 and fake.requests == []
+
+
+def test_factory_error_after_429_keeps_earlier_attempts(fake, book, clock):
+    """Pkt 6: błąd fabryki dostawcy po wcześniejszym 429 nie gubi wpisu tamtej próby."""
+    def make(mid, before_send):
+        if mid == "gemini-b":
+            raise RuntimeError("brak klucza")
+        return GeminiProvider(CLOUD, SCHEMA, model=mid, env={"GEMINI_API_KEY": KEY}, base_url=fake.url, timeout_s=5,
+                              before_send=before_send)
+
+    fake.replies += [DAY_429]
+    with pytest.raises(RuntimeError) as info:
+        ask(CloudChoice(CLOUD, book, make, AUTO, PL), clock)
+    assert [a.model for a in info.value.earlier_attempts] == ["gemini-a"]
+
+
+@pytest.mark.parametrize("content", [
+    '{"version": 1, "day": "2026-12-07", "models": {"gemini-a": {"count": 1, "sent": [], "blocked": [Infinity, "minute"]}}}',
+    '{"version": 1, "day": "2026-12-07", "models": {"gemini-a": {"count": 1, "sent": [NaN], "blocked": [1e300, "day"]}}}',
+])
+def test_non_finite_or_absurd_values_in_file_do_not_break_the_counter(tmp_path, clock, content):
+    """Pkt 3: Infinity / NaN / blokada daleko w przyszłości – licznik działa, chmura nie jest wyłączona."""
+    path = tmp_path / "cloud_quota.json"
+    path.write_text(content, encoding="utf-8")
+    b = QuotaBook(limits_from_config(CLOUD), path, clock=clock)
+    assert [s.state for s in b.snapshot()] == [AVAILABLE] * 3 and b.first_available() == "gemini-a"
+
+
+def test_timestamps_from_the_future_are_dropped(book, clock):
+    """Pkt 3: cofnięty zegar – znaczniki z przyszłości nie trzymają limitu minutowego."""
+    for _ in range(5):
+        book.record_sent("gemini-a")
+    clock.advance(minutes=-30)
+    s = book.status("gemini-a")
+    assert s.state == AVAILABLE and s.used_minute == 0
+
+
+def test_attempt_entries_do_not_inherit_the_final_answer():
+    """Pkt 8: wpis próby po 429 nie dostaje narzędzia, okresu ani czasu z odpowiedzi innego modelu."""
+    from chat.llm.base import FailedAttempt
+    final = chatlog.ChatLogEntry("s1", "Ile?", "gemini", "ok", "test", model="gemini-b", path="tool",
+                                 tool_or_sql="energy_summary", tool_args={"device": "all"},
+                                 period_from=datetime(2026, 12, 6, tzinfo=PL), period_to=datetime(2026, 12, 7, tzinfo=PL),
+                                 latency_ms=1200, cloud_payload={"x": 1})
+    (e,) = chatlog.attempt_entries(final, [FailedAttempt("gemini-a", "429", {"x": 0})])
+    assert (e.model, e.status, e.tool_or_sql, e.tool_args, e.period_from, e.period_to, e.latency_ms) == \
+        ("gemini-a", "error", None, None, None, None, None)
+    chatlog.check(e)

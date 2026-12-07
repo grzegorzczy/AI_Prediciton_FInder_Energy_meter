@@ -115,11 +115,12 @@ def test_disabled_cloud_provider_cannot_be_created(egress, cfg):
 
 
 def test_provider_switched_off_after_creation_sends_nothing(egress):
-    """Druga linia w `_post`: nawet obiekt, któremu ktoś wyłączył flagę po utworzeniu, nie otwiera gniazda."""
+    """Druga linia w `_post`: obiekt sprawdza cloud.enabled przed każdym wysłaniem – po wyłączeniu w konfiguracji nie otwiera
+    gniazda."""
     enabled = {**DISABLED, "enabled": True}
     provider = cloud.GeminiProvider(enabled, SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": "k"})       # tworzenie bez sieci
     assert egress == []
-    provider._enabled = False
+    enabled["enabled"] = False
     with pytest.raises(CloudDisabled):
         provider.choose_tool("Jaki jest stan chłodni?", [], NOW)
     with pytest.raises(CloudDisabled):
@@ -176,6 +177,6 @@ def test_cloud_choice_with_cloud_disabled_makes_no_connection(egress, tmp_path):
     book = quota.QuotaBook(quota.limits_from_config(DISABLED), tmp_path / "q.json")
     for choice in (cloud_choice.AUTO, "gemini-test"):
         with pytest.raises(CloudDisabled):
-            cloud_choice.CloudChoice(DISABLED, book, lambda m: pytest.fail("fabryka nie może być wołana"), choice,
+            cloud_choice.CloudChoice(DISABLED, book, lambda m, b: pytest.fail("fabryka nie może być wołana"), choice,
                                      ZoneInfo("Europe/Warsaw"))
     assert book.status("gemini-test").used_today == 0 and egress == []

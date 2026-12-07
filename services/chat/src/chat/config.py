@@ -220,8 +220,8 @@ def _cloud(raw: Any) -> dict:
         mid = _need(m, "id", where)
         if not isinstance(mid, str) or not CLOUD_MODEL_ID.match(mid):
             raise ConfigError(f"{where}.id: niepoprawna nazwa modelu Gemini")
-        if "preview" in mid or "exp" in mid.split("-"):
-            raise ConfigError(f"{where}.id: tylko modele stabilne (bez preview / exp – review k7)")
+        if "preview" in mid or {"exp", "latest"} & set(mid.split("-")):
+            raise ConfigError(f"{where}.id: tylko modele stabilne (bez preview / exp / aliasu latest – review k7)")
         if mid in seen:
             raise ConfigError(f"{where}.id: model {mid} powtórzony")
         seen.add(mid)
