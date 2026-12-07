@@ -52,6 +52,7 @@ def test_cloud_models_with_limits_from_ai_studio(raws):
     """Decyzja Grzegorza 7.12: kolejność trybu „Automatycznie” i limity przepisane z AI Studio; chmura domyślnie wyłączona."""
     cloud = load(*raws).cloud
     assert cloud["enabled"] is False and cloud["response_schema_field"] == "responseJsonSchema"
+    assert cloud["thinking_level_case"] == "lower"                       # decyzja 7.12
     assert [(m["id"], m["rpm"], m["rpd"], m["thinking"]) for m in cloud["models"]] == [
         ("gemini-3.8-flash", 5, 20, "low"), ("gemini-3.5-flash-lite", 15, 500, "minimal"),
         ("gemini-3.1-flash-lite", 15, 500, "minimal")]          # najniższy poziom myślenia wg dokumentacji Gemini (7.12)
@@ -110,6 +111,8 @@ def test_complete_config_passes_strict(raws):
     (lambda c: c["cloud"]["models"][0].update(temperature=0), "nieznane pola"),
     (lambda c: c["cloud"]["models"][0].pop("name"), "name"),
     (lambda c: c["cloud"].update(response_schema_field="schema"), "response_schema_field"),
+    (lambda c: c["cloud"].update(thinking_level_case="auto"), "thinking_level_case"),
+    (lambda c: c["cloud"].pop("thinking_level_case"), "thinking_level_case"),
     (lambda c: c["cloud"].update(quota_file="cloud_quota.json"), "quota_file"),
     (lambda c: c["cloud"].update(provider="claude"), "gemini"),
     (lambda c: c["cloud"].update(api_key_env="AIza-secret-key"), "nazwa zmiennej"),

@@ -121,15 +121,28 @@ Zapisane też w rozdz. 3 `e6-k0-plan.md` (k4, k5, k6):
 |---|---|---|
 | `temperature`, `topP`, `topK` | wycofane; opis API: od Gemini 3.6 Flash „silently ignored”; w kolejnych generacjach HTTP 400 | nie wysyłamy (było `temperature: 0`) |
 | `candidateCount` | nieobsługiwane od Gemini 3 | nie wysyłaliśmy i nie wysyłamy |
-| Poziom myślenia | `generationConfig.thinkingConfig.thinkingLevel`, enum `MINIMAL` / `LOW` / `MEDIUM` / `HIGH`; 3.8 Flash: domyślnie `medium`, `minimal` zwraca błąd → najniższy `low`; 3.5 i 3.1 Flash-Lite: `minimal` | pole `thinking` przy każdym modelu w `cloud.models` (wymagane, walidowane): 3.8 Flash `low`, oba Flash-Lite `minimal` |
+| Poziom myślenia | `generationConfig.thinkingConfig.thinkingLevel`, enum `MINIMAL` / `LOW` / `MEDIUM` / `HIGH`; 3.8 Flash: domyślnie `medium`, `minimal` zwraca błąd → najniższy `low`; 3.5 i 3.1 Flash-Lite: `minimal` | pole `thinking` przy każdym modelu w `cloud.models` (wymagane, walidowane): 3.8 Flash `low`, oba Flash-Lite `minimal`; wysyłane małymi literami (decyzja 7.12, niżej) |
 | Tokeny myślenia | `usageMetadata.thoughtsTokenCount`, liczone jako wyjście | `output_tokens` w `chat_log` = odpowiedź + myślenie |
 
 Testy na atrapie HTTP (`test_cloud.py`): w `generationConfig` nie ma żadnego parametru próbkowania, jest `thinkingLevel` modelu – dla
 wyboru narzędzia i dla SQL, w bajtach wysłanych; każdy model wysyła swój poziom; model bez `thinking` odrzucony przed wysłaniem;
 tokeny myślenia doliczone. `test_chat_config.py`: brak / zła wartość `thinking` i `temperature` przy modelu → błąd konfiguracji.
 
-Niesprawdzone do prawdziwego wywołania (czw 10.12): czy Google przyjmuje enum wielkimi literami tak jak w opisie API (przykłady
-w przewodnikach piszą małymi), i zachowanie `thinkingLevel` na 3.1 Flash-Lite. Przy 400 – poprawka w jednym miejscu (`cloud_payload`).
+Niesprawdzone do prawdziwego wywołania (czw 10.12): czy Google przyjmuje `thinkingLevel` małymi literami i zachowanie
+`thinkingLevel` na 3.1 Flash-Lite.
+
+## Decyzje 7.12 (architekt + Grzegorz) – wielkość liter i czwartkowy test chmury
+
+1. **`thinkingLevel` małymi literami** (`low` / `minimal`) – jak w przykładach kodu Google dla Gemini 3.8 Flash. Wielkie litery
+   (enum z opisu API) tylko jako wartość zapasowa: `cloud.thinking_level_case: upper` w `config/chat.yaml`, zmiana ręczna.
+   Kod nigdy sam nie przełącza wielkości liter ani pola schematu – po HTTP 400 jedno żądanie i błąd (test
+   `test_thinking_level_case_is_never_switched_automatically`).
+2. **Czwartkowy test chmury (zgoda Grzegorza): najwyżej 3 prawdziwe wywołania.**
+   - Pierwsze z configiem jak w repo (`thinking_level_case: lower`, `response_schema_field: responseJsonSchema`).
+   - Drugie i trzecie **tylko po HTTP 400 dotyczącym formatu** – wielkości liter `thinkingLevel` albo pola schematu
+     (`responseJsonSchema` / `responseSchema`) – i po zmianie **jednej** wartości w configu przed każdym z nich.
+   - Za każdym razem to samo pytanie testowe i ten sam schemat; każde wywołanie w `chat_log` (`sent_to_cloud`, `cloud_payload`).
+   - Inny błąd niż 400 formatu (401/403, 429, 5xx, brak połączenia, 400 o czymś innym) → stop i raport, bez kolejnych wywołań.
 
 **Sekrety (pkt C):** w produkcyjnym `.env` na IPC są już hasła ról czatu, Basic Auth i `GEMINI_API_KEY` (wpisał Grzegorz; `.env` nie
 czytam). Klucz Gemini będzie wymieniony przed czwartkiem – kod czyta go ze zmiennej środowiska, a Compose wczytuje `.env` przy tworzeniu kontenera – po wymianie `docker compose up -d chat` (sam `restart` nie wystarczy).
@@ -137,7 +150,7 @@ czytam). Klucz Gemini będzie wymieniony przed czwartkiem – kod czyta go ze zm
 ## Co uruchomione (stan 7.12, po poprawkach)
 
 - `tests/chat` bez bazy w kontenerze `aip-pytest:local` z `--network none` na IPC (poza projektem `aip-test`): po zmianie parametrów
-  Gemini **323 passed** (testy z bazą – `test_tools_db.py` – w tym kontenerze nie startują, brak `DB_HOST`).
+  Gemini i wielkości liter **328 passed** (bez `test_tools_db.py` – wymaga bazy).
 - **Nie uruchomione:** pełny pytest na `aip-test` (z bazą, w tym `test_tools_db.py` i testy 021), budowa obrazu `chat` z nowym
   `Dockerfile`, zapis do prawdziwej `chat_log` rolą `app_chat_log`, kontener `chat` w sieci bez wyjścia (śr 9.12), prawdziwe wywołanie
   Gemini (jedno, ręcznie, za zgodą Grzegorza, czw 10.12).

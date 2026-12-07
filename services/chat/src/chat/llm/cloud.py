@@ -67,14 +67,16 @@ def check_base_url(url: str) -> str:
 
 
 def cloud_payload(question: str, schema_text: str, history: Iterable[Exchange], now: datetime,
-                  response_schema: dict, schema_field: str = "responseJsonSchema", thinking: str = "low") -> dict:
+                  response_schema: dict, schema_field: str = "responseJsonSchema", thinking: str = "low",
+                  thinking_case: str = "lower") -> dict:
     """Jedyne miejsce składające treść żądania do chmury (zasada 5, D9). Wejście: pytanie, schemat (tekst konfiguracji, bez danych),
     historia pytanie/wywołanie (D4), „teraz”, schemat odpowiedzi JSON, poziom myślenia modelu (cloud.models[].thinking).
     Wynik = ciało żądania generateContent, zapisywane w chat_log.cloud_payload. Funkcja czysta: te same dane → ta sama treść
     (podgląd przed wysłaniem = to, co wyjdzie).
     Bez parametrów próbkowania (temperature, topP, topK, candidateCount): dokumentacja Gemini (7.12) – wycofane, od 3.6 Flash
     ignorowane, w kolejnych generacjach HTTP 400. Poziom myślenia – najniższy obsługiwany przez model (krótszy czas, mniej
-    tokenów); wartość enum wielkimi literami jak w opisie API generateContent."""
+    tokenów). Decyzja 7.12: małymi literami, jak w przykładach kodu Google dla 3.8 Flash; wielkie (enum z opisu API) tylko
+    z cloud.thinking_level_case: upper – ręcznie, bez automatycznego przełączania."""
     if not isinstance(question, str) or not question.strip():
         raise ValueError("pytanie: oczekiwany niepusty tekst")
     if not isinstance(schema_text, str) or not schema_text.strip():
@@ -87,7 +89,7 @@ def cloud_payload(question: str, schema_text: str, history: Iterable[Exchange], 
     return {"systemInstruction": {"parts": [{"text": schema_text}]},
             "contents": contents,
             "generationConfig": {"responseMimeType": "application/json", schema_field: response_schema,
-                                 "thinkingConfig": {"thinkingLevel": thinking.upper()}}}
+                                 "thinkingConfig": {"thinkingLevel": thinking.upper() if thinking_case == "upper" else thinking}}}
 
 
 def payload_bytes(payload: dict) -> bytes:
@@ -132,6 +134,9 @@ class GeminiProvider(LLMProvider):
         schema_field = cloud.get("response_schema_field", "responseJsonSchema")
         if schema_field not in ("responseJsonSchema", "responseSchema"):
             raise ProviderNotAvailable("cloud.response_schema_field: responseJsonSchema albo responseSchema.")
+        thinking_case = cloud.get("thinking_level_case", "lower")
+        if thinking_case not in ("lower", "upper"):
+            raise ProviderNotAvailable("cloud.thinking_level_case: lower albo upper.")
         env_name = cloud.get("api_key_env")
         if not isinstance(env_name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", env_name):
             raise ProviderNotAvailable("cloud.api_key_env: oczekiwana nazwa zmiennej środowiska.")
@@ -143,6 +148,7 @@ class GeminiProvider(LLMProvider):
         self.model = model
         self._schema_field = schema_field
         self._thinking = thinking
+        self._thinking_case = thinking_case
         self._cloud = cloud                                              # _post sprawdza cloud.enabled przed każdym wysłaniem
         self._before_send = before_send
         self._key = key.strip()
@@ -159,11 +165,11 @@ class GeminiProvider(LLMProvider):
 
     def preview_choose_tool(self, question: str, history: Iterable[Exchange], now: datetime) -> dict:
         return cloud_payload(question, self._tool_schema, history, now, self._tool_response, self._schema_field,
-                             self._thinking)
+                             self._thinking, self._thinking_case)
 
     def preview_write_sql(self, question: str, schema_text: str, now: datetime) -> dict:
         return cloud_payload(question, f"{SQL_INSTRUCTION}\n{schema_text}", (), now, SQL_SCHEMA, self._schema_field,
-                             self._thinking)
+                             self._thinking, self._thinking_case)
 
     # --- LLMProvider ----------------------------------------------------------------------------------------------------------
 

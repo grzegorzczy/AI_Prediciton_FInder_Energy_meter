@@ -94,9 +94,9 @@ def fake_gemini():
     fake.close()
 
 
-def cloud_cfg(enabled=True, models=("gemini-test",), schema_field="responseJsonSchema", thinking="low"):
+def cloud_cfg(enabled=True, models=("gemini-test",), schema_field="responseJsonSchema", thinking="low", case="lower"):
     return {"enabled": enabled, "provider": "gemini", "api_key_env": "GEMINI_API_KEY", "response_schema_field": schema_field,
-            "quota_file": "/var/lib/chat/cloud_quota.json",
+            "thinking_level_case": case, "quota_file": "/var/lib/chat/cloud_quota.json",
             "models": [{"id": m, "name": m, "rpm": 5, "rpd": 20, "thinking": thinking} for m in models]}
 
 
@@ -138,18 +138,20 @@ def test_sent_body_is_exactly_cloud_payload(fake_gemini):
     assert reply.value == CALL and reply.provider == "gemini" and reply.model == "gemini-test"
     assert reply.sent_to_cloud and (reply.prompt_tokens, reply.output_tokens) == (812, 21)
     assert set(reply.cloud_payload) == {"systemInstruction", "contents", "generationConfig"}
-    assert reply.cloud_payload["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+    assert reply.cloud_payload["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
 
 
 SAMPLING = {"temperature", "topP", "topK", "candidateCount", "seed", "presencePenalty", "frequencyPenalty"}
 
 
-@pytest.mark.parametrize("thinking, level", [("low", "LOW"), ("minimal", "MINIMAL")])
-def test_no_sampling_parameters_and_lowest_thinking_level(fake_gemini, thinking, level):
+@pytest.mark.parametrize("thinking, case, level", [("low", "lower", "low"), ("minimal", "lower", "minimal"),
+                                                    ("low", "upper", "LOW"), ("minimal", "upper", "MINIMAL")])
+def test_no_sampling_parameters_and_lowest_thinking_level(fake_gemini, thinking, case, level):
     """Dokumentacja Gemini (7.12): temperature/topP/topK wycofane (od 3.6 Flash ignorowane, potem HTTP 400), candidateCount
     nieobsługiwane od Gemini 3 – nie wysyłamy. Poziom myślenia z cloud.models[].thinking (3.8 Flash: low; Flash-Lite: minimal)
-    idzie jako generationConfig.thinkingConfig.thinkingLevel – w obu ścieżkach (narzędzie i SQL), w bajtach na drucie."""
-    provider = make(fake_gemini, cfg=cloud_cfg(thinking=thinking))
+    idzie jako generationConfig.thinkingConfig.thinkingLevel – w obu ścieżkach (narzędzie i SQL), w bajtach na drucie.
+    Decyzja 7.12: małe litery; wielkie tylko z cloud.thinking_level_case: upper."""
+    provider = make(fake_gemini, cfg=cloud_cfg(thinking=thinking, case=case))
     fake_gemini.replies = [(200, {}, gemini_body(CALL)), (200, {}, gemini_body({"sql": "SELECT 1"}))]
     provider.choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
     provider.write_sql("Ile energii zużyła chłodnia wczoraj?", "chat_energy_daily(day, kwh)", NOW)
@@ -167,7 +169,17 @@ def test_each_model_sends_its_own_thinking_level(fake_gemini):
     make(fake_gemini, model="gemini-a", cfg=cfg).choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
     make(fake_gemini, model="gemini-b", cfg=cfg).choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
     levels = [json.loads(r["body"])["generationConfig"]["thinkingConfig"]["thinkingLevel"] for r in fake_gemini.requests]
-    assert levels == ["LOW", "MINIMAL"]
+    assert levels == ["low", "minimal"]
+
+
+def test_thinking_level_case_is_never_switched_automatically(fake_gemini):
+    """Decyzja 7.12: po HTTP 400 nie próbujemy sami wielkich liter – jedno żądanie, błąd do użytkownika (i do chat_log)."""
+    fake_gemini.replies = [(400, {}, b'{"error": {"code": 400, "message": "Invalid value at thinking_level"}}')]
+    with pytest.raises(ProviderError) as err:
+        make(fake_gemini).choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
+    assert len(fake_gemini.requests) == 1
+    assert json.loads(fake_gemini.requests[0]["body"])["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert err.value.cloud_payload == json.loads(fake_gemini.requests[0]["body"])
 
 
 def test_model_without_thinking_level_is_refused(fake_gemini):
@@ -263,7 +275,8 @@ def test_history_must_be_exchanges(fake_gemini):
 def test_payload_builder_takes_no_result_argument():
     """Zasada 5 na poziomie interfejsu: funkcja składająca ładunek nie przyjmuje wyników ani odpowiedzi."""
     assert list(inspect.signature(cloud_payload).parameters) == ["question", "schema_text", "history", "now",
-                                                                  "response_schema", "schema_field", "thinking"]
+                                                                  "response_schema", "schema_field", "thinking",
+                                                                  "thinking_case"]
 
 
 def test_write_sql_sends_question_and_view_description_only(fake_gemini):

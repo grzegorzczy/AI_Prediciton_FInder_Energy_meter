@@ -189,12 +189,14 @@ def _llm(raw: Any) -> dict:
 CLOUD_MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9.\-]{0,63}$")        # idzie do ścieżki adresu API
 CLOUD_SCHEMA_FIELDS = ("responseJsonSchema", "responseSchema")       # review k7 (7.12), pyt. 2
 CLOUD_THINKING = ("minimal", "low", "medium", "high")                  # thinkingLevel generateContent (docs Gemini, 7.12)
+CLOUD_THINKING_CASE = ("lower", "upper")                                # decyzja 7.12: lower; upper – zapas po HTTP 400
 
 
 def _cloud(raw: Any) -> dict:
     """Sekcja cloud (D9, O1; decyzja Grzegorza 7.12 – wybór modelu i licznik limitów). models – kolejność = kolejność trybu
     „Automatycznie”; tylko modele stabilne (bez „preview”: ostrzejsze limity, mogą zniknąć – review k7)."""
-    _no_unknown(raw, {"enabled", "provider", "api_key_env", "response_schema_field", "quota_file", "models"}, "cloud")
+    _no_unknown(raw, {"enabled", "provider", "api_key_env", "response_schema_field", "thinking_level_case", "quota_file",
+                      "models"}, "cloud")
     if not isinstance(_need(raw, "enabled", "cloud"), bool):
         raise ConfigError("cloud.enabled: true albo false")
     if _need(raw, "provider", "cloud") != "gemini":
@@ -204,6 +206,8 @@ def _cloud(raw: Any) -> dict:
         raise ConfigError("cloud.api_key_env: nazwa zmiennej środowiska (sam klucz tylko w .env – zasada 6)")
     if _need(raw, "response_schema_field", "cloud") not in CLOUD_SCHEMA_FIELDS:
         raise ConfigError(f"cloud.response_schema_field: jedno z {', '.join(CLOUD_SCHEMA_FIELDS)}")
+    if _need(raw, "thinking_level_case", "cloud") not in CLOUD_THINKING_CASE:
+        raise ConfigError(f"cloud.thinking_level_case: jedno z {', '.join(CLOUD_THINKING_CASE)}")
     qf = _need(raw, "quota_file", "cloud")
     if not isinstance(qf, str) or not qf.startswith("/") or not qf.endswith(".json"):
         raise ConfigError("cloud.quota_file: ścieżka bezwzględna do pliku .json (wolumen usługi chat)")

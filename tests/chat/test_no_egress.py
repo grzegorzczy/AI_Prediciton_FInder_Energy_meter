@@ -22,6 +22,7 @@ from chat.llm.base import CloudDisabled, LLMProvider, LLMReply, tool_schema_text
 
 NOW = datetime(2026, 12, 7, 10, 15, tzinfo=ZoneInfo("Europe/Warsaw"))
 DISABLED = {"enabled": False, "provider": "gemini", "api_key_env": "GEMINI_API_KEY", "response_schema_field": "responseJsonSchema",
+            "thinking_level_case": "lower",
             "quota_file": "/var/lib/chat/cloud_quota.json", "models": [{"id": "gemini-test", "name": "Gemini test", "rpm": 5,
                                                                          "rpd": 20, "thinking": "low"}]}
 

@@ -46,6 +46,7 @@ cloud:                   # D9, O1 (5.12): Gemini przez Google AI Studio; domyśl
   provider: gemini
   api_key_env: GEMINI_API_KEY
   response_schema_field: responseJsonSchema   # review k7 (7.12): albo responseSchema; zmiana po 400 tylko za zgodą Grzegorza
+  thinking_level_case: lower   # decyzja 7.12: małe litery (przykłady Google dla 3.8 Flash); upper – zapas po 400, zmiana ręczna
   quota_file: /var/lib/chat/cloud_quota.json  # licznik zapytań tej aplikacji – wolumen usługi chat (k8), przeżywa restart
   # Decyzja Grzegorza 7.12: kolejność = kolejność trybu „Automatycznie” (pierwszy dostępny). Tylko modele stabilne.
   # Limity przepisane z AI Studio 7.12 (konto Grzegorza, darmowy poziom): rpm – zapytań na minutę, rpd – na dobę Google

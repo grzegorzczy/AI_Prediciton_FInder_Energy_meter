@@ -31,7 +31,7 @@ MODELS = [{"id": "gemini-a", "name": "Gemini A", "rpm": 5, "rpd": 20, "thinking"
           {"id": "gemini-b", "name": "Gemini B", "rpm": 15, "rpd": 500, "thinking": "minimal"},
           {"id": "gemini-c", "name": "Gemini C", "rpm": 15, "rpd": 500, "thinking": "minimal"}]
 CLOUD = {"enabled": True, "provider": "gemini", "api_key_env": "GEMINI_API_KEY", "response_schema_field": "responseJsonSchema",
-         "quota_file": "/var/lib/chat/cloud_quota.json", "models": MODELS}
+         "thinking_level_case": "lower", "quota_file": "/var/lib/chat/cloud_quota.json", "models": MODELS}
 
 
 def body_429(quota_id: str | None = None, retry: str | None = None) -> bytes:
