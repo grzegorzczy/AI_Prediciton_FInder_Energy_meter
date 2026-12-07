@@ -188,6 +188,7 @@ def _llm(raw: Any) -> dict:
 
 CLOUD_MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9.\-]{0,63}$")        # idzie do ścieżki adresu API
 CLOUD_SCHEMA_FIELDS = ("responseJsonSchema", "responseSchema")       # review k7 (7.12), pyt. 2
+CLOUD_THINKING = ("minimal", "low", "medium", "high")                  # thinkingLevel generateContent (docs Gemini, 7.12)
 
 
 def _cloud(raw: Any) -> dict:
@@ -216,7 +217,7 @@ def _cloud(raw: Any) -> dict:
     seen = set()
     for i, m in enumerate(models):
         where = f"cloud.models[{i}]"
-        _no_unknown(m, {"id", "name", "rpm", "rpd"}, where)
+        _no_unknown(m, {"id", "name", "rpm", "rpd", "thinking"}, where)
         mid = _need(m, "id", where)
         if not isinstance(mid, str) or not CLOUD_MODEL_ID.match(mid):
             raise ConfigError(f"{where}.id: niepoprawna nazwa modelu Gemini")
@@ -234,6 +235,8 @@ def _cloud(raw: Any) -> dict:
                 raise ConfigError(f"{where}.{k}: dodatnia liczba całkowita (limit z AI Studio)")
         if m["rpd"] < m["rpm"]:
             raise ConfigError(f"{where}: rpd mniejsze niż rpm")
+        if _need(m, "thinking", where) not in CLOUD_THINKING:
+            raise ConfigError(f"{where}.thinking: jedno z {', '.join(CLOUD_THINKING)} (najniższy obsługiwany przez model)")
     out = dict(raw)
     out["models"] = [dict(m) for m in models]
     return out

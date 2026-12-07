@@ -41,10 +41,13 @@ DEVICES = (Dev("sim_chlodnia", "Chłodnia", "energy_meter", frozenset({"active_p
 SCHEMA = tool_schema_text(DEVICES)
 
 
-def gemini_body(obj, prompt_tokens=812, output_tokens=21) -> bytes:
+def gemini_body(obj, prompt_tokens=812, output_tokens=21, thoughts_tokens=None) -> bytes:
+    usage = {"promptTokenCount": prompt_tokens, "candidatesTokenCount": output_tokens}
+    if thoughts_tokens is not None:
+        usage["thoughtsTokenCount"] = thoughts_tokens
     return json.dumps({"candidates": [{"content": {"role": "model", "parts": [{"text": json.dumps(obj)}]},
                                        "finishReason": "STOP"}],
-                       "usageMetadata": {"promptTokenCount": prompt_tokens, "candidatesTokenCount": output_tokens}}).encode()
+                       "usageMetadata": usage}).encode()
 
 
 class FakeGemini:
@@ -91,10 +94,10 @@ def fake_gemini():
     fake.close()
 
 
-def cloud_cfg(enabled=True, models=("gemini-test",), schema_field="responseJsonSchema"):
+def cloud_cfg(enabled=True, models=("gemini-test",), schema_field="responseJsonSchema", thinking="low"):
     return {"enabled": enabled, "provider": "gemini", "api_key_env": "GEMINI_API_KEY", "response_schema_field": schema_field,
             "quota_file": "/var/lib/chat/cloud_quota.json",
-            "models": [{"id": m, "name": m, "rpm": 5, "rpd": 20} for m in models]}
+            "models": [{"id": m, "name": m, "rpm": 5, "rpd": 20, "thinking": thinking} for m in models]}
 
 
 def make(fake, model="gemini-test", cfg=None, **kw):
@@ -135,7 +138,51 @@ def test_sent_body_is_exactly_cloud_payload(fake_gemini):
     assert reply.value == CALL and reply.provider == "gemini" and reply.model == "gemini-test"
     assert reply.sent_to_cloud and (reply.prompt_tokens, reply.output_tokens) == (812, 21)
     assert set(reply.cloud_payload) == {"systemInstruction", "contents", "generationConfig"}
-    assert reply.cloud_payload["generationConfig"]["temperature"] == 0
+    assert reply.cloud_payload["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+
+
+SAMPLING = {"temperature", "topP", "topK", "candidateCount", "seed", "presencePenalty", "frequencyPenalty"}
+
+
+@pytest.mark.parametrize("thinking, level", [("low", "LOW"), ("minimal", "MINIMAL")])
+def test_no_sampling_parameters_and_lowest_thinking_level(fake_gemini, thinking, level):
+    """Dokumentacja Gemini (7.12): temperature/topP/topK wycofane (od 3.6 Flash ignorowane, potem HTTP 400), candidateCount
+    nieobsługiwane od Gemini 3 – nie wysyłamy. Poziom myślenia z cloud.models[].thinking (3.8 Flash: low; Flash-Lite: minimal)
+    idzie jako generationConfig.thinkingConfig.thinkingLevel – w obu ścieżkach (narzędzie i SQL), w bajtach na drucie."""
+    provider = make(fake_gemini, cfg=cloud_cfg(thinking=thinking))
+    fake_gemini.replies = [(200, {}, gemini_body(CALL)), (200, {}, gemini_body({"sql": "SELECT 1"}))]
+    provider.choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
+    provider.write_sql("Ile energii zużyła chłodnia wczoraj?", "chat_energy_daily(day, kwh)", NOW)
+    assert len(fake_gemini.requests) == 2
+    for req in fake_gemini.requests:
+        gen = json.loads(req["body"])["generationConfig"]
+        assert not SAMPLING & set(gen), gen
+        assert set(gen) == {"responseMimeType", "responseJsonSchema", "thinkingConfig"}
+        assert gen["thinkingConfig"] == {"thinkingLevel": level}
+
+
+def test_each_model_sends_its_own_thinking_level(fake_gemini):
+    cfg = cloud_cfg(models=("gemini-a", "gemini-b"))
+    cfg["models"][1]["thinking"] = "minimal"
+    make(fake_gemini, model="gemini-a", cfg=cfg).choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
+    make(fake_gemini, model="gemini-b", cfg=cfg).choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
+    levels = [json.loads(r["body"])["generationConfig"]["thinkingConfig"]["thinkingLevel"] for r in fake_gemini.requests]
+    assert levels == ["LOW", "MINIMAL"]
+
+
+def test_model_without_thinking_level_is_refused(fake_gemini):
+    cfg = cloud_cfg()
+    cfg["models"][0].pop("thinking")
+    with pytest.raises(ProviderNotAvailable, match="poziomu myślenia"):
+        make(fake_gemini, cfg=cfg)
+    assert fake_gemini.requests == []
+
+
+def test_thought_tokens_count_as_output_tokens(fake_gemini):
+    """Myślenie to tokeny wyjścia (płatne, w limicie) – chat_log.output_tokens = candidates + thoughts."""
+    fake_gemini.replies = [(200, {}, gemini_body(CALL, prompt_tokens=800, output_tokens=21, thoughts_tokens=40))]
+    reply = make(fake_gemini).choose_tool("Ile energii zużyła chłodnia wczoraj?", [], NOW)
+    assert (reply.prompt_tokens, reply.output_tokens) == (800, 61)
 
 
 def test_preview_is_what_is_sent(fake_gemini):
@@ -216,7 +263,7 @@ def test_history_must_be_exchanges(fake_gemini):
 def test_payload_builder_takes_no_result_argument():
     """Zasada 5 na poziomie interfejsu: funkcja składająca ładunek nie przyjmuje wyników ani odpowiedzi."""
     assert list(inspect.signature(cloud_payload).parameters) == ["question", "schema_text", "history", "now",
-                                                                  "response_schema", "schema_field"]
+                                                                  "response_schema", "schema_field", "thinking"]
 
 
 def test_write_sql_sends_question_and_view_description_only(fake_gemini):

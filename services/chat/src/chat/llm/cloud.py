@@ -67,10 +67,14 @@ def check_base_url(url: str) -> str:
 
 
 def cloud_payload(question: str, schema_text: str, history: Iterable[Exchange], now: datetime,
-                  response_schema: dict, schema_field: str = "responseJsonSchema") -> dict:
+                  response_schema: dict, schema_field: str = "responseJsonSchema", thinking: str = "low") -> dict:
     """Jedyne miejsce składające treść żądania do chmury (zasada 5, D9). Wejście: pytanie, schemat (tekst konfiguracji, bez danych),
-    historia pytanie/wywołanie (D4), „teraz”, schemat odpowiedzi JSON. Wynik = ciało żądania generateContent, zapisywane
-    w chat_log.cloud_payload. Funkcja czysta: te same dane → ta sama treść (podgląd przed wysłaniem = to, co wyjdzie)."""
+    historia pytanie/wywołanie (D4), „teraz”, schemat odpowiedzi JSON, poziom myślenia modelu (cloud.models[].thinking).
+    Wynik = ciało żądania generateContent, zapisywane w chat_log.cloud_payload. Funkcja czysta: te same dane → ta sama treść
+    (podgląd przed wysłaniem = to, co wyjdzie).
+    Bez parametrów próbkowania (temperature, topP, topK, candidateCount): dokumentacja Gemini (7.12) – wycofane, od 3.6 Flash
+    ignorowane, w kolejnych generacjach HTTP 400. Poziom myślenia – najniższy obsługiwany przez model (krótszy czas, mniej
+    tokenów); wartość enum wielkimi literami jak w opisie API generateContent."""
     if not isinstance(question, str) or not question.strip():
         raise ValueError("pytanie: oczekiwany niepusty tekst")
     if not isinstance(schema_text, str) or not schema_text.strip():
@@ -82,8 +86,8 @@ def cloud_payload(question: str, schema_text: str, history: Iterable[Exchange], 
     contents.append({"role": "user", "parts": [{"text": f"Now: {now_text(now)}\nQuestion: {question.strip()}"}]})
     return {"systemInstruction": {"parts": [{"text": schema_text}]},
             "contents": contents,
-            "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
-                                 schema_field: response_schema}}
+            "generationConfig": {"responseMimeType": "application/json", schema_field: response_schema,
+                                 "thinkingConfig": {"thinkingLevel": thinking.upper()}}}
 
 
 def payload_bytes(payload: dict) -> bytes:
@@ -119,9 +123,12 @@ class GeminiProvider(LLMProvider):
             raise ProviderNotAvailable(f"cloud.provider: obsługiwany tylko {PROVIDER} (O1).")
         if not isinstance(model, str) or not _MODEL.match(model):
             raise ProviderNotAvailable("cloud.models: niepoprawna nazwa modelu Gemini.")
-        listed = [m.get("id") for m in cloud.get("models") or () if isinstance(m, Mapping)]
-        if model not in listed:
+        entry = next((m for m in cloud.get("models") or () if isinstance(m, Mapping) and m.get("id") == model), None)
+        if entry is None:
             raise ProviderNotAvailable(f"cloud.models: modelu {model} nie ma na liście w config/chat.yaml.")
+        thinking = entry.get("thinking")
+        if thinking not in ("minimal", "low", "medium", "high"):
+            raise ProviderNotAvailable(f"cloud.models: model {model} bez poziomu myślenia (thinking) w config/chat.yaml.")
         schema_field = cloud.get("response_schema_field", "responseJsonSchema")
         if schema_field not in ("responseJsonSchema", "responseSchema"):
             raise ProviderNotAvailable("cloud.response_schema_field: responseJsonSchema albo responseSchema.")
@@ -135,6 +142,7 @@ class GeminiProvider(LLMProvider):
             raise ValueError("tool_schema: oczekiwany niepusty tekst")
         self.model = model
         self._schema_field = schema_field
+        self._thinking = thinking
         self._cloud = cloud                                              # _post sprawdza cloud.enabled przed każdym wysłaniem
         self._before_send = before_send
         self._key = key.strip()
@@ -150,10 +158,12 @@ class GeminiProvider(LLMProvider):
     # --- podgląd treści (D9: przed wysłaniem) – bez sieci --------------------------------------------------------------------
 
     def preview_choose_tool(self, question: str, history: Iterable[Exchange], now: datetime) -> dict:
-        return cloud_payload(question, self._tool_schema, history, now, self._tool_response, self._schema_field)
+        return cloud_payload(question, self._tool_schema, history, now, self._tool_response, self._schema_field,
+                             self._thinking)
 
     def preview_write_sql(self, question: str, schema_text: str, now: datetime) -> dict:
-        return cloud_payload(question, f"{SQL_INSTRUCTION}\n{schema_text}", (), now, SQL_SCHEMA, self._schema_field)
+        return cloud_payload(question, f"{SQL_INSTRUCTION}\n{schema_text}", (), now, SQL_SCHEMA, self._schema_field,
+                             self._thinking)
 
     # --- LLMProvider ----------------------------------------------------------------------------------------------------------
 
@@ -277,4 +287,8 @@ def _parse(raw: bytes, payload: dict) -> tuple[Any, tuple[int | None, int | None
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         raise bad from None
     usage = body.get("usageMetadata") if isinstance(body.get("usageMetadata"), dict) else {}
-    return data, (_int_or_none(usage.get("promptTokenCount")), _int_or_none(usage.get("candidatesTokenCount")))
+    out = _int_or_none(usage.get("candidatesTokenCount"))
+    thoughts = _int_or_none(usage.get("thoughtsTokenCount"))            # myślenie to też tokeny wyjścia (płatne, liczone
+    if out is not None and thoughts is not None:                         # do limitu) – chat_log ma pokazać pełny koszt
+        out += thoughts
+    return data, (_int_or_none(usage.get("promptTokenCount")), out)

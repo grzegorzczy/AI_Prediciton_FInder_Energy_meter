@@ -27,9 +27,9 @@ from chat.llm.quota import (AVAILABLE, EXHAUSTED, EXHAUSTED_GOOGLE, MINUTE_LIMIT
 from test_cloud import CALL, KEY, SCHEMA, FakeGemini, RecordingLocal, gemini_body
 
 PL = ZoneInfo("Europe/Warsaw")
-MODELS = [{"id": "gemini-a", "name": "Gemini A", "rpm": 5, "rpd": 20},
-          {"id": "gemini-b", "name": "Gemini B", "rpm": 15, "rpd": 500},
-          {"id": "gemini-c", "name": "Gemini C", "rpm": 15, "rpd": 500}]
+MODELS = [{"id": "gemini-a", "name": "Gemini A", "rpm": 5, "rpd": 20, "thinking": "low"},
+          {"id": "gemini-b", "name": "Gemini B", "rpm": 15, "rpd": 500, "thinking": "minimal"},
+          {"id": "gemini-c", "name": "Gemini C", "rpm": 15, "rpd": 500, "thinking": "minimal"}]
 CLOUD = {"enabled": True, "provider": "gemini", "api_key_env": "GEMINI_API_KEY", "response_schema_field": "responseJsonSchema",
          "quota_file": "/var/lib/chat/cloud_quota.json", "models": MODELS}
 
@@ -449,7 +449,7 @@ def test_malformed_429_body_is_unknown_kind(fake, book, clock):
 
 def test_parallel_questions_never_exceed_the_limit(fake, tmp_path, clock):
     """Pkt 2: rezerwacja pod jedną blokadą – 5 pytań naraz przy rpd 1 → jedno żądanie, reszta bez wysyłania."""
-    cloud = {**CLOUD, "models": [{"id": "gemini-a", "name": "Gemini A", "rpm": 5, "rpd": 1}]}
+    cloud = {**CLOUD, "models": [{"id": "gemini-a", "name": "Gemini A", "rpm": 5, "rpd": 1, "thinking": "low"}]}
     b = QuotaBook(limits_from_config(cloud), tmp_path / "q.json", clock=clock)
 
     def make(mid, before_send):

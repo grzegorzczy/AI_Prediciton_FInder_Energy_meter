@@ -50,10 +50,12 @@ cloud:                   # D9, O1 (5.12): Gemini przez Google AI Studio; domyśl
   # Decyzja Grzegorza 7.12: kolejność = kolejność trybu „Automatycznie” (pierwszy dostępny). Tylko modele stabilne.
   # Limity przepisane z AI Studio 7.12 (konto Grzegorza, darmowy poziom): rpm – zapytań na minutę, rpd – na dobę Google
   # (od północy czasu pacyficznego, zwykle 9:00 w Polsce). Id – kolumna „endpoint” na stronie modeli Gemini (7.12).
+  # thinking – najniższy poziom myślenia obsługiwany przez model (dokumentacja Gemini 7.12): 3.8 Flash – low („minimal”
+  # zwraca błąd), Flash-Lite – minimal. Parametrów próbkowania (temperature itp.) nie wysyłamy – wycofane.
   models:
-    - {id: gemini-3.8-flash, name: "Gemini 3.8 Flash", rpm: 5, rpd: 20}
-    - {id: gemini-3.5-flash-lite, name: "Gemini 3.5 Flash-Lite", rpm: 15, rpd: 500}
-    - {id: gemini-3.1-flash-lite, name: "Gemini 3.1 Flash-Lite", rpm: 15, rpd: 500}
+    - {id: gemini-3.8-flash, name: "Gemini 3.8 Flash", rpm: 5, rpd: 20, thinking: low}
+    - {id: gemini-3.5-flash-lite, name: "Gemini 3.5 Flash-Lite", rpm: 15, rpd: 500, thinking: minimal}
+    - {id: gemini-3.1-flash-lite, name: "Gemini 3.1 Flash-Lite", rpm: 15, rpd: 500, thinking: minimal}
 
 # D2: aliasy z odmianą; słowo z '*' = początek słowa (pomp* → pompa, pompy, pompie…). Bez polskich znaków też pasuje.
 # Każde id istnieje w devices.yaml, każde urządzenie ma alias, żaden alias nie wskazuje dwóch celów (test k1).
