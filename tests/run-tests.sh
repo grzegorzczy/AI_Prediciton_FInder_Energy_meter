@@ -16,7 +16,8 @@ TEST_GRAFANA_SECRET_KEY="$(openssl rand -hex 16)"
 export TEST_POSTGRES_PASSWORD TEST_MQTT_COLLECTOR_PASSWORD TEST_MQTT_INGEST_PASSWORD TEST_MQTT_SIM_PASSWORD
 export TEST_APP_READER_PASSWORD TEST_GRAFANA_ADMIN_PASSWORD TEST_GRAFANA_SECRET_KEY
 
-COMPOSE="docker compose -p aip-test -f docker-compose.test.yml"
+# AIP_TEST_COMPOSE_EXTRA=<plik>: nakładka (tests/run-harness-model.sh – docker-compose.harness.yml, Z6/Z8)
+COMPOSE="docker compose -p aip-test -f docker-compose.test.yml${AIP_TEST_COMPOSE_EXTRA:+ -f $AIP_TEST_COMPOSE_EXTRA}"
 # K6R-U2 (E4) / E5-k6: przed sprzątaniem log bazy testowej. K7aR-U1 (decyzja [b], 3.12.2026): restarty bazy testowej to segfault
 # TimescaleDB – log każdego przebiegu osobno, z datą startu (wcześniej jeden plik nadpisywany, więc log awarii ginął).
 # Katalog ~/aip-test-db-logs, pliki starsze niż 30 dni usuwane; ~/aip-test-db-last.log – kopia logu ostatniego przebiegu.

@@ -23,8 +23,6 @@ CONTROL = {"clarify", "out_of_scope"}
 def _test_questions() -> list[dict]:
     out = []
     for path in QUESTION_FILES:
-        if not path.exists():                                     # chat_questions.yaml powstaje w k4
-            continue
         with open(path, encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
         for section in data.values():
@@ -40,16 +38,27 @@ def _similar(a: str, b: str) -> tuple[float, float]:
 
 
 def _device_id(fragment, devices: dict) -> str | None:
-    """Urządzenie w questions.yaml to fragment nazwy z devices.yaml (zasada 3), "all" albo null."""
-    if fragment in (None, "all"):
+    """Urządzenie w bench/questions.yaml to fragment nazwy z devices.yaml (zasada 3), w chat_questions.yaml – id urządzenia
+    (jak w tests/chat/test_tools_db.py); do tego "all" albo null."""
+    if fragment in (None, "all") or fragment in devices:
         return fragment
     hits = [d.id for d in devices.values() if str(fragment).lower() in d.name.lower()]
     assert len(hits) == 1, (fragment, hits)
     return hits[0]
 
 
+def _as_list(x) -> list:
+    return list(x) if isinstance(x, list) else [x]
+
+
 def test_question_files_are_found():
     assert len(_test_questions()) >= 25                           # Q01–Q20, R1–R5 (i reszta trybów pomiaru)
+    for path in QUESTION_FILES:                                   # każdy plik daje pytania z oczekiwanym wywołaniem
+        with open(path, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+        with_tool = [q for section in data.values() if isinstance(section, list) for q in section
+                     if isinstance(q, dict) and "tool" in q]
+        assert len(with_tool) >= 25, path
 
 
 def test_no_example_equals_or_resembles_a_test_question(cfg):
@@ -68,9 +77,10 @@ def test_no_example_repeats_the_expected_call_of_a_test_question(cfg):
     for q in _test_questions():
         if "tool" not in q:
             continue
-        tools = q["tool"] if isinstance(q["tool"], list) else [q["tool"]]
-        for tool in tools:
-            expected.add((tool, _device_id(q.get("device"), cfg.devices), q.get("period")))
+        for tool in _as_list(q["tool"]):
+            for dev in _as_list(q.get("device")):
+                for kind in _as_list(q.get("period")):
+                    expected.add((tool, _device_id(dev, cfg.devices), kind))
     for ex in cfg.examples:
         call = ex["call"]
         if call["tool"] in CONTROL:

@@ -328,3 +328,53 @@ def test_every_tool_call_on_a_year_of_data_stays_under_five_seconds(year_db, cfg
     assert not failed, f"błędy: {failed}"
     assert not slow, f"wywołania >= {LIMIT_S} s: {slow}"
     assert not statuses, f"status inny niż ok: {statuses}"
+
+
+def _explain(chat, sql_text: str, mode: str, args: tuple) -> str:
+    """EXPLAIN ANALYZE zapytania przygotowanego (PREPARE) w danym trybie plan_cache_mode; parametry jako literały."""
+    from psycopg import sql
+
+    with chat.transaction():
+        chat.execute(sql.SQL("SET LOCAL plan_cache_mode = {}").format(sql.Literal(mode)))
+        chat.execute("PREPARE u1_probe (text, text, timestamptz, interval) AS " + sql_text)
+        try:
+            rows = chat.execute(sql.SQL("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY ON) EXECUTE u1_probe ({})").format(
+                sql.SQL(", ").join(sql.Literal(a) for a in args))).fetchall()
+        finally:
+            chat.execute("DEALLOCATE u1_probe")
+    return "\n".join(r["QUERY PLAN"] for r in rows)
+
+
+def test_t4_repeated_on_one_connection_and_generic_plan_u1(year_db, cfg):
+    """E6 review k3/k7 U1: T4 „wszystkie” wykonuje LAST_READING_SQL 6 razy na wywołanie; psycopg przygotowuje zapytanie po 5
+    wykonaniach, a PostgreSQL po 5 planach własnych może wybrać plan ogólny (k3: pierwsze wywołanie 58 ms, drugie 1515 ms).
+    Pomiar: 5 wywołań T4 na jednym połączeniu (jak w usłudze czatu) + EXPLAIN planu ogólnego i własnego – czy plan ogólny
+    wyklucza chunki przy starcie (ChunkAppend: „Chunks excluded during startup”)."""
+    import re
+
+    from chat import catalog
+    from chat.tools import ToolContext, run
+    from chat.tools.status import LAST_READING_SQL, LOOKBACK
+
+    _, chat, _ = year_db
+    validated = catalog.validate({"tool": "device_status", "args": {"device": "all"}}, cfg.device_refs())
+    times = []
+    for _ in range(5):
+        t0 = time.perf_counter()
+        run(ToolContext(chat, cfg, NOW), validated)
+        times.append(time.perf_counter() - t0)
+    print("[perf] U1 T4 wszystkie, 5 wywołań na jednym połączeniu: "
+          + ", ".join(f"{t * 1000:.0f} ms" for t in times), flush=True)
+    text = (LAST_READING_SQL.replace("%(device)s", "$1").replace("%(metric)s", "$2").replace("%(now)s", "$3")
+            .replace("%(lookback)s", "$4"))
+    plans = {}
+    for mode in ("force_custom_plan", "force_generic_plan"):
+        plan = _explain(chat, text, mode, (MIXER, "active_power", NOW, LOOKBACK))
+        plans[mode] = plan
+        chunks = len(set(re.findall(r"_hyper_\d+_\d+_chunk", plan)))
+        excluded = re.findall(r"Chunks excluded during (?:startup|runtime): (\d+)", plan)
+        exec_ms = re.findall(r"Execution Time: ([\d.]+) ms", plan)
+        print(f"[perf] U1 {mode}: chunki w planie {chunks}, wykluczone przy starcie/w biegu {excluded}, "
+              f"wykonanie {exec_ms} ms", flush=True)
+    print("[perf] U1 plan ogólny:\n" + "\n".join(plans["force_generic_plan"].splitlines()[:60]), flush=True)
+    assert max(times) < LIMIT_S

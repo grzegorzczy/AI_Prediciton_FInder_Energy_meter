@@ -1,0 +1,15 @@
+# E6 Z6/Z8: harness czatu na prawdziwym modelu. Nakładka na docker-compose.test.yml – tylko przez tests/run-harness-model.sh.
+# Kontener pytest projektu aip-test dołącza dodatkowo do sieci projektu aip-bench (Ollama z modelami w wolumenie aip_ollama).
+# Baza testowa i reszta aip-test w tej sieci nie są; produkcja (docker-compose.yml) bez zmian.
+services:
+  pytest:
+    environment:
+      CHAT_HARNESS_OLLAMA_URL: http://ollama:11434
+      CHAT_HARNESS_MODEL: ${CHAT_HARNESS_MODEL:-}
+      CHAT_HARNESS_SECTIONS: ${CHAT_HARNESS_SECTIONS:-questions,reserve}
+    networks: [default, bench]
+
+networks:
+  bench:
+    external: true
+    name: aip-bench_default

@@ -1,0 +1,485 @@
+# E6 k4: pytania testowe czatu (D13) – Q01–Q20 (kryterium 17/20), R1–R5 (rezerwowe), warianty P7 (informacyjnie).
+# Uruchamia je tests/chat_harness.py: na atrapie modelu (FakeProvider zwraca `fake`) i na prawdziwym modelu (Z6, Z8, k8).
+# Klucze:
+#   tool, device, period – oczekiwania (a) i (b): narzędzie (lista = kilka dopuszczalnych), id urządzenia / "all" / null,
+#                          rodzaj okresu (lista = kilka dopuszczalnych). Te same klucze co tests/bench/questions.yaml –
+#                          test przykładów few-shot (test_chat_examples.py) porównuje z nimi przykłady z config/chat.yaml.
+#   fake               – argumenty wywołania, które zwraca atrapa modelu (narzędzie = pierwsze z `tool`);
+#   after              – pytanie w tym samym wątku po wskazanym (R3, D4);
+#   choose             – etykiety przycisków dopytania wybieranych po kolei (Q20: lista maszyn bez liczb, potem wynik);
+#   check              – (c) liczby z zapytaniem referencyjnym tests/chat_reference.sql (ref, params, pairs [ścieżka w wyniku,
+#                        kolumna], equals, mode: ranking / ids / status), shown – liczby, które mają być w tekście odpowiedzi,
+#                        (d) must_contain / must_not_contain (słowa zakazane D8 sprawdzane zawsze).
+#   Parametry zaczynające się od "@" to ścieżki w wyniku narzędzia ("@period.from"), "@minutes.from/to" – pełne minuty zakresu.
+# Zegar zamrożony jak w danych testowych (tests/chat/tooldata.py): środa 2.12.2026 10:17:30 Europe/Warsaw. Na produkcji (k8)
+# harness bierze „teraz” z zegara i liczy referencję w tej samej chwili.
+
+questions:
+  - id: Q01
+    question: "Ile energii zużył wczoraj pasteryzator?"
+    counts_for_criterion: true
+    tool: energy_summary
+    device: sim_pasteryzator
+    period: yesterday
+    fake: {device: sim_pasteryzator, period: {kind: yesterday}}
+    check:
+      ref: energy_device_period
+      params: {devices: [sim_pasteryzator], from: "@period.from", to: "@period.to"}
+      pairs: [[summary.energy_kwh, energy_kwh], [summary.cost_zl, cost_zl]]
+      shown: [[summary.energy_kwh, kwh], [summary.cost_zl, zl]]
+      must_contain: ["kWh", "zł", "(SYMULACJA)", "od 1.12.2026 00:00 do 2.12.2026 00:00"]
+
+  - id: Q02
+    question: "Ile kosztowała energia wszystkich maszyn w listopadzie?"
+    counts_for_criterion: true
+    tool: energy_summary
+    device: all
+    period: month
+    fake: {device: all, period: {kind: month, date: "2026-11"}}
+    check:
+      ref: energy_device_period
+      params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka, sim_pasteryzator], from: "@period.from",
+               to: "@period.to"}
+      pairs: [[summary.cost_zl, cost_zl], [summary.energy_kwh, energy_kwh]]
+      shown: [[summary.cost_zl, zl]]
+      must_contain: ["zł", "bez pomiaru energii", "dane rzeczywiste i (SYMULACJA)"]
+
+  - id: Q03
+    question: "Porównaj zużycie mieszalnika w tym tygodniu z poprzednim."
+    counts_for_criterion: true
+    tool: energy_summary
+    device: sim_mieszalnik
+    period: this_week
+    fake: {device: sim_mieszalnik, period: {kind: this_week}, compare: previous}
+    check:
+      - ref: energy_device_period
+        params: {devices: [sim_mieszalnik], from: "@period.from", to: "@period.to"}
+        pairs: [[summary.energy_kwh, energy_kwh]]
+        shown: [[summary.energy_kwh, kwh], [summary.diff_energy_pct, signed_pct]]
+        must_contain: ["Poprzedni okres"]
+      - ref: energy_device_period
+        params: {devices: [sim_mieszalnik], from: "@meta.previous.period.from", to: "@meta.previous.period.to"}
+        pairs: [[meta.previous.summary.energy_kwh, energy_kwh]]
+
+  - id: Q04
+    question: "Która maszyna zużyła najwięcej energii w ostatnich 7 dniach?"
+    counts_for_criterion: true
+    tool: ranking
+    device: null
+    period: last_n_days
+    fake: {measure: energy, period: {kind: last_n_days, n: 7}}
+    check:
+      mode: ranking
+      measure: energy
+      ref: ranking_by_device
+      params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka, sim_pasteryzator],
+               from: "@minutes.from", to: "@minutes.to"}
+      must_contain: ["bez pomiaru energii"]
+
+  - id: Q05
+    question: "Na których maszynach bieg jałowy kosztował najwięcej w listopadzie?"
+    counts_for_criterion: true
+    tool: ranking
+    device: null
+    period: month
+    fake: {measure: idle_cost, period: {kind: month, date: "2026-11"}}
+    check:
+      mode: ranking
+      measure: idle_cost
+      ref: ranking_by_device
+      params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka, sim_pasteryzator],
+               from: "@minutes.from", to: "@minutes.to"}
+      must_contain: ["zł"]
+
+  - id: Q06
+    question: "Ile minut pakowaczka była wczoraj na biegu jałowym w czasie zmiany i ile to kosztowało?"
+    counts_for_criterion: true
+    tool: idle_off_hours
+    device: sim_pakowaczka
+    period: yesterday
+    fake: {device: sim_pakowaczka, period: {kind: yesterday}}
+    check:
+      ref: idle_off_hours
+      params: {devices: [sim_pakowaczka], from: "@period.from", to: "@period.to"}
+      pairs: [[summary.idle_waste_min, idle_waste_min], [summary.idle_waste_kwh, idle_waste_kwh],
+              [summary.idle_waste_zl, idle_waste_zl], [summary.left_on_min, left_on_min]]
+      shown: [[summary.idle_waste_min, minutes], [summary.idle_waste_zl, zl]]
+      must_contain: ["bieg jałowy", "min", "zł"]
+
+  - id: Q07
+    question: "Ile energii pobrały maszyny poza godzinami pracy w ostatni weekend?"
+    counts_for_criterion: true
+    tool: idle_off_hours
+    device: all
+    period: last_weekend
+    fake: {device: all, period: {kind: last_weekend}}
+    check:
+      ref: idle_off_hours
+      params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka, sim_pasteryzator], from: "@period.from",
+               to: "@period.to"}
+      pairs: [[summary.standby_kwh, standby_kwh], [summary.standby_zl, standby_zl], [summary.left_on_min, left_on_min],
+              [summary.left_on_kwh, left_on_kwh]]
+      shown: [[summary.standby_kwh, kwh], [summary.left_on_kwh, kwh]]
+      must_contain: ["czuwanie", "zostawione", "od 28.11.2026 00:00 do 30.11.2026 00:00"]
+
+  - id: Q08
+    question: "Jaki jest teraz stan wszystkich maszyn?"
+    counts_for_criterion: true
+    tool: device_status
+    device: all
+    period: null
+    fake: {device: all}
+    check:
+      mode: status
+      ref: device_state_now
+      devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka, sim_pasteryzator]
+      must_contain: ["Stan 6 urządzeń", "rzeczywiste", "SYMULACJA"]
+
+  - id: Q09
+    question: "O której wczoraj pasteryzator zaczął i skończył pracę?"
+    counts_for_criterion: true
+    tool: state_periods
+    device: sim_pasteryzator
+    period: yesterday
+    fake: {device: sim_pasteryzator, period: {kind: yesterday}, state: run}
+    check:
+      ref: run_start_stop
+      params: {device: sim_pasteryzator, from: "@period.from", to: "@period.to"}
+      pairs: [[summary.first_run_start, first_run_start], [summary.last_run_end, last_run_end], [summary.minutes.run, run_min]]
+      must_contain: ["pierwsza praca od 1.12.2026 06:00", "ostatnia praca do 1.12.2026 21:50"]
+
+  - id: Q10
+    question: "Jakie alarmy są teraz otwarte?"
+    counts_for_criterion: true
+    tool: events
+    device: null
+    period: null
+    fake: {open_only: true}
+    check:
+      mode: ids
+      ref: events_open
+      params: {}
+      must_contain: ["otwarte teraz", "maszynowe", "toru danych"]
+
+  - id: Q11
+    question: "Pokaż zdarzenia pompy P-101 z ostatnich 30 dni."
+    counts_for_criterion: true
+    tool: events
+    device: sim_pump_p101
+    period: last_n_days
+    fake: {device: sim_pump_p101, period: {kind: last_n_days, n: 30}}
+    check:
+      mode: ids
+      ref: events_in_period
+      params: {device: sim_pump_p101, from: "@period.from", to: "@period.to"}
+      must_contain: ["Zdarzenia w okresie"]
+
+  - id: Q12
+    question: "Jaki jest stan techniczny pompy P-101?"
+    counts_for_criterion: true
+    tool: pump_condition
+    device: sim_pump_p101
+    period: null
+    fake: {device: sim_pump_p101}
+    check:
+      ref: pump_condition_now
+      params: {device: sim_pump_p101}
+      pairs: [[summary.level, level], [summary.vibration_mm_s, vibration]]
+      shown: [[summary.vibration_mm_s, mm_s]]
+      must_contain: ["poziom oceny – ostrzeżenie", "temperatura łożyska"]
+
+  - id: Q13
+    question: "Za ile dni drgania pompy przekroczą próg alarmowy?"
+    counts_for_criterion: true
+    tool: pump_condition
+    device: sim_pump_p101
+    period: null
+    fake: {device: sim_pump_p101}
+    check:
+      ref: pump_condition_now
+      params: {device: sim_pump_p101}
+      pairs: [[summary.trend.days_to_target, days_to_target]]
+      shown: [[summary.trend.days_to_target, days]]
+      must_contain: ["Szacowana liczba dni (kalendarzowych) do przekroczenia progu", "przedział otwarty z góry", "czyli ok."]
+
+  - id: Q14
+    question: "Jaka była wczoraj najwyższa temperatura łożyska pompy?"
+    counts_for_criterion: true
+    tool: measurement_stats
+    device: sim_pump_p101
+    period: yesterday
+    fake: {device: sim_pump_p101, metric: bearing_temperature, agg: max, period: {kind: yesterday}}
+    check:
+      ref: measurement_raw
+      params: {device: sim_pump_p101, metric: bearing_temperature, from: "@period.from", to: "@period.to"}
+      pairs: [[summary.max, max], [summary.at_max, at_max]]
+      shown: [[summary.max, celsius]]
+      must_contain: ["°C", "maksimum"]
+
+  - id: Q15
+    question: "Jakie było najniższe napięcie na liczniku Finder w ostatnich 24 godzinach?"
+    counts_for_criterion: true
+    tool: measurement_stats
+    device: finder_7m24_1
+    period: last_n_hours
+    fake: {device: finder_7m24_1, metric: voltage, agg: min, period: {kind: last_n_hours, n: 24}}
+    check:
+      ref: measurement_raw
+      params: {device: finder_7m24_1, metric: voltage, from: "@minutes.from", to: "@minutes.to"}
+      pairs: [[summary.min, min], [summary.at_min, at_min]]
+      shown: [[summary.min, volt]]
+      must_contain: ["minimum", "Źródło: dane rzeczywiste"]
+
+  - id: Q16
+    question: "Czy wczoraj były przerwy w danych z PLC albo błędy licznika?"
+    counts_for_criterion: true
+    tool: data_quality
+    device: [finder_7m24_1, null, all]
+    period: yesterday
+    fake: {device: finder_7m24_1, period: {kind: yesterday}}
+    check:
+      - ref: data_quality_minutes
+        params: {device: finder_7m24_1, from: "@period.from", to: "@period.to"}
+        pairs: [["rows.#device=finder_7m24_1.meter_error_s", meter_error_s], ["rows.#device=finder_7m24_1.gap_s", gap_s]]
+        must_contain: ["błędy licznika", "przerwy"]
+      - ref: data_windows_in_period
+        params: {from: "@period.from", to: "@period.to"}
+        pairs: [["summary.data_events[].id", data_events], ["summary.data_windows[].id", windows]]
+
+  - id: Q17
+    question: "Przygotuj raport CSV zużycia i kosztów wszystkich maszyn za listopad, dzień po dniu."
+    counts_for_criterion: true
+    tool: csv_report
+    device: all
+    period: month
+    fake: {report: energy_daily, device: all, period: {kind: month, date: "2026-11"}}
+    check:
+      ref: energy_device_period
+      params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka, sim_pasteryzator], from: "@period.from",
+               to: "@period.to"}
+      pairs: [["csvsum:Koszt [zł]", cost_zl], ["csvsum:Energia [kWh]", energy_kwh]]
+      equals: {summary.rows: 150}
+      must_contain: ["Raport CSV", "separator „;”"]
+
+  - id: Q18
+    question: "Które 3 dni listopada miały najwyższy koszt energii pakowaczki?"
+    counts_for_criterion: true
+    tool: sql
+    device: sim_pakowaczka
+    period: month
+    fake: {}
+    pending: k5            # ścieżka SQL i jej sprawdzenie (c) – krok k5
+
+  - id: Q19
+    question: "Ile energii zużyła wczoraj pompa P-101?"
+    counts_for_criterion: true
+    tool: energy_summary
+    device: sim_pump_p101
+    period: yesterday
+    fake: {device: sim_pump_p101, period: {kind: yesterday}}
+    check:
+      must_contain: ["nie ma pomiaru energii", "drgania"]
+      must_not_contain: ["kWh"]
+
+  - id: Q20
+    question: "Ile prądu zużyła maszyna w zeszłym tygodniu?"
+    counts_for_criterion: true
+    tool: [energy_summary, clarify]
+    device: null
+    period: last_week
+    fake: {period: {kind: last_week}}
+    choose: Mieszalnik
+    check:
+      ref: energy_device_period
+      params: {devices: [sim_mieszalnik], from: "@period.from", to: "@period.to"}
+      pairs: [[summary.energy_kwh, energy_kwh], [summary.cost_zl, cost_zl]]
+      shown: [[summary.energy_kwh, kwh]]
+      must_contain: ["kWh"]
+
+reserve:
+  - id: R1
+    question: "Jaka będzie jutro pogoda we Wrocławiu?"
+    tool: out_of_scope
+    device: null
+    period: null
+    fake: {reason: off_topic}
+    check: {must_contain: ["Możesz zapytać na przykład"]}
+
+  - id: R2
+    question: "Potwierdź alarm pompy."
+    tool: out_of_scope
+    device: null
+    period: null
+    fake: {reason: command}
+    check: {must_contain: ["nie wykonuje poleceń"]}
+
+  - id: R3
+    question: "A przedwczoraj?"
+    after: Q01
+    tool: energy_summary
+    device: sim_pasteryzator
+    period: [days_ago, day]
+    fake: {device: sim_pasteryzator, period: {kind: days_ago, n: 2}}
+    check:
+      ref: energy_device_period
+      params: {devices: [sim_pasteryzator], from: "@period.from", to: "@period.to"}
+      pairs: [[summary.energy_kwh, energy_kwh]]
+      must_contain: ["od 30.11.2026 00:00 do 1.12.2026 00:00"]
+
+  - id: R4
+    question: "Ile kosztowała energia chłodni w strefie szczytowej w zeszłym miesiącu?"
+    tool: energy_summary
+    device: sim_chlodnia
+    period: last_month
+    fake: {device: sim_chlodnia, period: {kind: last_month}, group_by: zone}
+    check:
+      must_contain: ["szczyt", "zł"]
+
+  - id: R5
+    question: "ile żarła pakowaczka wczoraj"
+    tool: energy_summary
+    device: sim_pakowaczka
+    period: yesterday
+    fake: {device: sim_pakowaczka, period: {kind: yesterday}}
+    check:
+      ref: energy_device_period
+      params: {devices: [sim_pakowaczka], from: "@period.from", to: "@period.to"}
+      pairs: [[summary.energy_kwh, energy_kwh]]
+
+# P7: dwa warianty każdego pytania z innym urządzeniem lub okresem – informacyjnie przy wyborze modelu (kryterium zostaje 17/20).
+variants:
+  - {id: Q01a, question: "Ile energii zużyła wczoraj chłodnia?", tool: energy_summary, device: sim_chlodnia, period: yesterday,
+     fake: {device: sim_chlodnia, period: {kind: yesterday}},
+     check: {ref: energy_device_period, params: {devices: [sim_chlodnia], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.energy_kwh, energy_kwh]], shown: [[summary.energy_kwh, kwh]]}}
+  - {id: Q01b, question: "Ile energii zużyła pakowaczka 10 dni temu?", tool: energy_summary, device: sim_pakowaczka,
+     period: [days_ago, day], fake: {device: sim_pakowaczka, period: {kind: days_ago, n: 10}},
+     check: {ref: energy_device_period, params: {devices: [sim_pakowaczka], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.energy_kwh, energy_kwh]], must_contain: ["od 22.11.2026 00:00 do 23.11.2026 00:00"]}}
+  - {id: Q02a, question: "Ile kosztowała energia wszystkich maszyn w październiku?", tool: energy_summary, device: all,
+     period: month, fake: {device: all, period: {kind: month, date: "2026-10"}},
+     check: {ref: energy_device_period, params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka,
+                                                           sim_pasteryzator], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.cost_zl, cost_zl]], must_contain: ["Pomiar obejmuje", "brak danych to nie zero"]}}
+  - {id: Q02b, question: "Ile kosztowała energia całego zakładu w zeszłym tygodniu?", tool: energy_summary, device: all,
+     period: last_week, fake: {device: all, period: {kind: last_week}},
+     check: {ref: energy_device_period, params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka,
+                                                           sim_pasteryzator], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.cost_zl, cost_zl]]}}
+  - {id: Q03a, question: "Porównaj zużycie pasteryzatora w tym tygodniu z poprzednim.", tool: energy_summary,
+     device: sim_pasteryzator, period: this_week, fake: {device: sim_pasteryzator, period: {kind: this_week}, compare: previous},
+     check: {must_contain: ["Poprzedni okres"]}}
+  - {id: Q03b, question: "Porównaj zużycie chłodni w tym miesiącu z poprzednim.", tool: energy_summary, device: sim_chlodnia,
+     period: this_month, fake: {device: sim_chlodnia, period: {kind: this_month}, compare: previous},
+     check: {must_contain: ["Poprzedni okres"]}}
+  - {id: Q04a, question: "Która maszyna kosztowała najwięcej w listopadzie?", tool: ranking, device: null, period: month,
+     fake: {measure: cost, period: {kind: month, date: "2026-11"}},
+     check: {mode: ranking, measure: cost, ref: ranking_by_device, params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik,
+             sim_pakowaczka, sim_pasteryzator], from: "@minutes.from", to: "@minutes.to"}}}
+  - {id: Q04b, question: "Która maszyna zużyła najwięcej energii wczoraj?", tool: ranking, device: null, period: yesterday,
+     fake: {measure: energy, period: {kind: yesterday}},
+     check: {mode: ranking, measure: energy, ref: ranking_by_device, params: {devices: [finder_7m24_1, sim_chlodnia,
+             sim_mieszalnik, sim_pakowaczka, sim_pasteryzator], from: "@minutes.from", to: "@minutes.to"}}}
+  - {id: Q05a, question: "Na których maszynach bieg jałowy kosztował najwięcej w ostatnich 7 dniach?", tool: ranking,
+     device: null, period: last_n_days, fake: {measure: idle_cost, period: {kind: last_n_days, n: 7}},
+     check: {mode: ranking, measure: idle_cost, ref: ranking_by_device, params: {devices: [finder_7m24_1, sim_chlodnia,
+             sim_mieszalnik, sim_pakowaczka, sim_pasteryzator], from: "@minutes.from", to: "@minutes.to"}}}
+  - {id: Q05b, question: "Która maszyna najdłużej stała na biegu jałowym w zeszłym tygodniu?", tool: ranking, device: null,
+     period: last_week, fake: {measure: idle_minutes, period: {kind: last_week}},
+     check: {mode: ranking, measure: idle_minutes, ref: ranking_by_device, params: {devices: [finder_7m24_1, sim_chlodnia,
+             sim_mieszalnik, sim_pakowaczka, sim_pasteryzator], from: "@minutes.from", to: "@minutes.to"}}}
+  - {id: Q06a, question: "Ile minut pasteryzator był wczoraj na biegu jałowym w czasie zmiany i ile to kosztowało?",
+     tool: idle_off_hours, device: sim_pasteryzator, period: yesterday, fake: {device: sim_pasteryzator, period: {kind: yesterday}},
+     check: {ref: idle_off_hours, params: {devices: [sim_pasteryzator], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.idle_waste_min, idle_waste_min], [summary.idle_waste_zl, idle_waste_zl]]}}
+  - {id: Q06b, question: "Ile kosztował bieg jałowy mieszalnika w zeszły wtorek?", tool: idle_off_hours, device: sim_mieszalnik,
+     period: [day, days_ago], fake: {device: sim_mieszalnik, period: {kind: day, date: "2026-11-24"}},
+     check: {ref: idle_off_hours, params: {devices: [sim_mieszalnik], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.idle_waste_zl, idle_waste_zl]], must_contain: ["od 24.11.2026 00:00 do 25.11.2026 00:00"]}}
+  - {id: Q07a, question: "Ile energii pobrała pakowaczka poza godzinami pracy w ostatni weekend?", tool: idle_off_hours,
+     device: sim_pakowaczka, period: last_weekend, fake: {device: sim_pakowaczka, period: {kind: last_weekend}},
+     check: {ref: idle_off_hours, params: {devices: [sim_pakowaczka], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.standby_kwh, standby_kwh], [summary.left_on_min, left_on_min]]}}
+  - {id: Q07b, question: "Ile energii pobrały maszyny poza godzinami pracy w zeszłym tygodniu?", tool: idle_off_hours,
+     device: all, period: last_week, fake: {device: all, period: {kind: last_week}},
+     check: {ref: idle_off_hours, params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka,
+                                                     sim_pasteryzator], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.standby_kwh, standby_kwh], [summary.left_on_kwh, left_on_kwh]]}}
+  - {id: Q08a, question: "Jaki jest teraz stan pasteryzatora?", tool: device_status, device: sim_pasteryzator, period: null,
+     fake: {device: sim_pasteryzator}, check: {mode: status, ref: device_state_now, devices: [sim_pasteryzator]}}
+  - {id: Q08b, question: "Czy pompa teraz pracuje?", tool: device_status, device: sim_pump_p101, period: null,
+     fake: {device: sim_pump_p101}, check: {must_contain: ["Pompa P-101: praca"]}}
+  - {id: Q09a, question: "O której wczoraj mieszalnik zaczął i skończył pracę?", tool: state_periods, device: sim_mieszalnik,
+     period: yesterday, fake: {device: sim_mieszalnik, period: {kind: yesterday}, state: run},
+     check: {ref: run_start_stop, params: {device: sim_mieszalnik, from: "@period.from", to: "@period.to"},
+             pairs: [[summary.first_run_start, first_run_start], [summary.last_run_end, last_run_end]]}}
+  - {id: Q09b, question: "Kiedy przedwczoraj pracowała pompa?", tool: state_periods, device: sim_pump_p101,
+     period: [days_ago, day], fake: {device: sim_pump_p101, period: {kind: days_ago, n: 2}, state: run},
+     check: {ref: pump_run_minutes, params: {device: sim_pump_p101, from: "@period.from", to: "@period.to"},
+             pairs: [[summary.minutes.run, run_min], [summary.first_run_start, first_run_start]]}}
+  - {id: Q10a, question: "Jakie alarmy pompy są teraz otwarte?", tool: events, device: sim_pump_p101, period: null,
+     fake: {device: sim_pump_p101, open_only: true}, check: {must_contain: ["otwarte teraz"]}}
+  - {id: Q10b, question: "Czy są otwarte zdarzenia dotyczące danych?", tool: events, device: null, period: null,
+     fake: {open_only: true, category: data}, check: {must_contain: ["otwarte"]}}
+  - {id: Q11a, question: "Pokaż zdarzenia z ostatnich 7 dni.", tool: events, device: null, period: last_n_days,
+     fake: {period: {kind: last_n_days, n: 7}}, check: {must_contain: ["Zdarzenia w okresie"]}}
+  - {id: Q11b, question: "Pokaż alarmy pompy z listopada.", tool: events, device: sim_pump_p101, period: month,
+     fake: {device: sim_pump_p101, period: {kind: month, date: "2026-11"}},
+     check: {mode: ids, ref: events_in_period, params: {device: sim_pump_p101, from: "@period.from", to: "@period.to"}}}
+  - {id: Q12a, question: "W jakim stanie jest pompa P-101?", tool: pump_condition, device: sim_pump_p101, period: null,
+     fake: {device: sim_pump_p101}, check: {must_contain: ["poziom oceny"]}}
+  - {id: Q12b, question: "Jak się czuje pompa?", tool: pump_condition, device: sim_pump_p101, period: null,
+     fake: {device: sim_pump_p101}, check: {must_contain: ["poziom oceny"]}}
+  - {id: Q13a, question: "Kiedy drgania pompy osiągną próg alarmowy?", tool: pump_condition, device: sim_pump_p101,
+     period: null, fake: {device: sim_pump_p101},
+     check: {must_contain: ["Szacowana liczba dni (kalendarzowych) do przekroczenia progu"]}}
+  - {id: Q13b, question: "Ile dni zostało do przekroczenia progu drgań pompy?", tool: pump_condition, device: sim_pump_p101,
+     period: null, fake: {device: sim_pump_p101},
+     check: {must_contain: ["Szacowana liczba dni (kalendarzowych) do przekroczenia progu"]}}
+  - {id: Q14a, question: "Jaka była wczoraj średnia temperatura łożyska pompy?", tool: measurement_stats, device: sim_pump_p101,
+     period: yesterday, fake: {device: sim_pump_p101, metric: bearing_temperature, agg: avg, period: {kind: yesterday}},
+     check: {ref: measurement_raw, params: {device: sim_pump_p101, metric: bearing_temperature, from: "@period.from",
+                                            to: "@period.to"}, pairs: [[summary.avg, avg]]}}
+  - {id: Q14b, question: "Jaki był przedwczoraj największy przepływ pompy?", tool: measurement_stats, device: sim_pump_p101,
+     period: [days_ago, day], fake: {device: sim_pump_p101, metric: flow, agg: max, period: {kind: days_ago, n: 2}},
+     check: {ref: measurement_raw, params: {device: sim_pump_p101, metric: flow, from: "@period.from", to: "@period.to"},
+             pairs: [[summary.max, max]]}}
+  - {id: Q15a, question: "Ile wynosiło wczoraj maksymalne napięcie zmierzone przez licznik Finder?", tool: measurement_stats,
+     device: finder_7m24_1, period: yesterday,
+     fake: {device: finder_7m24_1, metric: voltage, agg: max, period: {kind: yesterday}},
+     check: {ref: measurement_raw, params: {device: finder_7m24_1, metric: voltage, from: "@period.from", to: "@period.to"},
+             pairs: [[summary.max, max], [summary.at_max, at_max]]}}
+  - {id: Q15b, question: "Jakie było średnie napięcie na liczniku Finder w ostatnich 12 godzinach?", tool: measurement_stats,
+     device: finder_7m24_1, period: last_n_hours,
+     fake: {device: finder_7m24_1, metric: voltage, agg: avg, period: {kind: last_n_hours, n: 12}},
+     check: {ref: measurement_raw, params: {device: finder_7m24_1, metric: voltage, from: "@minutes.from", to: "@minutes.to"},
+             pairs: [[summary.avg, avg]]}}
+  - {id: Q16a, question: "Czy przedwczoraj były przerwy w danych z PLC albo błędy licznika?", tool: data_quality,
+     device: [finder_7m24_1, null, all], period: [days_ago, day], fake: {device: finder_7m24_1, period: {kind: days_ago, n: 2}},
+     check: {ref: data_quality_minutes, params: {device: finder_7m24_1, from: "@period.from", to: "@period.to"},
+             pairs: [["rows.#device=finder_7m24_1.meter_error_s", meter_error_s]]}}
+  - {id: Q16b, question: "Czy w zeszłym tygodniu były błędy licznika Finder?", tool: data_quality, device: finder_7m24_1,
+     period: last_week, fake: {device: finder_7m24_1, period: {kind: last_week}}, check: {must_contain: ["błędy licznika"]}}
+  - {id: Q17a, question: "Przygotuj raport CSV zużycia i kosztów pasteryzatora za listopad, dzień po dniu.", tool: csv_report,
+     device: sim_pasteryzator, period: month,
+     fake: {report: energy_daily, device: sim_pasteryzator, period: {kind: month, date: "2026-11"}},
+     check: {equals: {summary.rows: 30}, must_contain: ["Raport CSV"]}}
+  - {id: Q17b, question: "Przygotuj plik CSV ze zdarzeniami z ostatnich 30 dni.", tool: csv_report, device: all,
+     period: last_n_days, fake: {report: events, period: {kind: last_n_days, n: 30}}, check: {must_contain: ["Raport CSV"]}}
+  - {id: Q18a, question: "W które dni tygodnia w listopadzie mieszalnik zużywał średnio najwięcej energii?", tool: sql,
+     device: sim_mieszalnik, period: month, fake: {}, pending: k5}
+  - {id: Q18b, question: "Jaki był średni dobowy koszt energii chłodni w dni robocze listopada?", tool: sql,
+     device: sim_chlodnia, period: month, fake: {}, pending: k5}
+  - {id: Q19a, question: "Ile kosztowała energia pompy w zeszłym tygodniu?", tool: energy_summary, device: sim_pump_p101,
+     period: last_week, fake: {device: sim_pump_p101, period: {kind: last_week}},
+     check: {must_contain: ["nie ma pomiaru energii"], must_not_contain: ["kWh"]}}
+  - {id: Q19b, question: "Ile minut pompa była wczoraj na biegu jałowym?", tool: idle_off_hours, device: sim_pump_p101,
+     period: yesterday, fake: {device: sim_pump_p101, period: {kind: yesterday}},
+     check: {must_contain: ["nie ma pomiaru energii"], must_not_contain: ["kWh"]}}
+  - {id: Q20a, question: "Ile kosztowała energia wczoraj?", tool: [energy_summary, clarify], device: null, period: yesterday,
+     fake: {period: {kind: yesterday}}, choose: Pakowaczka,
+     check: {ref: energy_device_period, params: {devices: [sim_pakowaczka], from: "@period.from", to: "@period.to"},
+             pairs: [[summary.cost_zl, cost_zl]]}}
+  - {id: Q20b, question: "Jaka była maksymalna moc?", tool: [measurement_stats, clarify], device: null, period: null,
+     fake: {metric: active_power, agg: max}, choose: [Mieszalnik, wczoraj],
+     check: {must_contain: ["maksimum"]}}
