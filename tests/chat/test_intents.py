@@ -54,7 +54,10 @@ def test_questions_about_those_actions_are_not_commands(text):
     "Ile zużył cały zakład?",
     "Zużycie zakładu wczoraj",
     "Ile zużyła każda maszyna?",
-    "Ile energii pobrały maszyny poza godzinami pracy?",   # D2: „maszyny” = wszystkie
+    "Ile energii pobrały maszyny poza godzinami pracy w ostatni weekend?",   # Q07: czasownik w l. mnogiej
+    "Które maszyny zużyły najwięcej?",
+    "Jakie maszyny pracowały wczoraj?",
+    "Ile zużywają maszyny w nocy?",
     "Zużycie w sumie wczoraj",
 ])
 def test_collective_words(text):
@@ -65,6 +68,8 @@ def test_collective_words(text):
     "Ile kosztowała energia wczoraj?",                 # Q20a
     "Ile prądu zużyła maszyna w zeszłym tygodniu?",
     "Jaki był koszt tej maszyny wczoraj?",            # dopełniacz l. poj.
+    "Jakie było zużycie maszyny wczoraj?",            # review k4b – negatywy
+    "Ile kosztowała praca maszyny w listopadzie?",
     "Zużycie każdego dnia w listopadzie",
     "Jaka była maksymalna moc?",
 ])

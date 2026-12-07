@@ -364,8 +364,17 @@ def _cross_check(tool: Tool, a: dict) -> None:
             raise CallError("csv_report: raport measurement_hourly wymaga wielkości (metric)")
         if a["report"] != "measurement_hourly" and a["metric"] is not None:
             raise CallError("csv_report: metric tylko dla measurement_hourly")
-    if tool.name == "events" and a["period"] is None and not a["open_only"]:
-        a["open_only"] = True                                 # bez okresu = otwarte teraz (D3: okres albo open_only)
+    if tool.name == "events":
+        # postać kanoniczna (review k4b pkt 2): „wszystkie urządzenia” = brak filtra; „teraz” = otwarte teraz; przy otwartych okres
+        # nie gra roli (narzędzie go pomija) – jedno pytanie ma jedno wywołanie w chat_log i w harnessie
+        if a["device"] == "all":
+            a["device"] = None
+        if a["period"] is not None and a["period"]["kind"] == "now":
+            a["open_only"] = True
+        if a["period"] is None:
+            a["open_only"] = True                             # bez okresu = otwarte teraz (D3: okres albo open_only)
+        if a["open_only"]:
+            a["period"] = None
     if tool.name == "clarify" and not a["question"]:
         raise CallError("clarify: brak pytania")
 

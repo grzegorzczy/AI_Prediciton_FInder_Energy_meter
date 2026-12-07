@@ -498,3 +498,42 @@ def test_all_continues_thread(cfg):
     _, thread = ask(r, q1)
     out, _ = ask(r, q2, thread)
     assert out.status == "ok" and tools.calls[-1]["args"]["device"] == "all"
+
+
+# --- poprawki po review k4b ------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("q", ["Jakie było zużycie maszyny wczoraj?", "Ile kosztowała praca maszyny w listopadzie?"])
+def test_singular_machine_is_not_collective(cfg, q):
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and not tools.calls
+
+
+def test_named_device_wins_over_collective_word(cfg):
+    q = "W sumie ile zużył pasteryzator wczoraj?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[0]["args"]["device"] == "sim_pasteryzator"
+
+
+@pytest.mark.parametrize("q", ["Które maszyny zużyły wczoraj najwięcej?",
+                               "Ile energii pobrały maszyny poza godzinami pracy w ostatni weekend?"])
+def test_plural_machines_keep_all(cfg, q):
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[0]["args"]["device"] == "all"
+
+
+def test_open_events_have_one_canonical_call(cfg):
+    q = "Jakie alarmy są teraz otwarte?"
+    forms = [{"open_only": True}, {"open_only": True, "period": {"kind": "now"}},
+             {"device": "all", "period": {"kind": "now"}}]
+    calls, answers = [], []
+    for args in forms:
+        r, _, tools = make(cfg, {q: {"tool": "events", "args": args}}, result=samples.events())
+        out, _ = ask(r, q)
+        calls.append(tools.calls[0])
+        answers.append(out.answer.text)
+        assert out.log[-1].tool_args == {"open_only": True}
+    assert calls[0] == calls[1] == calls[2] and answers[0] == answers[1] == answers[2]
+    assert calls[0]["args"]["device"] is None and calls[0]["args"]["period"] is None

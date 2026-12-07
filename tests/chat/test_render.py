@@ -140,3 +140,9 @@ def test_every_sample_renders(cfg):
         a = card(cfg, r)
         assert a.text and a.call and a.source
         assert a.period or r.status == "no_energy_measurement"
+
+
+def test_window_messages():
+    # review k4b pkt 3 (rozgrzewanie) i review pomiaru pkt 4 (ścieżka SQL)
+    assert render.WARMING_UP == "Model się uruchamia (ok. 3–4 min)."
+    assert render.SQL_WAIT == "Piszę zapytanie do bazy – to potrwa do ok. 1,5 min."

@@ -199,3 +199,13 @@ def test_pump_metric_names_match_the_simulator():
     sys.path.insert(0, str(REPO / "services" / "simulator" / "src"))
     from simulator.samples import PUMP_METRICS
     assert {m.db_metric for m in METRICS.values() if "pump" in m.kinds} == {name for name, _ in PUMP_METRICS}
+
+
+def test_events_canonical_form():
+    # review k4b pkt 2: „wszystkie” = brak filtra, „teraz” = otwarte, przy otwartych bez okresu
+    base = validate({"tool": "events", "args": {"open_only": True}})
+    for args in ({"open_only": True, "period": {"kind": "now"}}, {"device": "all", "period": {"kind": "now"}},
+                 {"device": "all"}, {"open_only": True, "period": {"kind": "yesterday"}}):
+        assert validate({"tool": "events", "args": args}) == base, args
+    in_period = validate({"tool": "events", "args": {"device": "all", "period": {"kind": "last_n_days", "n": 7}}})
+    assert in_period["args"]["device"] is None and in_period["args"]["open_only"] is False

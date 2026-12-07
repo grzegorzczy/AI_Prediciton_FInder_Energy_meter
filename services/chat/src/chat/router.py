@@ -228,6 +228,7 @@ class Router:
             return self._finish(Outcome("error", q, render.message(SQL_NOT_READY), call=call),
                                 replace(entry, path="sql"), t0, error="ścieżka SQL niedostępna (k5)", reply=reply)
         call, override = self._code_period(q, call, now)
+        call = self._named_device(q, call)
         out = self._complete(q, call, thread, history, now, entry, reply, t0, override=override)
         out.period_from_code = override
         return out
@@ -248,6 +249,19 @@ class Router:
             return catalog.validate(_with(call, period=code), self.refs), {"model_period": mine}
         except CallError:
             return call, None
+
+    def _named_device(self, q: str, call: dict) -> dict:
+        """Nazwane urządzenie ma pierwszeństwo przed `all` (review k4b pkt 1): „W sumie ile zużył pasteryzator wczoraj?” →
+        pasteryzator. Tylko jedno nazwane urządzenie i bez aliasu „wszystkie”; kilka nazwanych → dopytanie (_device_question)."""
+        if call["args"].get("device") != "all" or self.cfg.aliases.mentions_all(q):
+            return call
+        named = [d for d in self.cfg.aliases.devices(q) if d in self._devices_for(call)]
+        if len(named) != 1:
+            return call
+        try:
+            return catalog.validate(_with(call, device=named[0]), self.refs)
+        except CallError:
+            return call
 
     # --- dopytanie przez kod i wykonanie --------------------------------------------------------------------------------------
 
