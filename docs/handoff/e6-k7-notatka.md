@@ -112,10 +112,32 @@ Zapisane też w rozdz. 3 `e6-k0-plan.md` (k4, k5, k6):
   identyczny tekst opisu.
 - **Scalenie k7 do `main`:** po pytest z bazą na `aip-test`, budowie obrazu `chat` i krótkim raporcie k7 → review.
 
+## Parametry żądania Gemini (ustalenia architekta 7.12, pkt B) – commit 5297c06
+
+Źródło: dokumentacja Gemini czytana 7.12 – strona modelu `gemini-3.8-flash`, „What's new in Gemini 3.8” (odsyła do 3.6), strona
+„Thinking” i opis API `generateContent` (adresy ai.google.dev przekierowują dziś na aistudio.google.com/docs i /api-reference).
+
+| Co | Dokumentacja | Co zrobione |
+|---|---|---|
+| `temperature`, `topP`, `topK` | wycofane; opis API: od Gemini 3.6 Flash „silently ignored”; w kolejnych generacjach HTTP 400 | nie wysyłamy (było `temperature: 0`) |
+| `candidateCount` | nieobsługiwane od Gemini 3 | nie wysyłaliśmy i nie wysyłamy |
+| Poziom myślenia | `generationConfig.thinkingConfig.thinkingLevel`, enum `MINIMAL` / `LOW` / `MEDIUM` / `HIGH`; 3.8 Flash: domyślnie `medium`, `minimal` zwraca błąd → najniższy `low`; 3.5 i 3.1 Flash-Lite: `minimal` | pole `thinking` przy każdym modelu w `cloud.models` (wymagane, walidowane): 3.8 Flash `low`, oba Flash-Lite `minimal` |
+| Tokeny myślenia | `usageMetadata.thoughtsTokenCount`, liczone jako wyjście | `output_tokens` w `chat_log` = odpowiedź + myślenie |
+
+Testy na atrapie HTTP (`test_cloud.py`): w `generationConfig` nie ma żadnego parametru próbkowania, jest `thinkingLevel` modelu – dla
+wyboru narzędzia i dla SQL, w bajtach wysłanych; każdy model wysyła swój poziom; model bez `thinking` odrzucony przed wysłaniem;
+tokeny myślenia doliczone. `test_chat_config.py`: brak / zła wartość `thinking` i `temperature` przy modelu → błąd konfiguracji.
+
+Niesprawdzone do prawdziwego wywołania (czw 10.12): czy Google przyjmuje enum wielkimi literami tak jak w opisie API (przykłady
+w przewodnikach piszą małymi), i zachowanie `thinkingLevel` na 3.1 Flash-Lite. Przy 400 – poprawka w jednym miejscu (`cloud_payload`).
+
+**Sekrety (pkt C):** w produkcyjnym `.env` na IPC są już hasła ról czatu, Basic Auth i `GEMINI_API_KEY` (wpisał Grzegorz; `.env` nie
+czytam). Klucz Gemini będzie wymieniony przed czwartkiem – kod czyta go ze zmiennej przy tworzeniu dostawcy, wystarczy restart `chat`.
+
 ## Co uruchomione (stan 7.12, po poprawkach)
 
-- `tests/chat` bez bazy (`-m "not perf"`, bez `test_tools_db.py`) w kontenerze `aip-pytest:local` z `--network none` na IPC
-  (poza projektem `aip-test`): **314 passed**.
+- `tests/chat` bez bazy w kontenerze `aip-pytest:local` z `--network none` na IPC (poza projektem `aip-test`): po zmianie parametrów
+  Gemini **323 passed** (testy z bazą – `test_tools_db.py` – w tym kontenerze nie startują, brak `DB_HOST`).
 - **Nie uruchomione:** pełny pytest na `aip-test` (z bazą, w tym `test_tools_db.py` i testy 021), budowa obrazu `chat` z nowym
   `Dockerfile`, zapis do prawdziwej `chat_log` rolą `app_chat_log`, kontener `chat` w sieci bez wyjścia (śr 9.12), prawdziwe wywołanie
   Gemini (jedno, ręcznie, za zgodą Grzegorza, czw 10.12).
