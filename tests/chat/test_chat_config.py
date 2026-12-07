@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from chat.config import MEASUREMENT_KEYS, SIM_METER_METRICS, load_config_dicts, main
 from chat.errors import ConfigError
@@ -27,13 +28,31 @@ def test_repo_config_loads(cfg):
     assert cfg.llm["temperature"] == 0 and cfg.llm["strict_schema"] is False
 
 
-def test_measurement_values_are_placeholders_until_the_report(cfg):
-    assert cfg.pending == MEASUREMENT_KEYS          # wszystkie [po pomiarze] puste do raportu e6-pomiary-wstepne.md
+def test_measurement_values_filled_from_the_report(raws):
+    """Po raporcie e6-pomiary-wstepne.md (7.12) repo ma komplet wartości [po pomiarze] – start --strict możliwy."""
+    cfg = load(*raws, require_complete=True)
+    assert cfg.pending == ()
+    llm = cfg.llm
+    assert [m["name"] for m in llm["models"]] == ["gemma3:4b", "qwen2.5:3b", "llama3.2:3b"]      # qwen3.5:4b poza Z8
+    assert llm["default_model"] == "gemma3:4b" and llm["num_ctx"] == 8192 and llm["num_thread"] == 3
+    assert llm["keep_alive"] == "-1"
+    assert cfg.thread["max_exchanges"] == 6
+    assert cfg.response_time_target == {"p50_s": 20, "p95_s": 45}
+
+
+def blank(chat):
+    chat = copy.deepcopy(chat)
+    chat["llm"].update(models=None, default_model=None, num_ctx=None, num_thread=None, keep_alive=None)
+    chat["thread"]["max_exchanges"] = None
+    chat["response_time_target"].update(p50_s=None, p95_s=None)
+    return chat
 
 
 def test_strict_load_refuses_missing_measurement_values(raws):
+    chat, devices, site = raws
+    assert load(blank(chat), devices, site).pending == MEASUREMENT_KEYS
     with pytest.raises(ConfigError, match=r"\[po pomiarze\].*llm\.models"):
-        load(*raws, require_complete=True)
+        load(blank(chat), devices, site, require_complete=True)
 
 
 def complete(chat):
@@ -150,13 +169,19 @@ def test_no_secrets_and_no_device_ids_in_chat_code():
         assert word not in text, word                                       # zasady 3 i 6
 
 
-def test_cli_check_and_strict(capsys):
-    args = ["--chat", str(REPO / "config" / "chat.yaml"), "--devices", str(REPO / "config" / "devices.yaml"),
-            "--site", str(REPO / "config" / "site.yaml")]
-    assert main(["--check", *args]) == 0
+def test_cli_check_and_strict(capsys, raws, tmp_path):
+    args = ["--devices", str(REPO / "config" / "devices.yaml"), "--site", str(REPO / "config" / "site.yaml")]
+    repo_chat = ["--chat", str(REPO / "config" / "chat.yaml")]
+    assert main(["--check", *repo_chat, *args]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("OK:") and "do uzupełnienia po pomiarze: llm.models" in out
-    assert main(["--check", "--strict", *args]) == 2
+    assert out.startswith("OK:") and "do uzupełnienia po pomiarze" not in out
+    assert main(["--check", "--strict", *repo_chat, *args]) == 0
+    capsys.readouterr()
+    empty = tmp_path / "chat.yaml"
+    empty.write_text(yaml.safe_dump(blank(raws[0]), allow_unicode=True), encoding="utf-8")
+    assert main(["--check", "--chat", str(empty), *args]) == 0
+    assert "do uzupełnienia po pomiarze: llm.models" in capsys.readouterr().out
+    assert main(["--check", "--strict", "--chat", str(empty), *args]) == 2
     assert "[po pomiarze]" in capsys.readouterr().err
 
 

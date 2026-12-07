@@ -241,19 +241,28 @@ Zmiana w `db/migrate.py` (k2) nie działa na produkcji, dopóki k8 nie uruchomi 
 
 ## 6. Do uzupełnienia po pomiarze (raport `e6-pomiary-wstepne.md`)
 
-| Pozycja | Gdzie trafi | Skąd |
-| --- | --- | --- |
-| Modele do porównania trafności w k8 (z czterech kandydatów) | `config/chat.yaml` (lista dozwolona), k8 | faza A–B: p95, JSON, RAM |
-| `mem_limit` = `memswap_limit` Ollamy | `docker-compose.yml`, k8 | wzór D12: maks. (`anon` + `file_mapped`) × 1,25, w górę do 256 MiB |
-| CPU Ollamy: `cpus` albo `cpuset` (W1–W3), `num_thread` | `docker-compose.yml`, `config/chat.yaml` | faza B + wpływ na `link_status` i wiersze/s |
-| `num_ctx` (start 8192; 4096, jeśli się mieści) + zapas na luki z rozdz. 4 | `config/chat.yaml` | tokeny promptu z fazy A |
-| `keep_alive` (P11: model stale w pamięci, jeśli RAM pozwala) | `config/chat.yaml` | RAM, czas ładowania (zimny start) |
-| Liczba wymian w wątku (start 6) | `config/chat.yaml` | tryb `thread` – przyrost czasu |
-| Cel czasu odpowiedzi (P10: p50 ≤ 20 s / p95 ≤ 45 s) – potwierdzenie albo korekta | kryterium k8 | fazy A i C |
-| Obraz Ollamy (tag + digest) i digesty modeli | `docker-compose.yml`, `config/chat.yaml` | B0 (`e6-pomiary-b0.md`) |
-| Ollama z katalogiem modeli tylko do odczytu (D7, „sprawdzić w k0”) | k8 | próba bez ładowania modelu na `aip-bench` po nocy pomiaru, przed 13.12 (bez obciążenia – A3 nie dotyczy); inaczej w k8 |
-| `MemAvailable` ≥ 3 GiB pod obciążeniem (P9) | kryterium k8 | faza C |
-| Modele embeddingów i pgvector | 6B (`e6b-decyzje.md`) – teraz nic | faza E, B0 (`vector`/`vectorscale`) |
+Kolumna „Wynik” – noc 6.12 → 7.12 (run `20261206-2145`), propozycje do review; uzasadnienia w raporcie (rozdz. w nawiasie).
+
+| Pozycja | Gdzie trafi | Skąd | Wynik (propozycja) |
+| --- | --- | --- | --- |
+| Modele do porównania trafności (z czterech kandydatów) | `config/chat.yaml` (lista dozwolona), Z8 (plan v2) | faza A–B: p95, JSON, RAM | gemma3:4b, qwen2.5:3b, llama3.2:3b; qwen3.5:4b poza porównaniem – bez pamięci prefiksu, p50 68,5 s (2) |
+| `mem_limit` = `memswap_limit` Ollamy | `docker-compose.yml`, k8 | wzór D12: maks. (`anon` + `file_mapped`) × 1,25, w górę do 256 MiB | 6 144 MiB przy gemma3:4b (4 834 MiB); qwen2.5:3b – 3 328 MiB (6) |
+| CPU Ollamy: `cpus` albo `cpuset` (W1–W3), `num_thread` | `docker-compose.yml`, `config/chat.yaml` | faza B + wpływ na `link_status` i wiersze/s | W2: `cpus` 3, `num_thread` 3; W1 i W2 bez wpływu na `link_status` i wiersze/s; W3 niezmierzony (5) |
+| `num_ctx` (start 8192; 4096, jeśli się mieści) + zapas na luki z rozdz. 4 | `config/chat.yaml` | tokeny promptu z fazy A | 8192 (zmierzony); maks. 2 092 tokenów, z lukami ok. 2 400 – 4096 niezmierzony (3, 4) |
+| `keep_alive` (P11: model stale w pamięci, jeśli RAM pozwala) | `config/chat.yaml` | RAM, czas ładowania (zimny start) | "-1" + rozgrzewanie przy starcie `chat` (zimny start 87–135 s) (3) |
+| Liczba wymian w wątku (start 6) | `config/chat.yaml` | tryb `thread` – przyrost czasu | 6 (+326 tokenów, ciepłe 7,6 s) (4) |
+| Cel czasu odpowiedzi (P10: p50 ≤ 20 s / p95 ≤ 45 s) – potwierdzenie albo korekta | kryterium k8 | fazy A i C | potwierdzony dla ciepłej ścieżki routera (C: 11,7 / 16,7 s); ścieżka SQL 54–65 s – cel w k5 (4, 5) |
+| Obraz Ollamy (tag + digest) i digesty modeli | `docker-compose.yml`, `config/chat.yaml` | B0 (`e6-pomiary-b0.md`) | `ollama/ollama:0.40.21@sha256:8079c3b9…`; digesty manifestów w `config/chat.yaml` |
+| Ollama z katalogiem modeli tylko do odczytu (D7, „sprawdzić w k0”) | k8 | próba bez ładowania modelu na `aip-bench` po nocy pomiaru, przed 13.12 (bez obciążenia – A3 nie dotyczy); inaczej w k8 | bez zmian – otwarte |
+| `MemAvailable` ≥ 3 GiB pod obciążeniem (P9) | kryterium k8 | faza C | spełnione: min. 8 071 MiB (5) |
+| Modele embeddingów i pgvector | 6B (`e6b-decyzje.md`) – teraz nic | faza E, B0 (`vector`/`vectorscale`) | faza E pominięta (czas) – bez powtórki, 6B poza zakresem do wyjazdu |
+
+**Wymagania z pomiaru dla k4 i k5 (N4, N5):**
+- prompt routera: stały prefiks (instrukcja, katalog, urządzenia), potem historia wątku rosnąca tylko na końcu, a „teraz”
+  i pytanie **na samym końcu** – „teraz” przed historią unieważnia ją w pamięci prefiksu co minutę (ok. 25 s);
+- przy `OLLAMA_NUM_PARALLEL=1` pytanie SQL wypycha prefiks routera (następne pytanie routera 147 s) – wariant do decyzji
+  (raport rozdz. 4 i 9): wspólny początek promptów routera i SQL, rozgrzanie routera w tle po SQL albo `NUM_PARALLEL` 2;
+- rozgrzewanie modelu przy starcie `chat` (jedno pytanie z pełnym prefiksem), zanim usługa zgłosi gotowość.
 
 ## 7. Kalendarz (propozycja)
 

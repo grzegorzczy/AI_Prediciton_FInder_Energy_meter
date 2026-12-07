@@ -1,27 +1,31 @@
 # Czat AI z danymi (etap 6A): słownik czatu i ustawienia usługi `chat`. Urządzenia – config/devices.yaml (zasada 3; tego pliku
 # czat nie zmienia, A1), kalendarz i strefa czasu – config/site.yaml. Walidacja: python -m chat.config --check
-# Wartości oznaczone [po pomiarze] są celowo puste (null): uzupełnia je raport e6-pomiary-wstepne.md (rozdz. 6 e6-k0-plan.md).
-# Usługa w trybie produkcyjnym (--strict) nie wystartuje, dopóki któraś z nich jest pusta.
+# Wartości oznaczone [po pomiarze] – z raportu e6-pomiary-wstepne.md (noc 6.12 → 7.12, rozdz. 6 e6-k0-plan.md); propozycje do review.
+# Usługa w trybie produkcyjnym (--strict) nie wystartuje, gdy któraś z nich jest pusta.
 
 llm:
   provider: ollama
   ollama_url: http://ollama:11434        # sieć wewnętrzna usługi (D7); adres w k8
-  models: null           # [po pomiarze] lista dozwolona: [{name: "qwen2.5:3b", digest: "<sha256 manifestu>"}, …]; *-cloud zablokowane
-  default_model: null    # [po pomiarze] jeden z models (wybór ostateczny w k8 – D14, kryterium 17/20)
-  num_ctx: null          # [po pomiarze] start 8192; 4096, jeśli prefiks + wątek + odpowiedź się mieszczą; zapas na luki L1–L10 (N5)
-  num_thread: null       # [po pomiarze] liczba wątków (wariant CPU W1–W3)
-  keep_alive: null       # [po pomiarze] P11 – model stale w pamięci, jeśli RAM pozwala (np. "-1" albo "30m")
+  models:                # [po pomiarze] lista dozwolona = kandydaci Z8 (digest = SHA-256 manifestu w aip_ollama, B0); *-cloud zablokowane
+    - {name: "gemma3:4b", digest: "01e634c54b8d2dbc02b3804fa6165aa4952e19a4b9558fd51a2a496e51a252c1"}
+    - {name: "qwen2.5:3b", digest: "cd232a7a8d590449a99eb8fe29b614ef9bf3624d2d17faa496e1135ba4188be0"}
+    - {name: "llama3.2:3b", digest: "a52a4a87c5affc63e344f4974f75bcc5b478b40e641df57d0f40941dfc406c94"}
+    # qwen3.5:4b (e0b8c85c…2222d) poza listą: bez pamięci prefiksu w Ollamie 0.40.21, p50 68,5 s (raport rozdz. 2)
+  default_model: gemma3:4b   # [po pomiarze] tymczasowo (najniższe p95 w fazie A); wybór ostateczny po Z8 – D14, kryterium 17/20
+  num_ctx: 8192          # [po pomiarze] zmierzony; maks. prompt + odpowiedź 2 092 tokenów (z lukami L1–L10 ok. 2 400) – 4096 niezmierzony
+  num_thread: 3          # [po pomiarze] wariant W2 (cpus 3 w docker-compose.yml, k8)
+  keep_alive: "-1"       # [po pomiarze] P11 – model stale w pamięci (zimny start 87–135 s) + rozgrzewanie przy starcie usługi
   temperature: 0
   seed: 20261208
   strict_schema: false   # false = schemat odpowiedzi jak w pomiarze (nazwa narzędzia + obiekt args); true = anyOf per narzędzie
 
 thread:                  # D4: wątek rozmowy – do N ostatnich wymian (pytanie + wywołanie, bez wyników)
-  max_exchanges: null    # [po pomiarze] start 6 (tryb thread – przyrost czasu)
+  max_exchanges: 6       # [po pomiarze] +326 tokenów; „teraz” za historią (raport rozdz. 4)
   idle_timeout_min: 30
 
-response_time_target:    # [po pomiarze] P10: propozycja p50 ≤ 20 s / p95 ≤ 45 s – potwierdzenie albo korekta po nocy
-  p50_s: null
-  p95_s: null
+response_time_target:    # [po pomiarze] P10 potwierdzony dla ciepłej ścieżki routera (faza C: 11,7 / 16,7 s); ścieżka SQL – cel w k5
+  p50_s: 20
+  p95_s: 45
 
 limits:                  # D3, U2
   minute_data_days: 92
