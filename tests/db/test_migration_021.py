@@ -210,8 +210,9 @@ def test_chat_role_settings(admin):
         "LEFT JOIN pg_db_role_setting s ON s.setrole = r.oid AND s.setdatabase = 0 WHERE r.rolname LIKE 'app_chat%'").fetchall()}
     assert set(rows) == set(CHAT_ROLES)
     common = {"statement_timeout=5s", "idle_in_transaction_session_timeout=30s", "lock_timeout=2s"}
-    assert rows["app_chat"] == (True, 3, common | {"default_transaction_read_only=on"})
-    assert rows["app_chat_sql"] == (True, 3, common | {"default_transaction_read_only=on"})
+    planner = {"jit=off"}                                                      # k3 (T9 perf): bez kompilacji JIT
+    assert rows["app_chat"] == (True, 3, common | planner | {"default_transaction_read_only=on"})
+    assert rows["app_chat_sql"] == (True, 3, common | planner | {"default_transaction_read_only=on"})
     assert rows["app_chat_log"] == (True, 2, common | {"default_transaction_read_only=off"})
     for role in CHAT_ROLES:
         attrs = admin.execute("SELECT rolsuper, rolcreatedb, rolcreaterole, rolinherit FROM pg_roles WHERE rolname = %s",
@@ -227,6 +228,20 @@ def test_statement_timeout_five_seconds(request, fixture):
     with pytest.raises(psycopg.errors.QueryCanceled):
         conn.execute("SELECT pg_sleep(8)")
     assert 4.5 < time.monotonic() - started < 7
+
+
+@pytest.mark.parametrize("fixture", ["chat", "chat_sql"])
+def test_reading_chat_roles_never_jit_compile(request, admin, fixture):
+    """k3 (T9 perf, pomiar 7.12): JIT na planie ze 111 chunkami kompilował 413 funkcji przez 10,3 s i nie przerywał go
+    statement_timeout (z jit = off – 47 ms). Rola ma jit = off, więc plan nie ma sekcji JIT nawet przy jit_above_cost = 0."""
+    assert admin.execute("SELECT pg_jit_available()").fetchone()[0] is True       # inaczej test nic by nie sprawdzał
+    conn = request.getfixturevalue(fixture)
+    assert conn.execute("SHOW jit").fetchone()[0] == "off"
+    view = "energy_daily_check" if fixture == "chat" else "chat_energy_daily"
+    with conn.transaction():
+        conn.execute("SET LOCAL jit_above_cost = 0")
+        plan = conn.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM {view}").fetchone()[0][0]
+    assert "JIT" not in plan
 
 
 def test_roles_without_password_exist_without_login(pg, fresh_db, run_migrate, role_passwords):
