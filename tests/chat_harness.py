@@ -92,6 +92,7 @@ class QuestionResult:
     answer: str = ""
     latency_s: float = 0.0
     problems: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # zaliczone inaczej niż wprost (okres równoważny, dopytanie przez kod)
 
     @property
     def passed(self) -> bool:
@@ -106,7 +107,14 @@ class QuestionResult:
         head = f"{self.id:5} a={mark(self.a)} b={mark(self.b)} c={mark(self.c)} d={mark(self.d)} {self.latency_s:5.1f}s"
         if self.pending:
             head += f" [ścieżka w {self.pending}]"
-        return head + ("" if not self.problems else "  " + "; ".join(self.problems))
+        if self.problems:
+            head += "  " + "; ".join(self.problems)
+            if self.call is not None:
+                from chat.prompt import compact_call
+                head += f"  [wywołanie: {compact_call(self.call)}]"
+        if self.notes:
+            head += "  (uwagi: " + "; ".join(self.notes) + ")"
+        return head
 
 
 @dataclass
@@ -178,7 +186,8 @@ class Harness:
         call = out.call
         tools = _as_list(q["tool"])
         if call is None:
-            res.problems.append(f"brak wywołania (status {out.status})")
+            errors = [e.error for e in out.log if getattr(e, "error", None)]
+            res.problems.append(f"brak wywołania (status {out.status}" + (f": {errors[-1]}" if errors else "") + ")")
             return
         res.a = call["tool"] in tools
         if not res.a:
@@ -191,13 +200,32 @@ class Harness:
         devices = _as_list(q.get("device"))
         kinds = _as_list(q.get("period"))
         dev_ok = args.get("device") in devices
+        if not dev_ok and devices == [None] and out.status == "clarify" and q.get("choose"):
+            dev_ok = True                             # Q20: model zgadł urządzenie, ale kod dopytał z listą (D4) – reakcja właściwa
+            res.notes.append(f"model podał {args.get('device')}, dopytał kod")
         period = args.get("period")
         kind_ok = (period or {}).get("kind") in kinds if period else None in kinds
+        if not kind_ok and period and (q.get("fake") or {}).get("period"):
+            same = self._same_range(period, q["fake"]["period"])
+            if same:
+                kind_ok = True                        # „wczoraj” jako days_ago 1, „w listopadzie” jako last_month – ten sam zakres
+                res.notes.append(f"okres {period['kind']} = {kinds[0]} (ten sam zakres)")
         res.b = dev_ok and kind_ok
         if not dev_ok:
             res.problems.append(f"urządzenie {args.get('device')} zamiast {devices}")
         if not kind_ok:
             res.problems.append(f"okres {(period or {}).get('kind')} zamiast {kinds}")
+
+    def _same_range(self, a: dict, b: dict) -> bool:
+        from zoneinfo import ZoneInfo
+
+        from chat import periods
+        tz = ZoneInfo(self.tz)
+        try:
+            ra, rb = periods.resolve(a, self.now, tz), periods.resolve(b, self.now, tz)
+        except Exception:                             # noqa: BLE001 – niepoprawny okres = różny
+            return False
+        return (ra.start, ra.end) == (rb.start, rb.end)
 
     def _follow_choices(self, q: dict, out, thread, res: QuestionResult):
         labels = _as_list(q["choose"]) if q.get("choose") else []

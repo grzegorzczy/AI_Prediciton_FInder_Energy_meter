@@ -92,3 +92,22 @@ def test_fake_script_and_criterion_count():
     assert [q["id"] for q in qs if q["section"] == "reserve"] == ["R1", "R2", "R3", "R4", "R5"]
     variants = [q["id"] for q in qs if q["section"] == "variants"]
     assert variants == [f"Q{i:02d}{s}" for i in range(1, 21) for s in "ab"]
+
+
+def test_equivalent_period_passes_b_with_note(cfg):
+    # model: „wczoraj” jako days_ago 1 – ten sam zakres co yesterday; (b) zaliczone, w uwagach widać, że nie wprost
+    r, _ = run(cfg, call={"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "days_ago", "n": 1}}})
+    assert r.b and r.passed and r.notes == ["okres days_ago = yesterday (ten sam zakres)"]
+    r, _ = run(cfg, call={"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "days_ago", "n": 2}}})
+    assert not r.b
+
+
+def test_q20_guessed_device_counts_only_when_code_asked(cfg):
+    q = {**Q, "id": "Q20", "question": "Ile prądu zużyła maszyna w zeszłym tygodniu?", "tool": ["energy_summary", "clarify"],
+         "device": None, "period": "last_week", "fake": {"period": {"kind": "last_week"}}, "choose": "Mieszalnik",
+         "check": {"must_contain": ["kWh"]}}
+    guessed = {"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": {"kind": "last_week"}}}
+    r, _ = run(cfg, q=q, call=guessed)                             # pytanie nie wymienia maszyny → kod dopytuje (D4)
+    assert r.b and r.passed and r.notes == ["model podał sim_mieszalnik, dopytał kod"], r.line()
+    r, _ = run(cfg, q=q)                                           # bez urządzenia – dopytanie wprost
+    assert r.passed and not r.notes
