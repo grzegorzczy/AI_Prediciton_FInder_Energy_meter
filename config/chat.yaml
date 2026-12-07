@@ -1,6 +1,6 @@
 # Czat AI z danymi (etap 6A): słownik czatu i ustawienia usługi `chat`. Urządzenia – config/devices.yaml (zasada 3; tego pliku
 # czat nie zmienia, A1), kalendarz i strefa czasu – config/site.yaml. Walidacja: python -m chat.config --check
-# Wartości oznaczone [po pomiarze] – z raportu e6-pomiary-wstepne.md (noc 6.12 → 7.12, rozdz. 6 e6-k0-plan.md); propozycje do review.
+# Wartości oznaczone [po pomiarze] – z raportu e6-pomiary-wstepne.md (noc 6.12 → 7.12, rozdz. 6 e6-k0-plan.md); ustalenia po review architekta 7.12 (e6-pomiary-wstepne-report-review.md).
 # Usługa w trybie produkcyjnym (--strict) nie wystartuje, gdy któraś z nich jest pusta.
 
 llm:

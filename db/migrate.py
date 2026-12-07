@@ -49,6 +49,11 @@ CHAT_ROLES = {
     "app_chat_log": ("APP_CHAT_LOG_PASSWORD", False, 2),  # the only write of the chat: INSERT into chat_log
 }
 CHAT_STATEMENT_TIMEOUT = "5s"
+# E6-k3 (T9 perf, measured 7.12 on a year of data): reading chat roles never JIT-compile. The plan of energy_daily_check over
+# 31 days touches 111 chunks; JIT compiled 413 functions in 10.3 s of a 10.4 s execution (47 ms with jit = off), and
+# statement_timeout does not interrupt the compilation. Generic plans were measured too and are not slower (38 ms), so
+# plan_cache_mode stays at its default.
+CHAT_PLANNER_SETTINGS = {"jit": "off"}
 NOT_FOR_READER = ("chat_log",)
 
 
@@ -147,6 +152,9 @@ def sync_chat_roles(conn: psycopg.Connection, passwords: dict[str, str | None]) 
         conn.execute(sql.SQL("ALTER ROLE {} SET lock_timeout = '2s'").format(ident))
         conn.execute(sql.SQL("ALTER ROLE {} SET default_transaction_read_only = {}").format(
             ident, sql.Literal("on" if read_only else "off")))
+        if read_only:
+            for name, value in CHAT_PLANNER_SETTINGS.items():
+                conn.execute(sql.SQL("ALTER ROLE {} SET {} = {}").format(ident, sql.Identifier(name), sql.Literal(value)))
 
 
 def sync_roles(conn: psycopg.Connection, dbname: str, passwords: dict[str, str]) -> None:

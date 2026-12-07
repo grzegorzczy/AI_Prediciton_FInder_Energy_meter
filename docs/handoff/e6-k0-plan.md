@@ -241,9 +241,9 @@ Zmiana w `db/migrate.py` (k2) nie działa na produkcji, dopóki k8 nie uruchomi 
 
 ## 6. Do uzupełnienia po pomiarze (raport `e6-pomiary-wstepne.md`)
 
-Kolumna „Wynik” – noc 6.12 → 7.12 (run `20261206-2145`), propozycje do review; uzasadnienia w raporcie (rozdz. w nawiasie).
+Kolumna „Wynik” – noc 6.12 → 7.12 (run `20261206-2145`), ustalenia po review architekta 7.12 (`e6-pomiary-wstepne-report-review.md`); uzasadnienia w raporcie (rozdz. w nawiasie).
 
-| Pozycja | Gdzie trafi | Skąd | Wynik (propozycja) |
+| Pozycja | Gdzie trafi | Skąd | Wynik (ustalenie) |
 | --- | --- | --- | --- |
 | Modele do porównania trafności (z czterech kandydatów) | `config/chat.yaml` (lista dozwolona), Z8 (plan v2) | faza A–B: p95, JSON, RAM | gemma3:4b, qwen2.5:3b, llama3.2:3b; qwen3.5:4b poza porównaniem – bez pamięci prefiksu, p50 68,5 s (2) |
 | `mem_limit` = `memswap_limit` Ollamy | `docker-compose.yml`, k8 | wzór D12: maks. (`anon` + `file_mapped`) × 1,25, w górę do 256 MiB | 6 144 MiB przy gemma3:4b (4 834 MiB); qwen2.5:3b – 3 328 MiB (6) |
