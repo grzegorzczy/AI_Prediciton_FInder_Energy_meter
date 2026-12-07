@@ -62,7 +62,7 @@ def test_harness_on_real_model(tools_db, cfg):
     provider = OllamaProvider(llm, prompt.router_prefix(cfg), lambda q, h, now: prompt.router_suffix(cfg, q, h, now),
                               model=os.environ.get("CHAT_HARNESS_MODEL") or None, timeout_s=600)
     sections = tuple(os.environ.get("CHAT_HARNESS_SECTIONS", "questions,reserve").split(","))
-    report = H.run_harness(cfg, provider, chat, admin, NOW, questions=QUESTIONS, sections=sections)
+    report = H.run_harness(cfg, provider, chat, admin, NOW, questions=QUESTIONS + H.load_holdout(), sections=sections)
     print("\n" + report.text())
     lat = sorted(r.latency_s for r in report.results)
     print(f"Czas odpowiedzi: mediana {lat[len(lat) // 2]:.1f} s, maks. {lat[-1]:.1f} s")

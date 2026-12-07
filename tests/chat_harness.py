@@ -27,6 +27,11 @@ QUESTIONS = REPO / "tests" / "chat_questions.yaml"
 REFERENCE = REPO / "tests" / "chat_reference.sql"
 REL_TOL = 0.001
 SECTIONS = ("questions", "reserve", "variants")
+# Zbiór niewidziany (review k4, przed Z8): tests/chat_holdout.yaml, sekcja `holdout`, sprawdzane tylko (a) i (b) – bez liczb i fraz.
+HOLDOUT = REPO / "tests" / "chat_holdout.yaml"
+HOLDOUT_SECTION = "holdout"
+REPORT_SECTIONS = SECTIONS + (HOLDOUT_SECTION,)
+HOLDOUT_KEYS = ("id", "question", "tool", "device", "period")
 
 FORMATS: dict[str, Callable[[Any], str]] = {}
 
@@ -49,6 +54,21 @@ def load_questions(path: Path = QUESTIONS) -> list[dict]:
     for section in SECTIONS:
         for q in data.get(section) or ():
             out.append({**q, "section": section})
+    return out
+
+
+def load_holdout(path: Path = HOLDOUT) -> list[dict]:
+    """Pytania zbioru niewidzianego (brak pliku = pusta lista). Wymagane klucze: HOLDOUT_KEYS (device / period mogą być null)."""
+    if not path.exists():
+        return []
+    with open(path, encoding="utf-8") as fh:
+        data = yaml.safe_load(fh) or {}
+    out = []
+    for q in data.get(HOLDOUT_SECTION) or ():
+        missing = [k for k in HOLDOUT_KEYS if k not in q]
+        if missing:
+            raise ValueError(f"{path.name}: {q.get('id', '?')} – brak kluczy {missing}")
+        out.append({**q, "section": HOLDOUT_SECTION})
     return out
 
 
@@ -93,9 +113,12 @@ class QuestionResult:
     latency_s: float = 0.0
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # zaliczone inaczej niż wprost (okres równoważny, dopytanie przez kod)
+    only_ab: bool = False                             # zbiór niewidziany: tylko (a) i (b)
 
     @property
     def passed(self) -> bool:
+        if self.only_ab:
+            return self.a and self.b
         return self.pending is None and self.a and self.b and self.c is not False and self.d
 
     @property
@@ -129,10 +152,11 @@ class Report:
     def text(self) -> str:
         ok, n = self.criterion()
         lines = [f"Model: {self.model}. Kryterium (Q01–Q20, a–d): {ok}/{n}."]
-        for section in SECTIONS:
+        for section in REPORT_SECTIONS:
             part = [r for r in self.results if r.section == section]
             if part:
-                lines.append(f"{section}: {sum(r.passed for r in part)}/{len(part)}")
+                scope = " (a, b)" if section == HOLDOUT_SECTION else ""
+                lines.append(f"{section}{scope}: {sum(r.passed for r in part)}/{len(part)}")
                 lines.extend("  " + r.line() for r in part)
         return "\n".join(lines)
 
@@ -155,7 +179,7 @@ class Harness:
 
     def run_one(self, q: dict, by_id: dict | None = None) -> QuestionResult:
         res = QuestionResult(q["id"], q["section"], q["question"], bool(q.get("counts_for_criterion")),
-                             pending=q.get("pending"))
+                             pending=q.get("pending"), only_ab=q["section"] == HOLDOUT_SECTION)
         thread = self.router.new_thread()
         t0 = time.monotonic()
         try:
@@ -174,7 +198,7 @@ class Harness:
         res.latency_s = time.monotonic() - t0
         res.answer = final.answer.full_text()
         res.status = final.status
-        if res.pending:
+        if res.pending or res.only_ab:
             res.d = None
             return res
         res.c = self._check_numbers(q, final, res)
@@ -197,10 +221,13 @@ class Harness:
             res.b = True
             return
         args = call["args"]
+        if getattr(out, "period_from_code", None) is not None:    # k4b: okres rozstrzygnął kod (D1) – widoczne w raporcie
+            model_period = out.period_from_code["model_period"]
+            res.notes.append(f"okres z kodu (model: {(model_period or {}).get('kind', 'brak')})")
         devices = _as_list(q.get("device"))
         kinds = _as_list(q.get("period"))
         dev_ok = args.get("device") in devices
-        if not dev_ok and devices == [None] and out.status == "clarify" and q.get("choose"):
+        if not dev_ok and devices == [None] and out.status == "clarify" and (q.get("choose") or res.only_ab):
             dev_ok = True                             # Q20: model zgadł urządzenie, ale kod dopytał z listą (D4) – reakcja właściwa
             res.notes.append(f"model podał {args.get('device')}, dopytał kod")
         period = args.get("period")

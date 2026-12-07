@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import pytest
+
 import chat_harness as H
 import samples
 
@@ -56,8 +58,12 @@ def test_number_off_by_more_than_tolerance_fails(cfg):
     assert ok.passed                                              # 0,1 % tolerancji
 
 
+NO_PERIOD_WORD = {**Q, "question": "Ile energii zużył pasteryzator?"}   # bez słowa okresu – kod nie rozstrzyga (k4b)
+
+
 def test_wrong_device_or_period_kind_fails_b(cfg):
-    r, _ = run(cfg, call={"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "today"}}})
+    r, _ = run(cfg, q=NO_PERIOD_WORD,
+               call={"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "today"}}})
     assert not r.b and any("okres today" in p for p in r.problems)
     r, _ = run(cfg, call={"tool": "ranking", "args": {"measure": "energy", "period": {"kind": "yesterday"}}})
     assert not r.a and not r.passed
@@ -98,8 +104,15 @@ def test_equivalent_period_passes_b_with_note(cfg):
     # model: „wczoraj” jako days_ago 1 – ten sam zakres co yesterday; (b) zaliczone, w uwagach widać, że nie wprost
     r, _ = run(cfg, call={"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "days_ago", "n": 1}}})
     assert r.b and r.passed and r.notes == ["okres days_ago = yesterday (ten sam zakres)"]
-    r, _ = run(cfg, call={"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "days_ago", "n": 2}}})
+    r, _ = run(cfg, q=NO_PERIOD_WORD,
+               call={"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "days_ago", "n": 2}}})
     assert not r.b
+
+
+def test_code_period_passes_b_with_note(cfg):
+    # k4b: „wczoraj” w pytaniu jest jednoznaczne – zły okres modelu poprawia kod (D1); w uwagach widać, że to kod
+    r, _ = run(cfg, call={"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "days_ago", "n": 2}}})
+    assert r.b and r.passed and r.notes == ["okres z kodu (model: days_ago)"], r.line()
 
 
 def test_q20_guessed_device_counts_only_when_code_asked(cfg):
@@ -111,3 +124,38 @@ def test_q20_guessed_device_counts_only_when_code_asked(cfg):
     assert r.b and r.passed and r.notes == ["model podał sim_mieszalnik, dopytał kod"], r.line()
     r, _ = run(cfg, q=q)                                           # bez urządzenia – dopytanie wprost
     assert r.passed and not r.notes
+
+
+HOLDOUT_YAML = """
+holdout:
+  - id: H01
+    question: "Ile kosztował prąd w pasteryzatorze przedwczoraj?"
+    tool: energy_summary
+    device: sim_pasteryzator
+    period: days_ago
+  - id: H02
+    question: "Ile kosztowała energia wczoraj?"
+    tool: [energy_summary, clarify]
+    device: null
+    period: yesterday
+"""
+
+
+def test_holdout_checks_only_tool_and_parameters(cfg, tmp_path):
+    path = tmp_path / "chat_holdout.yaml"
+    path.write_text(HOLDOUT_YAML, encoding="utf-8")
+    qs = H.load_holdout(path)
+    assert [q["section"] for q in qs] == ["holdout", "holdout"] and H.load_holdout(tmp_path / "brak.yaml") == []
+    calls = {qs[0]["question"]: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "days_ago", "n": 2}}},
+             qs[1]["question"]: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "yesterday"}}}}
+    router = Router(cfg, FakeProvider(calls), lambda c, now: samples.energy_summary())
+    h = H.Harness(cfg, router, RefConn({}), NOW)
+    r1, r2 = (h.run_one(q) for q in qs)
+    assert r1.passed and r1.c is None and r1.d is None and "d=–" in r1.line()
+    assert r2.passed and r2.status == "clarify", r2.line()           # `all` bez słowa zbiorczego → dopytanie (k4b)
+    report = H.Report([r1, r2], "fake").text()
+    assert "holdout (a, b): 2/2" in report
+    path.write_text("holdout:\n  - {id: H03, question: x, tool: events}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="H03"):
+        H.load_holdout(path)

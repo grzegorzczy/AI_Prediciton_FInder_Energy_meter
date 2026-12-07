@@ -98,21 +98,27 @@ TOOLS: tuple[Tool, ...] = (
          (_device(), _period(),
           Param("group_by", "enum", "none", ("none", "hour", "day", "shift", "state", "zone", "component")),   # L3: hour
           Param("compare", "enum", "none", ("none", "previous")))),
-    Tool("ranking", "T2", "Which machines used or cost the most: ranking of devices.",
-         (Param("measure", "enum", "energy", ("energy", "cost", "idle_minutes", "idle_cost", "off_hours_energy")),
+    Tool("ranking", "T2", "Which machines used or cost the most: ranking of all devices (never for one device).",
+         (Param("measure", "enum", "energy", ("energy", "cost", "idle_minutes", "idle_cost", "off_hours_energy"),
+                hint="cost = total cost; idle_cost / idle_minutes = cost / minutes of idle running (\"bieg jałowy\"); "
+                     "off_hours_energy = energy outside working hours"),
           _period(), Param("top_n", "int", 5, minimum=1, maximum=20))),
-    Tool("idle_off_hours", "T3", "Idle running during shifts, energy outside working hours, base load.",
+    Tool("idle_off_hours", "T3", "Idle running (\"bieg jałowy\") during shifts and energy outside working hours (standby, "
+         "machines left on), base load: minutes, kWh AND cost of idle running / standby of a device or all devices.",
          (_device(), _period())),
-    Tool("device_status", "T4", "State now: run / idle / off / no data, power, age of last reading, open events.",
+    Tool("device_status", "T4", "State now: run / idle / off / no data, power, age of last reading, open events "
+         "(not the pump condition assessment - that is pump_condition).",
          (_device(),)),
-    Tool("state_periods", "T5", "When a machine or pump ran or stood still: first start, last stop, minutes per state.",
+    Tool("state_periods", "T5", "List of state intervals: when a machine or pump ran or stood still, first start, last "
+         "stop, longest stop, minutes per state. No energy and no cost (cost of idle running: idle_off_hours).",
          (_device(), _period(), Param("state", "enum", None, ("run", "idle", "off")))),                        # L10: pompa
     Tool("events", "T6", "Alarms and events: open now or within a period.",
          (_device(needed=False), _period(needed=False), Param("open_only", "bool", False),
           Param("category", "enum", "all", ("machine", "data", "all")),
           Param("min_severity", "enum", None, ("info", "warning", "alarm", "critical")))),
-    Tool("pump_condition", "T7", "Pump condition: level, vibration, bearing temperature, deviation from healthy state, "
-         "estimated number of days until the threshold is exceeded.",
+    Tool("pump_condition", "T7", "Pump condition assessment: assessment level, vibration, bearing temperature, deviation "
+         "from healthy state, trend, estimated number of days until the threshold is exceeded. Any question about the "
+         "pump's condition, wear or time left to a threshold.",
          (Param("device", "pump_device", needed=True), Param("history_days", "int", None, minimum=1, maximum=366))),
     Tool("measurement_stats", "T8", "Min / avg / max of a measured quantity; the value now; hourly or daily table.",
          (_device(), Param("metric", "metric", needed=True), _period(),
@@ -211,6 +217,29 @@ def _param_text(p: Param) -> str:
     return base
 
 
+# k4b (review k4 pkt 1): jedna linia na rodzaj okresu z D2. U2 (review k1): „w ostatnim tygodniu” = ostatnie 7 dni,
+# „w zeszłym tygodniu” = poprzedni tydzień kalendarzowy. C7 (6.12): „w ostatnim miesiącu” = ostatnie 30 dni, last_month = zeszły.
+PERIOD_LINES = (
+    "Periods (pick the kind that matches the words; the code computes the dates):",
+    "- now: \"teraz\", \"w tej chwili\", \"aktualnie\".",
+    "- today: \"dziś\", \"dzisiaj\".",
+    "- yesterday: \"wczoraj\".",
+    "- days_ago n: \"przedwczoraj\" = n=2, \"N dni temu\" = n=N.",
+    "- this_week: \"w tym tygodniu\" (Monday until now).",
+    "- last_week: \"w zeszłym / poprzednim tygodniu\" (previous calendar week).",
+    "- last_n_days n: \"w ostatnich N dniach\"; \"w ostatnim tygodniu\", \"przez ostatni tydzień\" = last_n_days n=7; "
+    "\"w ostatnim miesiącu\", \"przez ostatni miesiąc\" = last_n_days n=30.",
+    "- last_n_hours n: \"w ostatnich N godzinach\"; \"ostatnia doba\" = n=24.",
+    "- last_weekend: \"w ostatni / zeszły weekend\", \"w weekend\" (last finished weekend).",
+    "- this_month: \"w tym miesiącu\".",
+    "- last_month: \"w zeszłym / poprzednim miesiącu\" = last_month.",
+    "- month date YYYY-MM: a named month (\"w październiku\", \"za listopad\"); without a year - the latest such month "
+    "that is not in the future.",
+    "- day date YYYY-MM-DD: one date (\"5 grudnia\", \"5.12\").",
+    "- range from/to: \"od … do …\" with dates.",
+)
+
+
 def prompt_text() -> str:
     """Katalog do stałego prefiksu promptu: jedna linia na narzędzie, wielkości T8 na końcu. Parametry z wartością domyślną
     pomija się w odpowiedzi, gdy wartość się zgadza (U1)."""
@@ -220,12 +249,7 @@ def prompt_text() -> str:
         lines.append(f"- {t.name}: {t.description} Args: {params}.")
     metric_lines = ", ".join(f"{name} ({'/'.join(m.kinds)})" for name, m in METRICS.items())
     lines.append(f"Metrics for measurement_stats: {metric_lines}.")
-    # U2 (review k1): potocznie „w ostatnim tygodniu” = ostatnie 7 dni, a „w zeszłym tygodniu” = poprzedni tydzień kalendarzowy
-    lines.append("Periods: last_week / last_month = previous calendar week / month (\"w zeszłym / poprzednim tygodniu\"); "
-                 "\"w ostatnim tygodniu\", \"przez ostatni tydzień\" = last_n_days n=7.")
-    # C7 (decyzja 6.12): „w ostatnim miesiącu” / „przez ostatni miesiąc” = ostatnie 30 dni; last_month = zeszły miesiąc
-    lines.append("\"w zeszłym / poprzednim miesiącu\" = last_month; \"w ostatnim miesiącu\", \"przez ostatni miesiąc\" = "
-                 "last_n_days n=30.")
+    lines.extend(PERIOD_LINES)
     lines.append("Omit arguments whose value equals the default.")
     return "\n".join(lines)
 

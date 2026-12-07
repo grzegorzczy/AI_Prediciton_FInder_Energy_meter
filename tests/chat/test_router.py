@@ -371,3 +371,130 @@ def test_every_validated_example_call_runs_through_router(cfg):
             assert out.status == "clarify", ex["question"]
         else:
             assert out.status in ("ok", "clarify"), ex["question"]
+
+
+# --- k4b: polecenia przed modelem, okres z kodu, `all` tylko przy słowie zbiorczym (review k4 pkt 1–3) --------------------------
+
+def test_command_is_refused_by_code_without_model(cfg):
+    q = "Potwierdź alarm pompy."
+    r, fake, tools = make(cfg, {})
+    out, _ = ask(r, q)
+    assert out.status == "refused" and not fake.calls and not tools.calls
+    assert out.answer.text == "Czat tylko odczytuje dane – nie wykonuje poleceń (sterowanie, potwierdzanie alarmów)."
+    assert out.answer.notes[0].count("„") == 3                                   # 3 przykładowe pytania
+    assert out.call["tool"] == "out_of_scope" and out.call["args"]["reason"] == "command"
+    assert out.log[-1].provider == "template" and out.log[-1].tool_args == {"reason": "command", "source": "code"}
+    assert_log_ok(out)
+
+
+@pytest.mark.parametrize("q", ["Ile razy wyłączano mieszalnik?", "Kiedy pompa się zatrzymała?", "Czy alarm został potwierdzony?"])
+def test_questions_about_commands_go_to_model(cfg, q):
+    r, fake, _ = make(cfg, {q: {"tool": "events", "args": {"open_only": True}}}, result=samples.events())
+    out, _ = ask(r, q)
+    assert len(fake.calls) == 1 and out.status == "ok"
+
+
+def test_code_period_wins_over_model_period(cfg):
+    q = "Porównaj zużycie mieszalnika w tym tygodniu z poprzednim."
+    model = {"kind": "last_n_days", "n": 7}
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": model,
+                                                                    "compare": "previous"}}})
+    out, _ = ask(r, q)
+    args = tools.calls[0]["args"]
+    assert out.status == "ok" and args["period"] == {"kind": "this_week"} and args["compare"] == "previous"
+    assert out.period_from_code == {"model_period": model}
+    assert out.log[-1].tool_args == {"device": "sim_mieszalnik", "period": {"kind": "this_week"}, "compare": "previous",
+                                     "period_source": "code", "model_period": model}
+    assert_log_ok(out)
+
+
+def test_named_month_wins_over_last_month(cfg):
+    q = "Ile kosztowała energia wszystkich maszyn w październiku?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "last_month"}}}})
+    out, _ = ask(r, q)
+    assert tools.calls[0]["args"]["period"] == {"kind": "month", "date": "2026-10"} and out.period_from_code
+
+
+def test_same_range_keeps_model_period(cfg):
+    q = "Ile energii zużył wczoraj pasteryzator?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "days_ago", "n": 1}}}})
+    out, _ = ask(r, q)
+    assert tools.calls[0]["args"]["period"] == {"kind": "days_ago", "n": 1} and out.period_from_code is None
+    assert "period_source" not in out.log[-1].tool_args
+
+
+def test_ambiguous_period_is_left_to_model(cfg):
+    q = "Ile zużył mieszalnik wczoraj rano?"
+    model = {"kind": "range", "from": "2026-12-01 06:00", "to": "2026-12-01 12:00"}
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": model}}})
+    out, _ = ask(r, q)
+    assert tools.calls[0]["args"]["period"] == model and out.period_from_code is None
+
+
+def test_missing_period_is_filled_by_code(cfg):
+    q = "Ile zużył pasteryzator w zeszłym tygodniu?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator"}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[0]["args"]["period"] == {"kind": "last_week"}
+    assert out.period_from_code == {"model_period": None} and out.log[-1].tool_args["model_period"] is None
+    assert_log_ok(out)
+
+
+def test_now_and_open_events_are_not_overridden(cfg):
+    q = "Jakie jest teraz napięcie na liczniku Finder?"
+    model = {"tool": "measurement_stats", "args": {"device": "finder_7m24_1", "metric": "voltage",
+                                                   "period": {"kind": "last_n_hours", "n": 1}}}
+    r, _, tools = make(cfg, {q: model}, result=samples.measurement())
+    out, _ = ask(r, q)
+    assert tools.calls[0]["args"]["period"] == {"kind": "last_n_hours", "n": 1} and out.period_from_code is None
+    q = "Jakie alarmy pompy są teraz otwarte?"
+    r, _, tools = make(cfg, {q: {"tool": "events", "args": {"device": "sim_pump_p101", "open_only": True}}},
+                       result=samples.events())
+    out, _ = ask(r, q)
+    assert tools.calls[0]["args"].get("period") is None and out.period_from_code is None
+
+
+def test_button_after_code_period_keeps_code_period(cfg):
+    q = "Ile kosztowała energia w zeszłym tygodniu?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"period": {"kind": "last_n_days", "n": 7}}}})
+    out, thread = ask(r, q)
+    assert out.status == "clarify" and all(c.call["args"]["period"] == {"kind": "last_week"} for c in out.choices)
+    assert out.log[-1].tool_args["period_source"] == "code"
+
+
+def test_suffix_has_period_hint_only_when_decisive(cfg):
+    s = prompt.router_suffix(cfg, "Ile zużył mieszalnik w zeszłym tygodniu?", (), NOW)
+    assert 'Period named in the question: {"kind": "last_week"}' in s
+    assert s.index("Period named") < s.index("Now:") < s.index("Question:")
+    assert "Period named" not in prompt.router_suffix(cfg, "Ile zużył mieszalnik wczoraj rano?", (), NOW)
+    assert "Period named" not in prompt.router_suffix(cfg, "Ile zużył mieszalnik?", (), NOW)
+
+
+def test_all_without_collective_word_is_asked(cfg):
+    q = "Ile kosztowała energia wczoraj?"                                          # Q20a
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "yesterday"}}}})
+    out, thread = ask(r, q)
+    assert out.status == "clarify" and not tools.calls
+    labels = [c.label for c in out.choices]
+    assert labels[-1] == "Wszystkie urządzenia" and "Pakowaczka" in labels and "Pompa P-101" not in labels
+    done = r.choose(next(c for c in out.choices if c.label == "Pakowaczka"), q, thread, NOW, session_id="s1")
+    assert done.status == "ok" and tools.calls[0]["args"]["device"] == "sim_pakowaczka"
+    assert_log_ok(out)
+
+
+@pytest.mark.parametrize("q", ["Ile kosztowała energia wszystkich maszyn wczoraj?", "Ile łącznie kosztowała energia wczoraj?",
+                               "Ile energii pobrały maszyny wczoraj?", "Ile zużył wczoraj cały zakład?"])
+def test_all_with_collective_word_is_accepted(cfg, q):
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[0]["args"]["device"] == "all"
+
+
+def test_all_continues_thread(cfg):
+    q1, q2 = "Ile kosztowała energia wszystkich maszyn wczoraj?", "A przedwczoraj?"
+    r, _, tools = make(cfg, {q1: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "yesterday"}}},
+                             q2: {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "days_ago", "n": 2}}}})
+    _, thread = ask(r, q1)
+    out, _ = ask(r, q2, thread)
+    assert out.status == "ok" and tools.calls[-1]["args"]["device"] == "all"

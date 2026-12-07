@@ -584,7 +584,7 @@ def render(cfg, result, call: dict, *, model: str | None = None, latency_s: floa
 def refusal(reason: str, examples: list[str]) -> Answer:
     """out_of_scope (D4): stała odpowiedź + 3 przykładowe pytania. Polecenia – czat tylko czyta (A4)."""
     if reason == "command":
-        text = "Czat tylko odczytuje dane – nie wykonuje poleceń (nie włącza, nie wyłącza, nie potwierdza alarmów, nie zmienia progów)."
+        text = "Czat tylko odczytuje dane – nie wykonuje poleceń (sterowanie, potwierdzanie alarmów)."
     else:
         text = "Odpowiadam tylko na pytania o dane z zakładu: energia i koszty, stany maszyn, zdarzenia, pompa, jakość danych."
     return Answer(text=text, notes=["Możesz zapytać na przykład: " + "; ".join(f"„{e}”" for e in examples[:3]) + "."])

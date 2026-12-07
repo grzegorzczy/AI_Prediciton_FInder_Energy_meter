@@ -4,7 +4,7 @@
   z config/chat.yaml. Zależy tylko od konfiguracji – bez „teraz” i bez danych z bazy – więc Ollama liczy go raz i trzyma
   w pamięci prefiksu (D1). Ten sam tekst idzie do chmury jako `systemInstruction` (D9: „schemat”).
 * Końcówka (Ollama) = do N wymian wątku (pytanie + wywołanie, bez wyników – D4, zasada 5), urządzenia wykryte w pytaniu
-  po aliasach (podpowiedź, D2), „teraz” ZA historią (pomiar 7.12: historia nie przesuwa wtedy „teraz” w pamięci prefiksu)
+  po aliasach (podpowiedź, D2), jednoznaczny okres z pytania (period_words, k4b), „teraz” ZA historią (pomiar 7.12: historia nie przesuwa wtedy „teraz” w pamięci prefiksu)
   i pytanie. Chmura składa końcówkę sama (llm/cloud.py: cloud_payload) z tych samych wymian, bez podpowiedzi aliasów.
 * Wywołanie w historii jest skrócone (`compact_call`): bez argumentów równych wartości domyślnej i bez pustych – jak
   w przykładach („Omit arguments whose value equals the default”).
@@ -15,7 +15,7 @@ import json
 from datetime import datetime
 from typing import Iterable
 
-from . import catalog
+from . import catalog, period_words
 from .llm.base import Exchange, history_calls, now_text
 
 RULES = """You are the router of a read-only chat about energy and machine data of one production plant.
@@ -92,6 +92,9 @@ def router_suffix(cfg, question: str, history: Iterable[Exchange], now: datetime
     hints = device_hints(cfg, question)
     if hints:
         lines.append(f"Devices named in the question: {', '.join(hints)}")
+    period = period_words.find(question, now.astimezone(cfg.timezone)).decisive
+    if period is not None:                            # k4b: okres rozpoznany przez kod (jednoznaczny) – podpowiedź
+        lines.append(f"Period named in the question: {json.dumps(period, ensure_ascii=False, sort_keys=True)}")
     lines.append(f"Now: {now_text(now)}")
     lines.append(f"Question: {question.strip()}")
     return "\n".join(lines)

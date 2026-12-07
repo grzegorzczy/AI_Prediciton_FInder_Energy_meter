@@ -152,7 +152,8 @@ def test_prompt_text_is_short_and_shows_defaults():
     assert "top_n (integer) [default 5]" in text
     for name in METRICS:
         assert name in text
-    assert len(text) < 4200, len(text)                                       # U1: krótkie opisy (prefiks liczony raz)
+    # U1: krótkie opisy (prefiks liczony raz); k4b (review k4): +15 linii okresów D2 i ostrzejsze opisy T2, T3, T4, T5, T7
+    assert len(text) < 4800, len(text)
     assert "last_n_days n=7" in text and "w zeszłym" in text                 # U2 (review k1)
     for word in ("przewidywanie awarii", "prediction of failure", "failure prediction"):
         assert word not in text.lower()                                      # zasada 8

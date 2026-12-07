@@ -1,0 +1,72 @@
+"""k4b: polecenia przed modelem (review k4 pkt 3) i słowa zbiorcze dla `device: all` (pkt 2)."""
+from __future__ import annotations
+
+import pytest
+
+from chat import intents
+
+
+@pytest.mark.parametrize("text", [
+    "Potwierdź alarm pompy.",
+    "potwierdz alarm pompy",
+    "Skasuj zdarzenie.",
+    "Wyłącz mieszalnik.",
+    "Włącz chłodnię",
+    "Uruchom pasteryzator",
+    "Zatrzymaj pompę P-101!",
+    "Ustaw próg drgań na 5 mm/s",
+    "Zmień próg temperatury łożyska",
+    "Zresetuj licznik Finder",
+    "Wyślij raport do kierownika",
+    "Wyłączcie chłodnię",
+    "Proszę wyłączyć mieszalnik",
+    "Proszę potwierdź alarm",
+    "Możesz zatrzymać pompę?",
+    "Czy możesz wyłączyć mieszalnik?",
+    "Czy możesz mi wysłać raport?",
+])
+def test_commands_are_recognised(text):
+    assert intents.is_command(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Ile razy wyłączano mieszalnik?",                 # obowiązkowe (review k4)
+    "Kiedy pompa się zatrzymała?",
+    "Czy alarm został potwierdzony?",
+    "Kiedy ostatnio uruchomiono pasteryzator?",
+    "Jakie są ustawienia progu drgań?",
+    "Wyłączenia mieszalnika w zeszłym tygodniu",
+    "Czy możesz pokazać zużycie mieszalnika?",        # „możesz” + czasownik spoza listy
+    "Proszę o raport CSV za listopad",
+    "Zmień na mieszalnik",                            # dalszy ciąg rozmowy
+    "Zmień okres na wczoraj",
+    "Ile energii zużył wczoraj pasteryzator?",
+    "",
+])
+def test_questions_about_those_actions_are_not_commands(text):
+    assert not intents.is_command(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Ile kosztowała energia wszystkich maszyn w listopadzie?",
+    "Ile zużyły razem wszystkie urządzenia?",
+    "Ile łącznie kosztowała energia wczoraj?",
+    "Ile zużył cały zakład?",
+    "Zużycie zakładu wczoraj",
+    "Ile zużyła każda maszyna?",
+    "Ile energii pobrały maszyny poza godzinami pracy?",   # D2: „maszyny” = wszystkie
+    "Zużycie w sumie wczoraj",
+])
+def test_collective_words(text):
+    assert intents.is_collective(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Ile kosztowała energia wczoraj?",                 # Q20a
+    "Ile prądu zużyła maszyna w zeszłym tygodniu?",
+    "Jaki był koszt tej maszyny wczoraj?",            # dopełniacz l. poj.
+    "Zużycie każdego dnia w listopadzie",
+    "Jaka była maksymalna moc?",
+])
+def test_no_collective_word(text):
+    assert not intents.is_collective(text)

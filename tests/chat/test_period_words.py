@@ -1,0 +1,136 @@
+"""k4b: słownik okresów w pytaniu (review k4 pkt 1) – rodzaje z D2, odmiana, wielkość liter, środek zdania, niejednoznaczne."""
+from __future__ import annotations
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from chat import catalog, period_words
+
+TZ = ZoneInfo("Europe/Warsaw")
+NOW = datetime(2026, 12, 7, 18, 0, tzinfo=TZ)            # poniedziałek
+
+
+def decisive(text, now=NOW):
+    return period_words.find(text, now).decisive
+
+
+@pytest.mark.parametrize("text, period", [
+    ("Jakie jest teraz napięcie?", {"kind": "now"}),
+    ("Jaki jest stan w tej chwili?", {"kind": "now"}),
+    ("Ile zużył dziś mieszalnik?", {"kind": "today"}),
+    ("Ile zużył dzisiaj mieszalnik?", {"kind": "today"}),
+    ("Jakie było dzisiejsze zużycie?", {"kind": "today"}),
+    ("Ile zużył wczoraj mieszalnik?", {"kind": "yesterday"}),
+    ("Wczorajsze zużycie chłodni", {"kind": "yesterday"}),
+    ("A przedwczoraj?", {"kind": "days_ago", "n": 2}),
+    ("Ile zużyła chłodnia 10 dni temu?", {"kind": "days_ago", "n": 10}),
+    ("Ile zużyła chłodnia trzy dni temu?", {"kind": "days_ago", "n": 3}),
+    ("Ile zużyła chłodnia dwa dni temu?", {"kind": "days_ago", "n": 2}),
+    ("Zużycie w tym tygodniu", {"kind": "this_week"}),
+    ("Zużycie tego tygodnia", {"kind": "this_week"}),
+    ("Zużycie w bieżącym tygodniu", {"kind": "this_week"}),
+    ("Zużycie od poniedziałku", {"kind": "this_week"}),
+    ("Zużycie w zeszłym tygodniu", {"kind": "last_week"}),
+    ("Zużycie w poprzednim tygodniu", {"kind": "last_week"}),
+    ("Zużycie z ubiegłego tygodnia", {"kind": "last_week"}),
+    ("Zużycie w ostatnim tygodniu", {"kind": "last_n_days", "n": 7}),           # U2
+    ("Zużycie przez ostatni tydzień", {"kind": "last_n_days", "n": 7}),
+    ("Zużycie w ostatnim miesiącu", {"kind": "last_n_days", "n": 30}),          # C7
+    ("Zużycie przez ostatni miesiąc", {"kind": "last_n_days", "n": 30}),
+    ("Zużycie w ostatnich 7 dniach", {"kind": "last_n_days", "n": 7}),
+    ("Pokaż zdarzenia z ostatnich 30 dni.", {"kind": "last_n_days", "n": 30}),
+    ("Zużycie za ostatnie siedem dni", {"kind": "last_n_days", "n": 7}),
+    ("Napięcie w ostatnich 24 godzinach", {"kind": "last_n_hours", "n": 24}),
+    ("Napięcie przez ostatnie 6 h", {"kind": "last_n_hours", "n": 6}),
+    ("Napięcie w ostatniej godzinie", {"kind": "last_n_hours", "n": 1}),
+    ("Napięcie z ostatniej doby", {"kind": "last_n_hours", "n": 24}),
+    ("Zużycie w ostatni weekend", {"kind": "last_weekend"}),
+    ("Zużycie w zeszły weekend", {"kind": "last_weekend"}),
+    ("Ile pobrały maszyny w weekend?", {"kind": "last_weekend"}),
+    ("Zużycie w tym miesiącu", {"kind": "this_month"}),
+    ("Zużycie od początku miesiąca", {"kind": "this_month"}),
+    ("Zużycie w zeszłym miesiącu", {"kind": "last_month"}),
+    ("Zużycie z poprzedniego miesiąca", {"kind": "last_month"}),
+    ("Ile kosztowała energia w październiku?", {"kind": "month", "date": "2026-10"}),
+    ("Raport za listopad", {"kind": "month", "date": "2026-11"}),
+    ("Raport za listopad 2025", {"kind": "month", "date": "2025-11"}),
+    ("Koszt w grudniu", {"kind": "month", "date": "2026-12"}),                 # bieżący miesiąc
+    ("Koszt w styczniu", {"kind": "month", "date": "2026-01"}),                # bez roku: ostatni nie w przyszłości
+    ("Koszt w maju 2026", {"kind": "month", "date": "2026-05"}),
+    ("Koszt za 2026-11", {"kind": "month", "date": "2026-11"}),
+    ("Zużycie 5 grudnia", {"kind": "day", "date": "2026-12-05"}),
+    ("Zużycie 20 grudnia", {"kind": "day", "date": "2025-12-20"}),             # 20.12.2026 jeszcze nie było
+    ("Zużycie 3.11", {"kind": "day", "date": "2026-11-03"}),
+    ("Zużycie 3.11.2025", {"kind": "day", "date": "2025-11-03"}),
+    ("Zużycie 2026-11-03", {"kind": "day", "date": "2026-11-03"}),
+    ("Ile zużył pasteryzator od 1 do 5 grudnia?", {"kind": "range", "from": "2026-12-01", "to": "2026-12-05"}),
+    ("Zużycie od 1 listopada do 5 grudnia", {"kind": "range", "from": "2026-11-01", "to": "2026-12-05"}),
+    ("Zużycie od 1.11 do 5.11", {"kind": "range", "from": "2026-11-01", "to": "2026-11-05"}),
+    ("Zużycie od 2026-11-01 do 2026-11-05", {"kind": "range", "from": "2026-11-01", "to": "2026-11-05"}),
+    ("Zużycie od 20 grudnia do 5 stycznia", {"kind": "range", "from": "2025-12-20", "to": "2026-01-05"}),
+])
+def test_each_d2_kind_is_recognised(text, period):
+    assert decisive(text) == period
+
+
+def test_case_diacritics_and_middle_of_sentence():
+    for text in ("WCZORAJ", "Ile wczoraj, o ile pamiętam, zużył mieszalnik?", "ile zuzyl mieszalnik w zeszlym tygodniu",
+                 "W ZESZŁYM TYGODNIU mieszalnik", "Mieszalnik – zużycie (w zeszłym tygodniu)."):
+        assert decisive(text) is not None, text
+    assert decisive("ile w pazdzierniku") == {"kind": "month", "date": "2026-10"}
+
+
+def test_compare_pair_gives_current_period():
+    assert decisive("Porównaj zużycie w tym tygodniu z zeszłym tygodniem") == {"kind": "this_week"}
+    assert decisive("Porównaj zużycie mieszalnika w tym tygodniu z poprzednim.") == {"kind": "this_week"}
+    assert decisive("Dziś w porównaniu z wczoraj") == {"kind": "today"}
+
+
+@pytest.mark.parametrize("text", [
+    "Ile zużył mieszalnik wczoraj rano?",                  # pora dnia
+    "Ile kosztował bieg jałowy mieszalnika w zeszły wtorek?",   # dzień tygodnia
+    "Zużycie wczoraj od 8:00",                              # godzina
+    "Ile zużyjemy w przyszłym miesiącu?",                   # przyszłość
+    "Ile zużyto tydzień temu?",
+    "Zużycie w tym roku",
+    "Zużycie w ostatnim kwartale",
+    "Zużycie od wczoraj",
+    "Zużycie od listopada",
+    "Zużycie w ten weekend",
+    "Zużycie wczoraj i przedwczoraj",                       # dwa różne okresy
+    "Zużycie w październiku i listopadzie",
+    "Ile zużył mieszalnik?",                                # brak okresu
+])
+def test_ambiguous_or_missing_is_not_decided_by_code(text):
+    assert decisive(text) is None
+
+
+def test_ambiguous_question_keeps_hits_for_inspection():
+    found = period_words.find("Ile zużył mieszalnik wczoraj rano?", NOW)
+    assert [h.period for h in found.hits] == [{"kind": "yesterday"}, None] and found.decisive is None
+
+
+def test_words_that_only_look_like_periods():
+    assert decisive("Które maszyny mają najwyższy koszt?") is None             # „mają” ≠ maj
+    assert decisive("Raport CSV za listopad, dzień po dniu") == {"kind": "month", "date": "2026-11"}
+    assert decisive("Zużycie 31.02") is None                                     # nie ma takiej daty
+    assert decisive("Zużycie 0 dni temu") is None
+
+
+def test_year_inference_uses_now():
+    jan = datetime(2027, 1, 3, 9, 0, tzinfo=TZ)
+    assert decisive("Koszt w grudniu", jan) == {"kind": "month", "date": "2026-12"}
+    assert decisive("Zużycie 31 grudnia", jan) == {"kind": "day", "date": "2026-12-31"}
+
+
+def test_every_found_period_passes_catalog_validation():
+    texts = ["dziś", "wczoraj", "przedwczoraj", "5 dni temu", "w tym tygodniu", "w zeszłym tygodniu", "w ostatnim tygodniu",
+             "w ostatnich 24 godzinach", "w ostatni weekend", "w tym miesiącu", "w zeszłym miesiącu", "w październiku",
+             "5 grudnia", "od 1 do 5 grudnia"]
+    for text in texts:
+        p = decisive(text)
+        call = catalog.validate({"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": p}},
+                                {"sim_mieszalnik": catalog.DeviceRef("machine", frozenset({"active_power"}))})
+        assert call["args"]["period"]["kind"] == p["kind"], text

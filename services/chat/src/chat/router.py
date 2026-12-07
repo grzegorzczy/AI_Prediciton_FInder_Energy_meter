@@ -1,14 +1,18 @@
 """Router pytania (D1, D4): model wybiera narzędzie, kod sprawdza, dopytuje, liczy i składa odpowiedź z szablonu.
 
 Przebieg `ask`:
+  0. polecenie (tryb rozkazujący z listy, „proszę / możesz + czasownik” – intents.is_command) → odmowa z szablonu, bez modelu;
   1. katalog odpowiedzi (config: link_answers – L7, L8, L9) – pytanie o wykres / kalendarz → odesłanie do pulpitu, bez modelu;
   2. dostawca dla pytania (select.provider_for: chmura tylko na wyraźne żądanie, nigdy jako zastępstwo – D9);
   3. wybór narzędzia: wywołanie → catalog.validate (urządzenie istnieje i mierzy wielkość). Błędny JSON albo wywołanie spoza
      katalogu → JEDNA ponowna próba z komunikatem walidatora, potem komunikat dla użytkownika. Dotyczy tylko modelu lokalnego:
      w chmurze każde wywołanie to osobne użycie (zasada 5, limit zapytań, czwartkowy test – najwyżej 3), więc bez ponawiania;
   4. out_of_scope → odmowa z 3 przykładami; clarify → pytanie modelu z przyciskami; sql → ścieżka SQL (k5);
-  5. dopytanie przez kod (D4): brak urządzenia / wielkości / okresu, kilka pasujących urządzeń albo urządzenie, którego pytanie nie
-     wymienia (model zgadł) – przyciski z wywołaniem dokończonym przez kod (`choose`, bez ponownego pytania modelu);
+  5. okres z kodu (D1, k4b): jednoznaczne wyrażenie okresu w pytaniu (period_words), a model podał inny zakres albo żaden →
+     rozstrzyga kod; w chat_log tool_args.period_source = "code" i okres modelu;
+     dopytanie przez kod (D4): brak urządzenia / wielkości / okresu, kilka pasujących urządzeń, urządzenie, którego pytanie nie
+     wymienia (model zgadł), albo `all` bez słowa zbiorczego (intents.is_collective) – przyciski z wywołaniem dokończonym przez
+     kod (`choose`, bez ponownego pytania modelu);
   6. narzędzie (runner: rola app_chat, tylko odczyt, limit czasu) → szablon (render.py) → wymiana w wątku → wpis chat_log.
 Wątek (D4): do N wymian w postaci pytanie + wywołanie (Exchange) – wyniku nie ma gdzie zapisać, więc nie trafi do modelu ani
 do chmury (zasada 5). Koniec wątku: „Nowa rozmowa” (reset) albo 30 min bezczynności.
@@ -21,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Callable
 
-from . import catalog, render
+from . import catalog, intents, period_words, periods, render
 from .aliases import normalize
 from .chatlog import ChatLogEntry, attempt_entries
 from .errors import CallError, PeriodError, PeriodTooLong
@@ -61,6 +65,7 @@ class Outcome:
     result: object | None = None                      # ToolResult
     choices: tuple[Choice, ...] = ()
     log: list[ChatLogEntry] = field(default_factory=list)
+    period_from_code: dict | None = None              # {"model_period": …} – okres rozstrzygnął kod (D1, k4b)
 
 
 class Thread:
@@ -128,6 +133,12 @@ class Router:
         entry = ChatLogEntry(session_id, q, self.local.name, "error", self.app_version)
         if not q:
             return self._finish(Outcome("error", q, render.message("Wpisz pytanie.")), entry, t0, error="puste pytanie")
+        if intents.is_command(q):                     # czat tylko czyta (zasada 1) – polecenie nie trafia do modelu
+            call = catalog.validate({"tool": "out_of_scope", "args": {"reason": "command"}}, self.refs)
+            answer = render.refusal("command", list(self.cfg.suggestions))
+            return self._finish(Outcome("refused", q, answer, call=call),
+                                replace(entry, provider="template", tool_or_sql="out_of_scope",
+                                        tool_args={"reason": "command", "source": "code"}), t0)
         link = self.link_answer(q)
         if link is not None:
             answer = render.link_answer(link)
@@ -216,17 +227,38 @@ class Router:
                 return self.sql_handler(self, q, thread, now, entry, reply, t0)
             return self._finish(Outcome("error", q, render.message(SQL_NOT_READY), call=call),
                                 replace(entry, path="sql"), t0, error="ścieżka SQL niedostępna (k5)", reply=reply)
-        return self._complete(q, call, thread, history, now, entry, reply, t0)
+        call, override = self._code_period(q, call, now)
+        out = self._complete(q, call, thread, history, now, entry, reply, t0, override=override)
+        out.period_from_code = override
+        return out
+
+    def _code_period(self, q: str, call: dict, now: datetime) -> tuple[dict, dict | None]:
+        """Okres z kodu (D1): jednoznaczny okres w pytaniu wygrywa z okresem modelu o innym zakresie (albo z jego brakiem).
+        „Teraz” zostaje podpowiedzią; zdarzenia „otwarte teraz” nie mają okresu."""
+        tool = catalog.TOOL_BY_NAME[call["tool"]]
+        if tool.param("period") is None or (call["tool"] == "events" and call["args"].get("open_only")):
+            return call, None
+        code = period_words.find(q, now.astimezone(self.cfg.timezone)).decisive
+        if code is None or code["kind"] == "now":
+            return call, None
+        mine = call["args"].get("period")
+        if mine is not None and _same_range(mine, code, now, self.cfg.timezone):
+            return call, None
+        try:
+            return catalog.validate(_with(call, period=code), self.refs), {"model_period": mine}
+        except CallError:
+            return call, None
 
     # --- dopytanie przez kod i wykonanie --------------------------------------------------------------------------------------
 
-    def _complete(self, q, call, thread, history, now, entry, reply, t0, chosen: bool = False) -> Outcome:
+    def _complete(self, q, call, thread, history, now, entry, reply, t0, chosen: bool = False,
+                  override: dict | None = None) -> Outcome:
         # chosen: wywołanie z przycisku – urządzenie wybrał człowiek, więc bez kontroli „czy pytanie je wymienia”
         ask = (None if chosen else self._device_question(q, call, history)) or self._missing_question(call)
         if ask is not None:
             text, choices = ask
             return self._finish(Outcome("clarify", q, render.message(text), call=call, choices=choices),
-                                replace(entry, tool_or_sql=call["tool"], tool_args=compact_call(call)["args"]), t0, reply=reply)
+                                replace(entry, tool_or_sql=call["tool"], tool_args=_log_args(call, override)), t0, reply=reply)
         try:
             result = self.runner(call, now)
         except PeriodTooLong as exc:
@@ -249,7 +281,7 @@ class Router:
         thread.add(q, call, now)
         period = result.period or {}
         frm, to = period.get("from"), period.get("to")
-        entry = replace(entry, path="tool", tool_or_sql=call["tool"], tool_args=compact_call(call)["args"],
+        entry = replace(entry, path="tool", tool_or_sql=call["tool"], tool_args=_log_args(call, override),
                         period_from=datetime.fromisoformat(frm) if frm else None,
                         period_to=datetime.fromisoformat(to) if to else None, result_rows=len(result.rows),
                         confidence="high")
@@ -274,7 +306,10 @@ class Router:
         if dev == "all":
             if named and not all_named:
                 return ("Pytanie wymienia konkretne urządzenie – którego dotyczy?", self._device_choices(call, named + ["all"]))
-            return None
+            # „wszystkie” tylko przy słowie zbiorczym (review k4 pkt 2) albo w dalszym ciągu wątku o wszystkich
+            if all_named or intents.is_collective(q) or (not named and prev == "all"):
+                return None
+            return ("Których urządzeń dotyczy pytanie?", self._device_choices(call, candidates))
         if dev in named and len([d for d in named if d in candidates]) > 1:
             return ("Pytanie pasuje do kilku urządzeń – którego dotyczy?",
                     self._device_choices(call, [d for d in named if d in candidates]))
@@ -348,6 +383,22 @@ def _with(call: dict, **args) -> dict:
     c = compact_call(call)
     c["args"].update(args)
     return c
+
+
+def _log_args(call: dict, override: dict | None) -> dict:
+    """tool_args do chat_log; przy okresie z kodu – źródło i okres, który podał model (D1)."""
+    args = compact_call(call)["args"]
+    if override is not None:
+        args = {**args, "period_source": "code", "model_period": override["model_period"]}
+    return args
+
+
+def _same_range(a: dict, b: dict, now: datetime, tz) -> bool:
+    try:
+        ra, rb = periods.resolve(a, now, tz), periods.resolve(b, now, tz)
+    except Exception:                                 # noqa: BLE001 – okres modelu nie do policzenia = inny
+        return False
+    return (ra.start, ra.end) == (rb.start, rb.end)
 
 
 def _add(a, b):
