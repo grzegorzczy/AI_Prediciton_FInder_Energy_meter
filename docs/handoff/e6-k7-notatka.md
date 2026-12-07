@@ -101,6 +101,17 @@ oba warianty na atrapie; zmiana po 400 tylko za zgodą Grzegorza. 3. `LLMReply` 
 
 Każda poprawka ma test (`test_cloud_quota.py`, rozdz. „poprawki po reviewer k7”, `test_no_egress.py`, `test_chat_config.py`).
 
+## Odpowiedzi Grzegorza do uwag reviewera (7.12) – wymagania dla następnych kroków
+
+Zapisane też w rozdz. 3 `e6-k0-plan.md` (k4, k5, k6):
+
+- **k6 – jeden proces:** `--workers 1` w `Dockerfile`, odmowa startu przy > 1 workerze, test polecenia startowego obrazu.
+- **k4 – historia bez wyników:** element historii = typ {pytanie, wywołanie narzędzia} bez pola na wynik (`Exchange`); test: po odpowiedzi
+  z liczbami następne pytanie w trybie chmury nie zawiera tych liczb w `cloud_payload`.
+- **k5 – opis widoków tylko z metadanych:** nazwy kolumn i `COMMENT`, nigdy zapytania o dane; test: dwie bazy z różnymi danymi →
+  identyczny tekst opisu.
+- **Scalenie k7 do `main`:** po pytest z bazą na `aip-test`, budowie obrazu `chat` i krótkim raporcie k7 → review.
+
 ## Co uruchomione (stan 7.12, po poprawkach)
 
 - `tests/chat` bez bazy (`-m "not perf"`, bez `test_tools_db.py`) w kontenerze `aip-pytest:local` z `--network none` na IPC
