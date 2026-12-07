@@ -1,0 +1,225 @@
+"""Dostawca chmurowy: Gemini przez Google AI Studio, REST `generateContent` (O1, decyzja 5.12; D9; zasady twarde 5 i 6).
+
+Granice (testy: tests/chat/test_cloud.py, test_no_egress.py):
+  * cloud.enabled: false → obiektu nie da się utworzyć (CloudDisabled), a gdyby jednak istniał – `_post` sprawdza flagę jeszcze raz
+    przed otwarciem połączenia. Import modułu nie otwiera żadnego gniazda.
+  * Co wychodzi (zasada 5): `cloud_payload` to JEDYNE miejsce, które składa treść żądania – pytanie, schemat (katalog z listą
+    urządzeń albo opis widoków chat_*), historia w postaci pytanie/wywołanie, „teraz”. Wyników narzędzi i liczb z bazy nie ma
+    w argumentach tej funkcji, więc nie mogą trafić do ładunku. Wysyłane bajty = `payload_bytes(cloud_payload)`; ten sam słownik
+    trafia do chat_log.cloud_payload (LLMReply / ProviderError.cloud_payload).
+  * Klucz (zasada 6): wyłącznie ze zmiennej środowiska o nazwie z cloud.api_key_env. Idzie w nagłówku `x-goog-api-key` (nie
+    w adresie), nie ma go w ładunku, w repr ani w komunikatach błędów. Przekierowania HTTP wyłączone – nagłówek z kluczem
+    nie pójdzie pod inny adres.
+  * Adres: tylko https://generativelanguage.googleapis.com; dla testów także http na adresie IP pętli zwrotnej (atrapa).
+    W config/chat.yaml nie ma pola adresu – produkcja zawsze idzie do Google AI Studio.
+  * HTTP 429 (darmowy limit) → QuotaExceeded z komunikatem po polsku. Jedno żądanie na pytanie: bez ponawiania, bez przełączania
+    na model lokalny ani na inny tryb. Każdy błąd przenosi `cloud_payload` – próba wysłania też trafia do chat_log.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from typing import Any, Callable, Iterable, Mapping
+
+from .. import catalog
+from .base import (CloudDisabled, Exchange, LLMProvider, LLMReply, ProviderError, ProviderNotAvailable, QuotaExceeded,
+                   history_calls, now_text)
+
+PROVIDER = "gemini"
+GOOGLE_AI_STUDIO = "https://generativelanguage.googleapis.com/v1beta"
+GOOGLE_HOST = "generativelanguage.googleapis.com"
+MAX_RESPONSE_BYTES = 1 << 20
+DEFAULT_TIMEOUT_S = 30.0
+_MODEL = re.compile(r"^[a-z0-9][a-z0-9.\-]{0,63}$")             # nazwa modelu idzie do ścieżki adresu
+SQL_SCHEMA = {"type": "object", "properties": {"sql": {"type": "string"}}, "required": ["sql"]}
+SQL_INSTRUCTION = ("You write exactly one PostgreSQL SELECT statement for a question about plant data (Polish questions). "
+                   "Use only the views described below. No comments, no semicolon. "
+                   'Answer only with JSON {"sql": "<statement>"}.')
+
+Opener = Callable[[urllib.request.Request, float], Any]
+
+
+def check_base_url(url: str) -> str:
+    """Dozwolony adres API: Google AI Studio po https albo atrapa na adresie pętli zwrotnej (testy). Inny → ValueError."""
+    if not isinstance(url, str):
+        raise ValueError("adres API: oczekiwany tekst")
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme == "https" and host == GOOGLE_HOST and parts.port in (None, 443) and not parts.username:
+        return url.rstrip("/")
+    if parts.scheme in ("http", "https") and not parts.username:
+        try:                                                      # tylko adres IP pętli – nazwa (np. localhost) nie
+            loopback = ipaddress.ip_address(host).is_loopback     # przejdzie przez DNS ani plik hosts
+        except ValueError:
+            loopback = False
+        if loopback:
+            return url.rstrip("/")
+    raise ValueError(f"adres API {url!r} niedozwolony – tylko Google AI Studio ({GOOGLE_AI_STUDIO})")
+
+
+def cloud_payload(question: str, schema_text: str, history: Iterable[Exchange], now: datetime,
+                  response_schema: dict) -> dict:
+    """Jedyne miejsce składające treść żądania do chmury (zasada 5, D9). Wejście: pytanie, schemat (tekst konfiguracji, bez danych),
+    historia pytanie/wywołanie (D4), „teraz”, schemat odpowiedzi JSON. Wynik = ciało żądania generateContent, zapisywane
+    w chat_log.cloud_payload. Funkcja czysta: te same dane → ta sama treść (podgląd przed wysłaniem = to, co wyjdzie)."""
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("pytanie: oczekiwany niepusty tekst")
+    if not isinstance(schema_text, str) or not schema_text.strip():
+        raise ValueError("schemat: oczekiwany niepusty tekst")
+    contents = []
+    for q, call in history_calls(history):
+        contents.append({"role": "user", "parts": [{"text": q}]})
+        contents.append({"role": "model", "parts": [{"text": json.dumps(call, ensure_ascii=False, sort_keys=True)}]})
+    contents.append({"role": "user", "parts": [{"text": f"Now: {now_text(now)}\nQuestion: {question.strip()}"}]})
+    return {"systemInstruction": {"parts": [{"text": schema_text}]},
+            "contents": contents,
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
+                                 "responseJsonSchema": response_schema}}
+
+
+def payload_bytes(payload: dict) -> bytes:
+    """Ciało żądania HTTP – dokładnie ten słownik, który trafia do chat_log.cloud_payload."""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):   # noqa: D401 – przekierowanie = błąd HTTP 3xx
+        return None
+
+
+def _default_opener(request: urllib.request.Request, timeout: float):
+    return urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout)
+
+
+class GeminiProvider(LLMProvider):
+    """Gemini (Google AI Studio). cloud – sekcja cloud z config/chat.yaml (po config._cloud); tool_schema – stały prefiks
+    wyboru narzędzia (base.tool_schema_text, od k4 – prefiks routera). env – środowisko procesu (domyślnie os.environ);
+    base_url i opener tylko dla testów (atrapa HTTP)."""
+
+    name = PROVIDER
+    is_cloud = True
+
+    def __init__(self, cloud: Mapping, tool_schema: str, *, env: Mapping[str, str] | None = None,
+                 base_url: str = GOOGLE_AI_STUDIO, opener: Opener | None = None, timeout_s: float = DEFAULT_TIMEOUT_S,
+                 strict_schema: bool = False):
+        if not isinstance(cloud, Mapping) or cloud.get("enabled") is not True:
+            raise CloudDisabled("Model w chmurze jest wyłączony (config/chat.yaml: cloud.enabled: false).")
+        if cloud.get("provider") != PROVIDER:
+            raise ProviderNotAvailable(f"cloud.provider: obsługiwany tylko {PROVIDER} (O1).")
+        model = cloud.get("model")
+        if not isinstance(model, str) or not _MODEL.match(model):
+            raise ProviderNotAvailable("cloud.model: brak albo niepoprawna nazwa modelu Gemini w config/chat.yaml.")
+        env_name = cloud.get("api_key_env")
+        if not isinstance(env_name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", env_name):
+            raise ProviderNotAvailable("cloud.api_key_env: oczekiwana nazwa zmiennej środowiska.")
+        key = (os.environ if env is None else env).get(env_name) or ""
+        if not key.strip():
+            raise ProviderNotAvailable(f"Brak klucza API modelu w chmurze: zmienna {env_name} nie jest ustawiona w .env.")
+        if not isinstance(tool_schema, str) or not tool_schema.strip():
+            raise ValueError("tool_schema: oczekiwany niepusty tekst")
+        self.model = model
+        self._enabled = True
+        self._key = key.strip()
+        self._url = f"{check_base_url(base_url)}/models/{model}:generateContent"
+        self._opener = opener or _default_opener
+        self._timeout = float(timeout_s)
+        self._tool_schema = tool_schema
+        self._tool_response = catalog.response_schema(strict=strict_schema)
+
+    def __repr__(self) -> str:                                           # bez klucza
+        return f"GeminiProvider(model={self.model!r}, url={self._url!r})"
+
+    # --- podgląd treści (D9: przed wysłaniem) – bez sieci --------------------------------------------------------------------
+
+    def preview_choose_tool(self, question: str, history: Iterable[Exchange], now: datetime) -> dict:
+        return cloud_payload(question, self._tool_schema, history, now, self._tool_response)
+
+    def preview_write_sql(self, question: str, schema_text: str, now: datetime) -> dict:
+        return cloud_payload(question, f"{SQL_INSTRUCTION}\n{schema_text}", (), now, SQL_SCHEMA)
+
+    # --- LLMProvider ----------------------------------------------------------------------------------------------------------
+
+    def choose_tool(self, question: str, history: Iterable[Exchange], now: datetime) -> LLMReply:
+        payload = self.preview_choose_tool(question, history, now)
+        data, usage = self._post(payload)
+        if not isinstance(data, dict):
+            raise ProviderError("Model w chmurze zwrócił odpowiedź w niewłaściwej postaci.", cloud_payload=payload)
+        return LLMReply(data, PROVIDER, self.model, payload, *usage)
+
+    def write_sql(self, question: str, schema_text: str, now: datetime) -> LLMReply:
+        payload = self.preview_write_sql(question, schema_text, now)
+        data, usage = self._post(payload)
+        if not isinstance(data, dict) or not isinstance(data.get("sql"), str):
+            raise ProviderError("Model w chmurze nie zwrócił zapytania SQL.", cloud_payload=payload)
+        return LLMReply(data["sql"], PROVIDER, self.model, payload, *usage)
+
+    # --- HTTP: jedno żądanie, bez ponawiania ----------------------------------------------------------------------------------
+
+    def _post(self, payload: dict) -> tuple[Any, tuple[int | None, int | None]]:
+        if not self._enabled:                                            # druga linia: nic nie wychodzi bez włączonej chmury
+            raise CloudDisabled("Model w chmurze jest wyłączony.")
+        request = urllib.request.Request(self._url, data=payload_bytes(payload), method="POST",
+                                         headers={"Content-Type": "application/json; charset=utf-8",
+                                                  "x-goog-api-key": self._key})
+        try:
+            with self._opener(request, self._timeout) as resp:
+                raw = resp.read(MAX_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise _http_error(exc.code, exc.headers, payload) from None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise ProviderError("Brak połączenia z modelem w chmurze (Gemini). Pytanie nie zostało przetworzone.",
+                                cloud_payload=payload) from None
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ProviderError("Odpowiedź modelu w chmurze jest zbyt duża.", cloud_payload=payload)
+        return _parse(raw, payload)
+
+
+def _http_error(code: int, headers: Any, payload: dict) -> ProviderError:
+    if code == 429:
+        retry = (headers.get("Retry-After") if headers is not None else None) or ""
+        wait = f" Spróbuj ponownie za ok. {int(retry)} s." if retry.strip().isdigit() else " Spróbuj ponownie później."
+        return QuotaExceeded("Przekroczony darmowy limit zapytań modelu w chmurze (Gemini, HTTP 429). Pytanie nie zostało "
+                             f"przetworzone.{wait} Możesz też wyłączyć przełącznik chmury i zapytać model lokalny.",
+                             cloud_payload=payload)
+    if code in (401, 403):
+        return ProviderError(f"Klucz API modelu w chmurze został odrzucony (HTTP {code}) – sprawdź klucz w .env.",
+                             cloud_payload=payload)
+    if 300 <= code < 400:
+        return ProviderError(f"Usługa chmurowa zwróciła przekierowanie (HTTP {code}) – nie wysyłam pod inny adres.",
+                             cloud_payload=payload)
+    if code >= 500:
+        return ProviderError(f"Usługa chmurowa jest chwilowo niedostępna (HTTP {code}).", cloud_payload=payload)
+    return ProviderError(f"Model w chmurze odrzucił zapytanie (HTTP {code}).", cloud_payload=payload)
+
+
+def _int_or_none(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _parse(raw: bytes, payload: dict) -> tuple[Any, tuple[int | None, int | None]]:
+    """Odpowiedź generateContent: candidates[0].content.parts[].text = JSON wg schematu; usageMetadata – tokeny."""
+    bad = ProviderError("Model w chmurze zwrócił odpowiedź, której nie da się odczytać.", cloud_payload=payload)
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise bad from None
+    if not isinstance(body, dict):
+        raise bad
+    feedback = body.get("promptFeedback")
+    if isinstance(feedback, dict) and feedback.get("blockReason"):
+        raise ProviderError("Model w chmurze odmówił odpowiedzi na to pytanie.", cloud_payload=payload)
+    try:
+        parts = body["candidates"][0]["content"]["parts"]
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
+        data = json.loads(text)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise bad from None
+    usage = body.get("usageMetadata") if isinstance(body.get("usageMetadata"), dict) else {}
+    return data, (_int_or_none(usage.get("promptTokenCount")), _int_or_none(usage.get("candidatesTokenCount")))
