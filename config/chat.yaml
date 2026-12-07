@@ -101,3 +101,33 @@ examples:
     call: {tool: measurement_stats, args: {metric: active_power, agg: avg, period: {kind: yesterday}}}
   - question: "Ustaw próg drgań pompy na 6 mm/s."
     call: {tool: out_of_scope, args: {reason: command}}
+
+# Katalog odpowiedzi z odesłaniem do pulpitu (k4): pytania o rzeczy, które pokazuje wykres, a nie liczba z narzędzia –
+# L7 (histogram napięcia, review k0), L8 („wiersze na minutę”, U2 z review k3), L9 (cały kalendarz dni wolnych, bez T12).
+# Rozpoznanie po słowach przed modelem (bez wywołania modelu); wzorce jak aliasy: '*' = początek słowa, bez polskich znaków też.
+# dashboard – uid pulpitu z grafana/generate.py (test pilnuje, że istnieje); adres Grafany dopisuje okno czatu (k6).
+link_answers:
+  - id: L7
+    patterns: ["histogram*", "rozkład* napięci*"]
+    dashboard: aip-jakosc
+    dashboard_title: "Jakość energii"
+    text: "Rozkład (histogram) napięcia to wykres – pokazuje go pulpit „Jakość energii” w Grafanie. W czacie podam minimum, średnią i maksimum napięcia albo czas poza pasmem."
+  - id: L8
+    patterns: ["wiersz* na minut*", "ile wierszy", "liczb* wierszy"]
+    dashboard: aip-diagnostyka
+    dashboard_title: "Stan i diagnostyka"
+    text: "Liczbę wierszy na minutę (ile próbek trafia do bazy) pokazuje pulpit „Stan i diagnostyka” w Grafanie. W czacie podam przerwy w danych i błędy licznika za wybrany okres."
+  - id: L9
+    patterns: ["kalendarz* dni woln*", "kalendarz* świąt", "list* dni woln*", "list* świąt", "jakie są dni woln*", "które dni są woln*"]
+    dashboard: aip-koszty
+    dashboard_title: "Koszty i stany"
+    text: "Kalendarz dni wolnych i świąt (typ dnia do kosztów i stanów) pokazuje pulpit „Koszty i stany” w Grafanie. W czacie podam typ dnia przy zużyciu za konkretny okres."
+
+# Przykładowe pytania (D4, D10): przyciski w oknie czatu (k6); odmowa pokazuje pierwsze trzy.
+suggestions:
+  - "Ile energii zużyły wczoraj wszystkie maszyny i ile to kosztowało?"
+  - "Jaki jest teraz stan maszyn?"
+  - "Jaki jest stan techniczny pompy?"
+  - "Jakie alarmy są otwarte?"
+  - "Która maszyna kosztowała najwięcej w tym miesiącu?"
+  - "Czy dziś były przerwy w danych?"

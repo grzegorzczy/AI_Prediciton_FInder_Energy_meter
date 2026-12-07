@@ -16,7 +16,8 @@ from typing import Any
 
 from .llm.base import LLMReply, ProviderError
 
-LOCAL_PROVIDERS = frozenset({"ollama", "fake"})       # fake – atrapa modelu (k4, testy i aip-test)
+LOCAL_PROVIDERS = frozenset({"ollama", "fake", "template"})   # fake – atrapa modelu (k4); template – odpowiedź bez modelu
+#                                                              (katalog odpowiedzi, dokończenie dopytania przyciskiem – k4)
 STATUSES = ("ok", "clarify", "refused", "error", "timeout")
 PATHS = (None, "tool", "sql")
 CONFIDENCES = (None, "high", "medium")

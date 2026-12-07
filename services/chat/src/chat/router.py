@@ -1,0 +1,360 @@
+"""Router pytania (D1, D4): model wybiera narzędzie, kod sprawdza, dopytuje, liczy i składa odpowiedź z szablonu.
+
+Przebieg `ask`:
+  1. katalog odpowiedzi (config: link_answers – L7, L8, L9) – pytanie o wykres / kalendarz → odesłanie do pulpitu, bez modelu;
+  2. dostawca dla pytania (select.provider_for: chmura tylko na wyraźne żądanie, nigdy jako zastępstwo – D9);
+  3. wybór narzędzia: wywołanie → catalog.validate (urządzenie istnieje i mierzy wielkość). Błędny JSON albo wywołanie spoza
+     katalogu → JEDNA ponowna próba z komunikatem walidatora, potem komunikat dla użytkownika. Dotyczy tylko modelu lokalnego:
+     w chmurze każde wywołanie to osobne użycie (zasada 5, limit zapytań, czwartkowy test – najwyżej 3), więc bez ponawiania;
+  4. out_of_scope → odmowa z 3 przykładami; clarify → pytanie modelu z przyciskami; sql → ścieżka SQL (k5);
+  5. dopytanie przez kod (D4): brak urządzenia / wielkości / okresu, kilka pasujących urządzeń albo urządzenie, którego pytanie nie
+     wymienia (model zgadł) – przyciski z wywołaniem dokończonym przez kod (`choose`, bez ponownego pytania modelu);
+  6. narzędzie (runner: rola app_chat, tylko odczyt, limit czasu) → szablon (render.py) → wymiana w wątku → wpis chat_log.
+Wątek (D4): do N wymian w postaci pytanie + wywołanie (Exchange) – wyniku nie ma gdzie zapisać, więc nie trafi do modelu ani
+do chmury (zasada 5). Koniec wątku: „Nowa rozmowa” (reset) albo 30 min bezczynności.
+Router nie zapisuje chat_log sam – zwraca wpisy (Outcome.log); zapis robi usługa (k6) rolą app_chat_log.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import Callable
+
+from . import catalog, render
+from .aliases import normalize
+from .chatlog import ChatLogEntry, attempt_entries
+from .errors import CallError, PeriodError, PeriodTooLong
+from .llm import select
+from .llm.base import Exchange, InvalidModelOutput, LLMProvider, LLMReply, ProviderError
+from .llm.cloud_choice import AUTO
+from .prompt import compact_call
+
+Runner = Callable[[dict, datetime], object]          # (wywołanie po validate, „teraz”) → ToolResult
+RETRY_NOTE = "(Your previous answer was rejected: {error}. Answer again with one valid call from the catalog.)"
+ENERGY_TOOLS = ("energy_summary", "idle_off_hours")
+PERIOD_CHOICES = (("dziś", {"kind": "today"}), ("wczoraj", {"kind": "yesterday"}), ("ten tydzień", {"kind": "this_week"}),
+                  ("zeszły tydzień", {"kind": "last_week"}), ("ten miesiąc", {"kind": "this_month"}),
+                  ("zeszły miesiąc", {"kind": "last_month"}))
+SHORT_PERIOD_CHOICES = (("ostatnie 7 dni", {"kind": "last_n_days", "n": 7}), ("ten miesiąc", {"kind": "this_month"}),
+                        ("zeszły miesiąc", {"kind": "last_month"}))
+NOT_UNDERSTOOD = "Nie udało się dopasować pytania do żadnego narzędzia. Spróbuj zapytać inaczej."
+SQL_NOT_READY = ("Na to pytanie nie ma gotowego narzędzia, a ścieżka zapytań SQL nie jest jeszcze włączona. "
+                 "Spróbuj zapytać o zużycie, koszty, stany, zdarzenia albo pompę.")
+
+
+@dataclass(frozen=True)
+class Choice:
+    """Przycisk dopytania. call – wywołanie dokończone przez kod (Router.choose, bez modelu); question – nowe pytanie
+    (dopytanie od modelu: pytanie użytkownika z dopowiedzeniem, wysyłane zwykłym ask)."""
+    label: str
+    call: dict | None = None
+    question: str | None = None
+
+
+@dataclass
+class Outcome:
+    status: str                                       # chat_log.status: ok | clarify | refused | error | timeout
+    question: str
+    answer: render.Answer
+    call: dict | None = None                          # wywołanie po validate (ok i dopytanie przez kod)
+    result: object | None = None                      # ToolResult
+    choices: tuple[Choice, ...] = ()
+    log: list[ChatLogEntry] = field(default_factory=list)
+
+
+class Thread:
+    """Wątek rozmowy (D4): ostatnie wymiany pytanie + wywołanie (skrócone), bez wyników."""
+
+    def __init__(self, max_exchanges: int, idle_timeout_min: int):
+        self.max_exchanges = int(max_exchanges)
+        self.idle_timeout = timedelta(minutes=int(idle_timeout_min))
+        self.exchanges: list[Exchange] = []
+        self.last_at: datetime | None = None
+
+    def reset(self) -> None:
+        self.exchanges.clear()
+        self.last_at = None
+
+    def history(self, now: datetime) -> tuple[Exchange, ...]:
+        if self.last_at is not None and now - self.last_at > self.idle_timeout:
+            self.reset()                              # 30 min bezczynności = nowa rozmowa
+        return tuple(self.exchanges[-self.max_exchanges:])
+
+    def add(self, question: str, call: dict, now: datetime) -> None:
+        self.exchanges.append(Exchange(question, compact_call(call)))
+        del self.exchanges[:-self.max_exchanges]
+        self.last_at = now
+
+    def last_call(self, now: datetime) -> dict | None:
+        h = self.history(now)
+        return h[-1].call if h else None
+
+
+def model_text(reply_or_provider) -> str:
+    provider = getattr(reply_or_provider, "provider", None) or getattr(reply_or_provider, "name", "")
+    model = getattr(reply_or_provider, "model", None)
+    if provider == "fake":
+        return "atrapa modelu (test)"
+    if provider == "ollama":
+        return f"model lokalny {model}"
+    if provider == "template":
+        return "bez modelu (szablon)"
+    return f"model w chmurze: {provider} ({model})"
+
+
+class Router:
+    def __init__(self, cfg, local: LLMProvider, runner: Runner, *, cloud_factory: select.CloudFactory | None = None,
+                 app_version: str = "dev", clock: Callable[[], float] = time.monotonic,
+                 sql_handler: Callable[..., "Outcome"] | None = None):
+        self.cfg = cfg
+        self.local = local
+        self.runner = runner
+        self.cloud_factory = cloud_factory or _no_cloud
+        self.app_version = app_version
+        self.clock = clock
+        self.sql_handler = sql_handler
+        self.refs = cfg.device_refs()
+
+    def new_thread(self) -> Thread:
+        return Thread(self.cfg.thread.get("max_exchanges") or 6, self.cfg.thread["idle_timeout_min"])
+
+    # --- pytanie --------------------------------------------------------------------------------------------------------------
+
+    def ask(self, question: str, thread: Thread, now: datetime, *, session_id: str, use_cloud: bool = False,
+            cloud_choice: str = AUTO) -> Outcome:
+        t0 = self.clock()
+        q = question.strip() if isinstance(question, str) else ""
+        entry = ChatLogEntry(session_id, q, self.local.name, "error", self.app_version)
+        if not q:
+            return self._finish(Outcome("error", q, render.message("Wpisz pytanie.")), entry, t0, error="puste pytanie")
+        link = self.link_answer(q)
+        if link is not None:
+            answer = render.link_answer(link)
+            out = Outcome("ok", q, answer)
+            return self._finish(out, replace(entry, provider="template", path="tool", tool_or_sql=f"link_answer:{link['id']}",
+                                             confidence="high"), t0)
+        history = thread.history(now)
+        try:
+            provider = select.provider_for(self.cfg.cloud, use_cloud, self.local, self.cloud_factory, cloud_choice)
+        except ProviderError as exc:
+            return self._finish(Outcome("error", q, render.message(str(exc))), entry, t0, error=str(exc))
+        entry = replace(entry, provider=provider.name, model=getattr(provider, "model", None))
+        try:
+            reply, call, error = self._choose(provider, q, history, now)
+        except ProviderError as exc:
+            out = Outcome("error", q, render.message(str(exc)))
+            out.log = attempt_entries(entry, exc.earlier_attempts)
+            return self._finish(out, entry.with_provider_error(exc, provider.name, exc.model or entry.model), t0)
+        entry = entry.with_reply(reply)
+        earlier = attempt_entries(entry, reply.earlier_attempts)
+        if call is None:
+            out = Outcome("error", q, render.message(NOT_UNDERSTOOD, ["Możesz zapytać na przykład: " + "; ".join(
+                f"„{e}”" for e in self.cfg.suggestions[:3]) + "."]))
+            out.log = earlier
+            return self._finish(out, entry, t0, error=f"wywołanie odrzucone: {error}")
+        out = self._dispatch(q, call, thread, history, now, entry, reply, t0)
+        out.log = earlier + out.log
+        return out
+
+    def choose(self, choice: Choice, question: str, thread: Thread, now: datetime, *, session_id: str) -> Outcome:
+        """Przycisk dopytania z wywołaniem dokończonym przez kod (D4): bez ponownego pytania modelu."""
+        if choice.call is None:
+            raise ValueError("ten przycisk wysyła nowe pytanie (Router.ask), nie dokończone wywołanie")
+        t0 = self.clock()
+        q = question.strip()
+        entry = ChatLogEntry(session_id, q, "template", "error", self.app_version)
+        try:
+            call = catalog.validate(choice.call, self.refs)
+        except CallError as exc:
+            return self._finish(Outcome("error", q, render.message(NOT_UNDERSTOOD)), entry, t0, error=str(exc))
+        reply = LLMReply(choice.call, "template", None)
+        return self._complete(q, call, thread, thread.history(now), now, entry, reply, t0, chosen=True)
+
+    # --- wybór narzędzia ------------------------------------------------------------------------------------------------------
+
+    def _choose(self, provider: LLMProvider, q: str, history, now: datetime):
+        """Wywołanie modelu i walidacja. Zwraca (reply, call | None, błąd). Model lokalny – najwyżej 2 próby."""
+        attempts = 1 if provider.is_cloud else 2
+        note: str | None = None
+        reply: LLMReply | None = None
+        prompt_tokens = output_tokens = None
+        for _ in range(attempts):
+            text = q if note is None else f"{q}\n{RETRY_NOTE.format(error=note)}"
+            try:
+                reply = provider.choose_tool(text, history, now)
+            except InvalidModelOutput as exc:
+                if provider.is_cloud or reply is not None or note is not None:
+                    raise
+                note = str(exc)
+                continue
+            prompt_tokens = _add(prompt_tokens, reply.prompt_tokens)
+            output_tokens = _add(output_tokens, reply.output_tokens)
+            reply = replace(reply, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
+            try:
+                return reply, catalog.validate(reply.value, self.refs), None
+            except CallError as exc:
+                note = str(exc)
+        if reply is None:                             # dwa razy nieczytelny JSON
+            raise InvalidModelOutput("Model dwa razy zwrócił odpowiedź, której nie da się odczytać. Spróbuj zapytać inaczej.",
+                                     model=getattr(provider, "model", None))
+        return reply, None, note
+
+    def _dispatch(self, q, call, thread, history, now, entry, reply, t0) -> Outcome:
+        tool = call["tool"]
+        if tool == "out_of_scope":
+            answer = render.refusal(call["args"]["reason"], list(self.cfg.suggestions))
+            return self._finish(Outcome("refused", q, answer, call=call), replace(entry, tool_or_sql=tool,
+                                tool_args=compact_call(call)["args"]), t0, reply=reply)
+        if tool == "clarify":
+            options = call["args"]["options"] or ()
+            choices = tuple(Choice(str(o), question=f"{q} – {o}") for o in options)
+            out = Outcome("clarify", q, render.message(call["args"]["question"]), call=call, choices=choices)
+            return self._finish(out, replace(entry, tool_or_sql=tool), t0, reply=reply)
+        if tool == "sql":
+            if self.sql_handler is not None:
+                return self.sql_handler(self, q, thread, now, entry, reply, t0)
+            return self._finish(Outcome("error", q, render.message(SQL_NOT_READY), call=call),
+                                replace(entry, path="sql"), t0, error="ścieżka SQL niedostępna (k5)", reply=reply)
+        return self._complete(q, call, thread, history, now, entry, reply, t0)
+
+    # --- dopytanie przez kod i wykonanie --------------------------------------------------------------------------------------
+
+    def _complete(self, q, call, thread, history, now, entry, reply, t0, chosen: bool = False) -> Outcome:
+        # chosen: wywołanie z przycisku – urządzenie wybrał człowiek, więc bez kontroli „czy pytanie je wymienia”
+        ask = (None if chosen else self._device_question(q, call, history)) or self._missing_question(call)
+        if ask is not None:
+            text, choices = ask
+            return self._finish(Outcome("clarify", q, render.message(text), call=call, choices=choices),
+                                replace(entry, tool_or_sql=call["tool"], tool_args=compact_call(call)["args"]), t0, reply=reply)
+        try:
+            result = self.runner(call, now)
+        except PeriodTooLong as exc:
+            choices = tuple(Choice(label, call=_with(call, period=p)) for label, p in SHORT_PERIOD_CHOICES
+                            if catalog.TOOL_BY_NAME[call["tool"]].param("period"))
+            return self._finish(Outcome("clarify", q, render.message(f"Okres jest za długi: {exc}."), call=call,
+                                        choices=choices), replace(entry, tool_or_sql=call["tool"]), t0, reply=reply)
+        except PeriodError as exc:
+            return self._finish(Outcome("error", q, render.message(f"Nie da się policzyć okresu: {exc}."), call=call),
+                                replace(entry, tool_or_sql=call["tool"]), t0, error=str(exc), reply=reply)
+        except Exception as exc:                      # noqa: BLE001 – ToolError, limit czasu bazy, inne błędy narzędzia
+            timeout = type(exc).__name__ == "QueryCanceled"
+            text = ("Zapytanie trwało zbyt długo (limit czasu) – spróbuj krótszego okresu." if timeout
+                    else f"Nie udało się policzyć odpowiedzi: {exc}" if type(exc).__name__ == "ToolError"
+                    else "Nie udało się policzyć odpowiedzi (błąd narzędzia).")
+            return self._finish(Outcome("timeout" if timeout else "error", q, render.message(text), call=call),
+                                replace(entry, path="tool", tool_or_sql=call["tool"]), t0,
+                                error=f"{type(exc).__name__}: {exc}", reply=reply)
+        answer = render.render(self.cfg, result, call, model=model_text(reply))
+        thread.add(q, call, now)
+        period = result.period or {}
+        frm, to = period.get("from"), period.get("to")
+        entry = replace(entry, path="tool", tool_or_sql=call["tool"], tool_args=compact_call(call)["args"],
+                        period_from=datetime.fromisoformat(frm) if frm else None,
+                        period_to=datetime.fromisoformat(to) if to else None, result_rows=len(result.rows),
+                        confidence="high")
+        return self._finish(Outcome("ok", q, answer, call=call, result=result), entry, t0, reply=reply)
+
+    def _device_question(self, q: str, call: dict, history) -> tuple[str, tuple[Choice, ...]] | None:
+        """Urządzenie wymagane (D4): brak, kilka pasujących albo inne niż wymienione w pytaniu → przyciski. Wątek: pytanie
+        bez urządzenia („A przedwczoraj?”) może zostać przy urządzeniu poprzedniego wywołania."""
+        tool = catalog.TOOL_BY_NAME[call["tool"]]
+        p = tool.param("device")
+        if p is None or not p.needed:
+            return None
+        dev = call["args"].get("device")
+        named = self.cfg.aliases.devices(q)
+        all_named = self.cfg.aliases.mentions_all(q)
+        prev = history[-1].call["args"].get("device") if history else None
+        candidates = self._devices_for(call)
+        if dev is None:
+            first = [d for d in named if d in candidates]
+            return ("Którego urządzenia dotyczy pytanie?", self._device_choices(call, first + [d for d in candidates
+                                                                                                    if d not in first]))
+        if dev == "all":
+            if named and not all_named:
+                return ("Pytanie wymienia konkretne urządzenie – którego dotyczy?", self._device_choices(call, named + ["all"]))
+            return None
+        if dev in named and len([d for d in named if d in candidates]) > 1:
+            return ("Pytanie pasuje do kilku urządzeń – którego dotyczy?",
+                    self._device_choices(call, [d for d in named if d in candidates]))
+        if dev in named or (not named and not all_named and dev == prev):
+            return None
+        options = [d for d in named if d in candidates] or candidates
+        return ("Którego urządzenia dotyczy pytanie?", self._device_choices(call, options))
+
+    def _devices_for(self, call: dict) -> list[str]:
+        tool = call["tool"]
+        devs = sorted(self.cfg.devices.values(), key=lambda d: (d.kind != "energy_meter", d.source != "real", d.name))
+        if tool in ENERGY_TOOLS:
+            ids = [d.id for d in devs if d.has_energy]
+        elif tool == "pump_condition":
+            ids = [d.id for d in devs if d.kind == "pump"]
+        elif tool == "measurement_stats" and call["args"].get("metric"):
+            ids = [d.id for d in devs if call["args"]["metric"] in d.metrics]
+        else:
+            ids = [d.id for d in devs]
+        if tool != "pump_condition" and not (tool == "measurement_stats" and call["args"].get("group_by", "none") != "none"):
+            ids.append("all")
+        return ids
+
+    def _device_choices(self, call: dict, ids: list[str]) -> tuple[Choice, ...]:
+        out = []
+        for d in dict.fromkeys(ids):
+            label = "Wszystkie urządzenia" if d == "all" else self.cfg.devices[d].name
+            out.append(Choice(label, call=_with(call, device=d)))
+        return tuple(out)
+
+    def _missing_question(self, call: dict) -> tuple[str, tuple[Choice, ...]] | None:
+        gaps = catalog.missing(call)
+        if "metric" in gaps:
+            dev = self.cfg.devices.get(call["args"].get("device") or "")
+            names = sorted(dev.metrics) if dev else list(catalog.METRICS)
+            return ("O którą wielkość chodzi?", tuple(Choice(catalog.METRICS[m].label, call=_with(call, metric=m))
+                                                     for m in names))
+        if "period" in gaps:
+            return ("Za jaki okres?", tuple(Choice(label, call=_with(call, period=p)) for label, p in PERIOD_CHOICES))
+        if gaps:
+            return (f"Brakuje informacji: {', '.join(gaps)}.", ())
+        return None
+
+    # --- katalog odpowiedzi ----------------------------------------------------------------------------------------------------
+
+    def link_answer(self, question: str) -> dict | None:
+        tokens = normalize(question).replace("*", " ").split()
+        for entry in self.cfg.link_answers:
+            for pattern in entry["compiled"]:
+                if any(pattern.match_at(tokens, i) for i in range(len(tokens))):
+                    return entry
+        return None
+
+    # --- zakończenie ----------------------------------------------------------------------------------------------------------
+
+    def _finish(self, out: Outcome, entry: ChatLogEntry, t0: float, *, error: str | None = None,
+                reply: LLMReply | None = None) -> Outcome:
+        latency = max(0.0, self.clock() - t0)
+        out.answer.latency_s = latency
+        if out.answer.model is None and reply is not None:
+            out.answer.model = model_text(reply)
+        entry = replace(entry, status=out.status if out.status != "ok" or entry.path else "error",
+                        answer=out.answer.full_text(), latency_ms=int(round(latency * 1000)),
+                        error=error if error is not None else entry.error)
+        out.log = list(out.log) + [entry]
+        return out
+
+
+def _with(call: dict, **args) -> dict:
+    """Wywołanie z podmienionymi argumentami – w postaci skróconej (przycisk dopytania, D4)."""
+    c = compact_call(call)
+    c["args"].update(args)
+    return c
+
+
+def _add(a, b):
+    if a is None:
+        return b
+    return a if b is None else a + b
+
+
+def _no_cloud(choice: str) -> LLMProvider:
+    raise ProviderError("Model w chmurze nie jest skonfigurowany w tej usłudze.")

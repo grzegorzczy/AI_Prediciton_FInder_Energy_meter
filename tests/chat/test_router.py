@@ -1,0 +1,373 @@
+"""k4: router na atrapie modelu i atrapie narzędzi (bez bazy) – D1, D4, zasada 5 w historii wątku, katalog odpowiedzi."""
+from __future__ import annotations
+
+import io
+import json
+from dataclasses import replace
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import samples
+from chat import catalog, chatlog, prompt, router
+from chat.errors import PeriodTooLong
+from chat.llm.base import Exchange, InvalidModelOutput, ProviderError
+from chat.llm.cloud import GeminiProvider
+from chat.llm.fake import FakeProvider
+from chat.render import NBSP
+
+TZ = ZoneInfo("Europe/Warsaw")
+NOW = datetime(2026, 12, 2, 10, 17, 30, tzinfo=TZ)
+Q01 = "Ile energii zużył wczoraj pasteryzator?"
+CALL_Q01 = {"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "yesterday"}}}
+
+
+class Tools:
+    """Atrapa narzędzi: zapisuje wywołania i zwraca wynik z samples (albo zgłasza zadany wyjątek)."""
+
+    def __init__(self, result=None):
+        self.calls: list[dict] = []
+        self.result = result
+
+    def __call__(self, call, now):
+        self.calls.append(call)
+        if isinstance(self.result, BaseException):
+            raise self.result
+        if callable(self.result):
+            return self.result(call)
+        return self.result or samples.energy_summary(device=call["args"].get("device") or "sim_pasteryzator")
+
+
+def make(cfg, script, result=None, **kw):
+    tools = Tools(result)
+    fake = FakeProvider(script)
+    return router.Router(cfg, fake, tools, **kw), fake, tools
+
+
+def ask(r, question, thread=None, **kw):
+    thread = thread if thread is not None else r.new_thread()
+    return r.ask(question, thread, kw.pop("now", NOW), session_id="s1", **kw), thread
+
+
+def assert_log_ok(out):
+    for entry in out.log:
+        chatlog.check(entry)                                         # te same reguły co CHECK w bazie (021)
+
+
+# --- prompt ---------------------------------------------------------------------------------------------------------------------
+
+def test_prefix_is_config_only_and_has_catalog_devices_examples_and_c7(cfg):
+    p = prompt.router_prefix(cfg)
+    assert p == prompt.router_prefix(cfg)
+    assert "2026" not in p and "Now:" not in p                         # „teraz” tylko w końcówce (pamięć prefiksu)
+    for d in cfg.devices:
+        assert d in p
+    assert "Pompa P-101" in p and "SIMULATION" in p and cfg.examples[0]["question"] in p
+    assert '"w ostatnim miesiącu", "przez ostatni miesiąc" = last_n_days n=30' in p     # C7
+    assert '"w zeszłym / poprzednim miesiącu" = last_month' in p
+
+
+def test_suffix_order_history_hints_now_question(cfg):
+    h = (Exchange(Q01, CALL_Q01),)
+    s = prompt.router_suffix(cfg, "A dla mieszalnika?", h, NOW)
+    lines = s.splitlines()
+    assert lines[0] == f"Earlier question: {Q01}" and lines[1].startswith("Earlier call: {")
+    assert lines[2] == "Devices named in the question: sim_mieszalnik (Mieszalnik)"
+    assert lines[3].startswith("Now: 2026-12-02 10:17 (Wednesday") and lines[4] == "Question: A dla mieszalnika?"
+
+
+def test_history_entry_has_no_room_for_results(cfg):
+    with pytest.raises(ValueError):
+        prompt.router_suffix(cfg, "A?", (Exchange(Q01, {**CALL_Q01, "result": {"energy_kwh": 1}}),), NOW)
+
+
+# --- pytanie → narzędzie → szablon ----------------------------------------------------------------------------------------------
+
+def test_q01_answer_and_chat_log(cfg):
+    r, fake, tools = make(cfg, {Q01: CALL_Q01})
+    out, thread = ask(r, Q01)
+    assert out.status == "ok" and tools.calls[0]["args"]["device"] == "sim_pasteryzator"
+    assert "kWh" in out.answer.text and "(SYMULACJA)" in out.answer.full_text()
+    (entry,) = out.log
+    assert entry.provider == "fake" and entry.path == "tool" and entry.tool_or_sql == "energy_summary"
+    assert entry.confidence == "high" and entry.result_rows == 0 and entry.cloud_payload is None
+    assert entry.period_from == datetime(2026, 12, 1, tzinfo=TZ) and entry.answer == out.answer.full_text()
+    assert_log_ok(out)
+    assert thread.exchanges == [Exchange(Q01, {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                                 "period": {"kind": "yesterday"}}})]
+
+
+def test_thread_follow_ups_use_history(cfg):
+    r3 = {"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "days_ago", "n": 2}}}
+    mix = {"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": {"kind": "days_ago", "n": 2}}}
+    r, fake, tools = make(cfg, {Q01: CALL_Q01, "A przedwczoraj?": r3, "a dla mieszalnika?": mix})
+    _, thread = ask(r, Q01)
+    out, _ = ask(r, "A przedwczoraj?", thread)
+    assert out.status == "ok" and fake.calls[1]["history"][0].question == Q01      # urządzenie z poprzedniego wywołania
+    out, _ = ask(r, "a dla mieszalnika?", thread)
+    assert out.status == "ok" and tools.calls[-1]["args"]["device"] == "sim_mieszalnik"
+    assert len(fake.calls[2]["history"]) == 2
+
+
+def test_thread_keeps_n_exchanges_and_expires_after_idle(cfg):
+    r, fake, _ = make(cfg, lambda q, h, now: CALL_Q01)
+    thread = r.new_thread()
+    for _ in range(cfg.thread["max_exchanges"] + 2):
+        ask(r, Q01, thread)
+    assert len(thread.exchanges) == cfg.thread["max_exchanges"]
+    ask(r, Q01, thread, now=NOW + timedelta(minutes=cfg.thread["idle_timeout_min"] + 1))
+    assert fake.calls[-1]["history"] == ()
+
+
+# --- ponowna próba ----------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad", [{"tool": "nieznane", "args": {}}, "to nie jest obiekt",
+                                 {"tool": "energy_summary", "args": {"device": "sim_nie_ma"}},
+                                 InvalidModelOutput("Model zwrócił tekst, który nie jest poprawnym JSON.")])
+def test_one_retry_then_answer(cfg, bad):
+    r, fake, _ = make(cfg, [bad, CALL_Q01])
+    out, _ = ask(r, Q01)
+    assert out.status == "ok" and len(fake.calls) == 2
+    assert "Your previous answer was rejected" in fake.calls[1]["question"]
+
+
+def test_two_bad_answers_give_message_with_examples(cfg):
+    r, fake, tools = make(cfg, [{"tool": "nieznane"}, {"tool": "nieznane"}])
+    out, _ = ask(r, Q01)
+    assert out.status == "error" and len(fake.calls) == 2 and not tools.calls
+    assert out.answer.text == router.NOT_UNDERSTOOD and cfg.suggestions[0] in out.answer.full_text()
+    assert_log_ok(out)
+
+
+def test_two_unreadable_answers_give_provider_message(cfg):
+    bad = InvalidModelOutput("nieczytelne")
+    r, fake, _ = make(cfg, [bad, InvalidModelOutput("nieczytelne")])
+    out, _ = ask(r, Q01)
+    assert out.status == "error" and len(fake.calls) == 2 and out.log[-1].status == "error"
+
+
+# --- dopytanie przez kod i przez model ------------------------------------------------------------------------------------------
+
+def test_q20_missing_device_is_asked_and_completed_without_model(cfg):
+    q20 = "Ile prądu zużyła maszyna w zeszłym tygodniu?"
+    r, fake, tools = make(cfg, {q20: {"tool": "energy_summary", "args": {"period": {"kind": "last_week"}}}})
+    out, thread = ask(r, q20)
+    assert out.status == "clarify" and not tools.calls and "kWh" not in out.answer.full_text()
+    labels = [c.label for c in out.choices]
+    assert "Pompa P-101" not in labels and labels[-1] == "Wszystkie urządzenia" and len(labels) == 6
+    pick = next(c for c in out.choices if c.label == "Mieszalnik")
+    done = r.choose(pick, q20, thread, NOW, session_id="s1")
+    assert done.status == "ok" and tools.calls[0]["args"] == {**tools.calls[0]["args"], "device": "sim_mieszalnik",
+                                                              "period": {"kind": "last_week"}}
+    assert len(fake.calls) == 1 and done.log[-1].provider == "template"
+    assert thread.exchanges[-1].question == q20
+    assert_log_ok(out)
+    assert_log_ok(done)
+
+
+def test_guessed_device_is_not_accepted(cfg):
+    q = "Ile energii zużyto wczoraj?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and not tools.calls
+
+
+def test_two_named_devices_are_asked(cfg):
+    q = "Ile wczoraj zużył pasteryzator, a ile mieszalnik?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and [c.label for c in out.choices] == ["Pasteryzator", "Mieszalnik"]
+
+
+def test_missing_period_and_metric_are_asked(cfg):
+    q = "Ile zużył pasteryzator?"
+    r, _, _ = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator"}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and [c.label for c in out.choices][:2] == ["dziś", "wczoraj"]
+    q = "Pokaż pomiar Findera wczoraj"
+    r, _, _ = make(cfg, {q: {"tool": "measurement_stats", "args": {"device": "finder_7m24_1",
+                                                                   "period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and "napięcie" in [c.label for c in out.choices]
+
+
+def test_model_clarify_gives_question_buttons(cfg):
+    q = "Ile to kosztowało?"
+    r, _, tools = make(cfg, {q: {"tool": "clarify", "args": {"question": "Które urządzenie i jaki okres?",
+                                                             "options": ["wczoraj", "w tym tygodniu"]}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and out.choices[0].question == f"{q} – wczoraj" and out.choices[0].call is None
+    assert not tools.calls
+
+
+def test_period_too_long_offers_shorter(cfg):
+    q = "Ile zużył pasteryzator przez ostatnie pół roku?"
+    r, _, _ = make(cfg, {q: {"tool": "idle_off_hours", "args": {"device": "sim_pasteryzator",
+                                                                "period": {"kind": "last_n_days", "n": 180}}}},
+                   result=PeriodTooLong("okres 180,0 dni jest dłuższy niż 92 dni dla danych minutowych – podaj krótszy"))
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and "za długi" in out.answer.text and [c.label for c in out.choices][0] == "ostatnie 7 dni"
+
+
+def test_empty_range_template(cfg):
+    q = "Ile zużył dziś pasteryzator?"
+    r, _, _ = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "today"}}}},
+                   result=samples.empty_range())
+    out, _ = ask(r, q)
+    assert out.status == "ok" and "Brak danych od północy" in out.answer.text
+
+
+def test_tool_error_and_timeout(cfg):
+    from chat.tools import ToolError
+
+    class QueryCanceled(Exception):
+        pass
+
+    for exc, status in ((ToolError("tabela godzinowa lub dobowa tylko dla jednego urządzenia"), "error"),
+                        (QueryCanceled("canceling statement due to statement timeout"), "timeout")):
+        r, _, _ = make(cfg, {Q01: CALL_Q01}, result=exc)
+        out, _ = ask(r, Q01)
+        assert out.status == status and out.log[-1].status == status
+        assert_log_ok(out)
+
+
+# --- odmowa, SQL, katalog odpowiedzi --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("q, reason", [("Jaka będzie jutro pogoda we Wrocławiu?", "off_topic"),
+                                       ("Wyłącz mieszalnik.", "command")])
+def test_out_of_scope_refusal_with_three_examples(cfg, q, reason):
+    r, _, tools = make(cfg, {q: {"tool": "out_of_scope", "args": {"reason": reason}}})
+    out, _ = ask(r, q)
+    assert out.status == "refused" and not tools.calls
+    assert all(s in out.answer.full_text() for s in cfg.suggestions[:3]) and cfg.suggestions[3] not in out.answer.full_text()
+    assert_log_ok(out)
+
+
+def test_sql_path_waits_for_k5(cfg):
+    q = "Które 3 dni listopada miały najwyższy koszt energii pakowaczki?"
+    r, _, tools = make(cfg, {q: {"tool": "sql", "args": {}}})
+    out, _ = ask(r, q)
+    assert out.status == "error" and out.log[-1].path == "sql" and not tools.calls
+    assert_log_ok(out)
+
+
+@pytest.mark.parametrize("q, uid", [("Pokaż histogram napięcia z ostatniego tygodnia", "aip-jakosc"),
+                                    ("Ile wierszy na minutę zapisuje baza?", "aip-diagnostyka"),
+                                    ("Ile jest wierszy na minute z licznika?", "aip-diagnostyka"),
+                                    ("Pokaż kalendarz dni wolnych", "aip-koszty"),
+                                    ("Jakie są dni wolne w tym roku?", "aip-koszty")])
+def test_link_answers_without_model(cfg, q, uid):
+    r, fake, tools = make(cfg, [])
+    out, _ = ask(r, q)
+    assert out.status == "ok" and out.answer.links[0]["uid"] == uid and not fake.calls and not tools.calls
+    assert out.log[-1].provider == "template" and out.log[-1].tool_or_sql.startswith("link_answer:")
+    assert_log_ok(out)
+
+
+def test_link_answer_dashboards_exist():
+    from dbtools import REPO
+    text = (REPO / "grafana" / "generate.py").read_text(encoding="utf-8")
+    import yaml
+    for e in yaml.safe_load((REPO / "config" / "chat.yaml").read_text(encoding="utf-8"))["link_answers"]:
+        assert f'("{e["dashboard_title"]}", "{e["dashboard"]}")' in text
+
+
+def test_energy_on_holidays_is_not_a_link_answer(cfg):
+    q = "Ile energii zużyły maszyny w dni wolne w listopadzie?"
+    r, _, _ = make(cfg, [])
+    assert r.link_answer(q) is None
+
+
+# --- chmura: nigdy zastępstwo, bez ponawiania, zasada 5 w historii ------------------------------------------------------------
+
+def cloud_cfg(cfg):
+    cloud = {**cfg.cloud, "enabled": True}
+    return replace(cfg, cloud=cloud)
+
+
+class GeminiStub:
+    """Atrapa transportu Gemini: zapisuje wysłane ciała, odpowiada zadanym wywołaniem."""
+
+    def __init__(self, reply):
+        self.bodies: list[dict] = []
+        self.reply = reply
+
+    def __call__(self, request, timeout):
+        self.bodies.append(json.loads(request.data))
+        body = {"candidates": [{"content": {"parts": [{"text": json.dumps(self.reply)}]}}],
+                "usageMetadata": {"promptTokenCount": 900, "candidatesTokenCount": 20}}
+        return io.BytesIO(json.dumps(body).encode())
+
+
+def gemini_factory(cfg, stub):
+    def factory(choice):
+        return GeminiProvider(cfg.cloud, prompt.router_prefix(cfg), model=cfg.cloud["models"][0]["id"],
+                              env={cfg.cloud["api_key_env"]: "test-key"}, base_url="http://127.0.0.1:9/v1beta",
+                              opener=stub)
+    return factory
+
+
+def test_rule_5_numbers_from_answer_never_reach_cloud_payload(cfg):
+    c = cloud_cfg(cfg)
+    stub = GeminiStub({"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "period": {"kind": "days_ago", "n": 2}}})
+    r, _, _ = make(c, {Q01: CALL_Q01}, cloud_factory=gemini_factory(c, stub))
+    first, thread = ask(r, Q01)
+    assert "234,6" in first.answer.text                             # odpowiedź z liczbami (1234,567 kWh, 987,654 zł)
+    out, _ = ask(r, "A przedwczoraj?", thread, use_cloud=True, cloud_choice="auto")
+    assert out.status == "ok"
+    (body,) = stub.bodies
+    sent = json.dumps(body, ensure_ascii=False)
+    # „zł” samo występuje w przykładach („w zeszłym tygodniu”) – szukamy kwot z jednostką (twarda spacja z szablonu)
+    for needle in ("1234", "234,6", "987", f"{NBSP}kWh", f"{NBSP}zł", "SYMULACJA", "Pokrycie", "Zakres"):
+        assert needle not in sent, needle
+    assert body["contents"][0]["parts"][0]["text"] == Q01                          # historia: pytanie + wywołanie
+    assert json.loads(body["contents"][1]["parts"][0]["text"]) == {"tool": "energy_summary", "args": {
+        "device": "sim_pasteryzator", "period": {"kind": "yesterday"}}}
+    assert body["systemInstruction"]["parts"][0]["text"] == prompt.router_prefix(c)   # ten sam prefiks co Ollama
+    entry = out.log[-1]
+    assert entry.sent_to_cloud and entry.cloud_payload == body and entry.provider == "gemini"
+    assert_log_ok(out)
+
+
+def test_cloud_gets_no_retry(cfg):
+    c = cloud_cfg(cfg)
+    stub = GeminiStub({"tool": "nieznane", "args": {}})
+    r, _, tools = make(c, [], cloud_factory=gemini_factory(c, stub))
+    out, _ = ask(r, Q01, use_cloud=True)
+    assert out.status == "error" and len(stub.bodies) == 1 and not tools.calls
+    assert out.log[-1].cloud_payload == stub.bodies[0]
+    assert_log_ok(out)
+
+
+def test_local_error_never_switches_to_cloud(cfg):
+    c = cloud_cfg(cfg)
+    used = []
+    r, fake, _ = make(c, [ProviderError("Brak odpowiedzi modelu lokalnego (Ollama) – spróbuj za chwilę.")],
+                      cloud_factory=lambda choice: used.append(choice))
+    out, _ = ask(r, Q01)
+    assert out.status == "error" and not used and "Ollama" in out.answer.text
+    assert_log_ok(out)
+
+
+def test_cloud_disabled_refuses_cloud_question(cfg):
+    r, fake, _ = make(cfg, [CALL_Q01])
+    out, _ = ask(r, Q01, use_cloud=True)
+    assert out.status == "error" and not fake.calls and "wyłączony" in out.answer.text
+    assert_log_ok(out)
+
+
+def test_every_validated_example_call_runs_through_router(cfg):
+    # przykłady few-shot (config) jako odpowiedzi atrapy: router przyjmuje je bez dopytania o urządzenie,
+    # gdy pytanie je wymienia (U1 review k1: przykład nie uczy zgadywania)
+    for ex in cfg.examples:
+        if ex["call"]["tool"] in catalog.CONTROL_TOOLS:
+            continue
+        r, _, _ = make(cfg, [ex["raw"]], result=lambda call: samples.measurement("stats") if call["tool"] ==
+                       "measurement_stats" else samples.energy_summary())
+        out, _ = ask(r, ex["question"])
+        if ex["call"]["args"].get("device") is None:
+            assert out.status == "clarify", ex["question"]
+        else:
+            assert out.status in ("ok", "clarify"), ex["question"]

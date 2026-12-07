@@ -223,6 +223,9 @@ def prompt_text() -> str:
     # U2 (review k1): potocznie „w ostatnim tygodniu” = ostatnie 7 dni, a „w zeszłym tygodniu” = poprzedni tydzień kalendarzowy
     lines.append("Periods: last_week / last_month = previous calendar week / month (\"w zeszłym / poprzednim tygodniu\"); "
                  "\"w ostatnim tygodniu\", \"przez ostatni tydzień\" = last_n_days n=7.")
+    # C7 (decyzja 6.12): „w ostatnim miesiącu” / „przez ostatni miesiąc” = ostatnie 30 dni; last_month = zeszły miesiąc
+    lines.append("\"w zeszłym / poprzednim miesiącu\" = last_month; \"w ostatnim miesiącu\", \"przez ostatni miesiąc\" = "
+                 "last_n_days n=30.")
     lines.append("Omit arguments whose value equals the default.")
     return "\n".join(lines)
 

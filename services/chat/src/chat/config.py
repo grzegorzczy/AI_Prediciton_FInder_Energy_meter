@@ -24,7 +24,8 @@ from .errors import CallError, ConfigError
 # Wartości ustalane po pomiarze wstępnym (e6-k0-plan.md rozdz. 6) – w repo puste do raportu e6-pomiary-wstepne.md
 MEASUREMENT_KEYS = ("llm.models", "llm.default_model", "llm.num_ctx", "llm.num_thread", "llm.keep_alive",
                     "thread.max_exchanges", "response_time_target.p50_s", "response_time_target.p95_s")
-TOP_KEYS = {"llm", "thread", "response_time_target", "limits", "quality", "cloud", "aliases", "examples"}
+TOP_KEYS = {"llm", "thread", "response_time_target", "limits", "quality", "cloud", "aliases", "examples", "link_answers",
+            "suggestions"}
 LLM_KEYS = {"provider", "ollama_url", "models", "default_model", "num_ctx", "num_thread", "keep_alive", "temperature", "seed",
             "strict_schema"}
 LIMIT_KEYS = ("minute_data_days", "daily_data_days", "hourly_csv_days", "raw_measurements_days", "statement_timeout_s",
@@ -65,6 +66,8 @@ class ChatConfig:
     cloud: dict
     examples: tuple[dict, ...]       # {question, call} – call po catalog.validate
     pending: tuple[str, ...]         # puste wartości [po pomiarze]
+    link_answers: tuple[dict, ...] = ()       # katalog odpowiedzi z odesłaniem do pulpitu (L7, L8, L9) – k4
+    suggestions: tuple[str, ...] = ()         # przykładowe pytania (D4 odmowa, D10 przyciski)
     holidays: frozenset[date] = frozenset()   # site.yaml calendar.holidays – typ dnia (L9) w wynikach T1, T3, T5, T11
 
     def day_type(self, d: date) -> str:
@@ -285,6 +288,41 @@ def _example_device(question: str, call: dict, aliases: AliasIndex, where: str) 
                               "zgadywania")
 
 
+_DASHBOARD_UID = re.compile(r"^aip-[a-z0-9-]+$")
+
+
+def _link_answers(raw: Any) -> tuple[dict, ...]:
+    """Katalog odpowiedzi z odesłaniem do pulpitu (k4: L7, L8, L9). Wzorce kompilowane jak aliasy (odmiana, bez ogonków)."""
+    from .aliases import compile_pattern
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError("link_answers: oczekiwana niepusta lista")
+    out, seen = [], set()
+    for i, e in enumerate(raw):
+        where = f"link_answers[{i}]"
+        _no_unknown(e, {"id", "patterns", "dashboard", "dashboard_title", "text"}, where)
+        eid = _need(e, "id", where)
+        if not isinstance(eid, str) or eid in seen:
+            raise ConfigError(f"{where}.id: oczekiwany niepowtarzalny tekst")
+        seen.add(eid)
+        pats = _need(e, "patterns", where)
+        if not isinstance(pats, list) or not pats or not all(isinstance(p, str) for p in pats):
+            raise ConfigError(f"{where}.patterns: oczekiwana niepusta lista tekstów")
+        compiled = tuple(compile_pattern(eid, p) for p in pats)
+        if not isinstance(_need(e, "dashboard", where), str) or not _DASHBOARD_UID.match(e["dashboard"]):
+            raise ConfigError(f"{where}.dashboard: uid pulpitu aip-…")
+        for key in ("dashboard_title", "text"):
+            if not isinstance(_need(e, key, where), str) or not e[key].strip():
+                raise ConfigError(f"{where}.{key}: oczekiwany tekst")
+        out.append({**e, "compiled": compiled})
+    return tuple(out)
+
+
+def _suggestions(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not 3 <= len(raw) <= 10 or not all(isinstance(q, str) and q.strip() for q in raw):
+        raise ConfigError("suggestions: od 3 do 10 pytań (tekst)")
+    return tuple(raw)
+
+
 def _get(d: dict, dotted: str) -> Any:
     for part in dotted.split("."):
         d = d.get(part) if isinstance(d, dict) else None
@@ -340,7 +378,7 @@ def load_config_dicts(chat: Any, devices_raw: Any, site_raw: Any, require_comple
     if llm.get("models") is not None and llm.get("default_model") is None and require_complete:
         raise ConfigError("llm.default_model: wymagany")
     return ChatConfig(tz, devices, aliases, llm, dict(thread), dict(rtt), dict(limits), quality, cloud, tuple(examples), pending,
-                      _holidays(site_raw))
+                      _link_answers(chat["link_answers"]), _suggestions(chat["suggestions"]), _holidays(site_raw))
 
 
 def _holidays(site_raw: Any) -> frozenset[date]:

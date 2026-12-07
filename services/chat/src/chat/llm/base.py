@@ -4,12 +4,11 @@ Model robi dwie rzeczy i tylko je: wybiera narzędzie z parametrami (`choose_too
 Liczby, okresy i odpowiedź liczy kod. Dostawca zwraca `LLMReply`: surowe wywołanie / tekst SQL od modelu oraz dane do chat_log
 (dostawca, model, tokeny, dokładna treść wysłana do chmury – zasada twarda 5). Walidację wywołania robi router (catalog.validate).
 
-Do uzupełnienia w k4 (router, ollama.py, fake.py):
-  * wspólny stały prefiks promptu dla Ollamy i chmury (przykłady few-shot, aliasy wykryte w pytaniu) – teraz `tool_schema_text`
-    daje tylko katalog i listę urządzeń; po k4 oba dostawcy dostają ten sam prefiks z routera;
-  * format „teraz” i historii w prompcie (D1, D4) – teraz `now_text` i `Exchange`; k4 może zmienić, byle w jednym miejscu;
-  * w k5: poprawka SQL po błędzie walidatora (D5) – nowy parametr `write_sql`; do chmury wolno wtedy wysłać tylko komunikat
-    walidatora, nigdy tekstu błędu bazy (może zawierać wartości z danych).
+k4: wspólny prefiks i końcówka promptu – chat/prompt.py (router_prefix: ten sam tekst dla Ollamy i jako systemInstruction
+chmury); `tool_schema_text` zostaje dla zgodności testów k7. Odpowiedź modelu, której nie da się odczytać jako obiektu JSON
+→ InvalidModelOutput (router: jedna ponowna próba przy modelu lokalnym).
+Do uzupełnienia w k5: poprawka SQL po błędzie walidatora (D5) – nowy parametr `write_sql`; do chmury wolno wtedy wysłać tylko
+komunikat walidatora, nigdy tekstu błędu bazy (może zawierać wartości z danych).
 """
 from __future__ import annotations
 
@@ -38,6 +37,10 @@ class ProviderError(Exception):
         # tryb „Automatycznie” (decyzja 7.12): wcześniejsze próby tego samego kroku zakończone 429 – każda poszła do chmury,
         # więc każda trafia do chat_log osobnym wpisem (zasada 5); chatlog.attempt_entries
         self.earlier_attempts: tuple["FailedAttempt", ...] = ()
+
+
+class InvalidModelOutput(ProviderError):
+    """Model odpowiedział, ale treści nie da się odczytać jako obiektu JSON (k4). Router ponawia raz – tylko model lokalny."""
 
 
 class QuotaExceeded(ProviderError):
