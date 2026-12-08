@@ -17,7 +17,7 @@ services:
     restart: "no"
     environment:
       TZ: Europe/Warsaw
-      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_NUM_PARALLEL: "${BENCH_NUM_PARALLEL:-1}" # k5b: pomiar dwóch slotów (BENCH_NUM_PARALLEL=2)
       OLLAMA_MAX_LOADED_MODELS: ${BENCH_MAX_LOADED:-1}
       OLLAMA_CONTEXT_LENGTH: "8192"
       OLLAMA_KEEP_ALIVE: 30m

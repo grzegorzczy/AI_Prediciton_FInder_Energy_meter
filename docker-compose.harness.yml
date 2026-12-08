@@ -8,6 +8,10 @@ services:
       CHAT_HARNESS_MODEL: ${CHAT_HARNESS_MODEL:-}
       CHAT_HARNESS_SECTIONS: ${CHAT_HARNESS_SECTIONS:-questions,reserve}
       CHAT_K5_ONLY_SQL: ${CHAT_K5_ONLY_SQL:-}               # k5: pomiar tylko ścieżki SQL (bez tokenów)
+      CHAT_K5B: ${CHAT_K5B:-}                               # k5b: czas SQL przy slotach Ollamy
+      CHAT_K5B_SQL_START: ${CHAT_K5B_SQL_START:-shared}
+      CHAT_K5B_NUM_PARALLEL: ${BENCH_NUM_PARALLEL:-1}
+      CHAT_K5B_NUM_BATCH: ${CHAT_K5B_NUM_BATCH:-}
     networks: [default, bench]
 
 networks:
