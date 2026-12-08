@@ -240,7 +240,8 @@ def test_ollama_service_limits_and_volume(compose):
     assert re.fullmatch(r"ollama/ollama:[^@ ]+@sha256:[0-9a-f]{64}", svc["image"])   # przypięty w B0 (5.12)
     assert svc["mem_limit"] == "7g" and svc["cpu_shares"] == 128 and "BENCH_CPUS" in str(svc["cpus"])
     env = svc["environment"]
-    assert env["OLLAMA_NUM_PARALLEL"] == "1" and env["OLLAMA_CONTEXT_LENGTH"] == "8192"
+    # k5b: jeden slot domyślnie; dwa tylko na czas pomiaru (BENCH_NUM_PARALLEL=2, tests/k5b-measure.sh)
+    assert env["OLLAMA_NUM_PARALLEL"] == "${BENCH_NUM_PARALLEL:-1}" and env["OLLAMA_CONTEXT_LENGTH"] == "8192"
     assert compose["volumes"]["ollama"]["name"] == "aip_ollama"
 
 
