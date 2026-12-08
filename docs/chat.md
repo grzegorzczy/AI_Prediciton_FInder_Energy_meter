@@ -1,0 +1,120 @@
+# Czat AI – okno, API, osadzenie w Grafanie (etap 6, k6)
+
+Usługa `chat` odpowiada po polsku na pytania o energię, koszty, stany maszyn, zdarzenia, pompę i jakość danych.
+Liczby zawsze pochodzą z bazy: narzędzie T1–T11 (SQL napisany przez nas, pewność **wysoka**) albo sprawdzone zapytanie
+modelu do widoków `chat_*` (ścieżka SQL, pewność **średnia**). Model lokalny (Ollama) tylko wybiera narzędzie i parametry.
+Czat niczego nie zapisuje poza dziennikiem `chat_log` (rola `app_chat_log`) i plikami CSV w swoim wolumenie; do PLC nie ma
+żadnej drogi.
+
+Kod: `services/chat/src/chat/` – `app.py` (HTTP), `service.py` (sesje, zadania, karta odpowiedzi), `csvstore.py`,
+`links.py` („Otwórz w Grafanie”), `dbconn.py` (połączenia), `static/` (strona bez frameworka i bez CDN).
+
+## Okno (D10)
+
+| Część | Co pokazuje |
+| --- | --- |
+| Nagłówek | nazwa zakładu (`web.plant_name`), stan modelu (rozgrzewanie / gotowy / niedostępny), chmura (wyłączona – domyślnie), wiek danych („dane sprzed 12 s”), „Nowa rozmowa” |
+| Rozmowa | karty odpowiedzi: tekst, tabela do 20 wierszy (reszta w CSV), zakres czasu, pewność, źródło (real / SYMULACJA), model i czas odpowiedzi, „Pokaż zapytanie” (narzędzie z parametrami albo SQL), przyciski dopytania, „Pobierz CSV”, „Otwórz w Grafanie” |
+| Dół | licznik sekund i etap („Wybieram narzędzie…”, „Liczę…”, „Piszę zapytanie do bazy…”) z przyciskiem „Przerwij”; przykładowe pytania (`suggestions` z `config/chat.yaml`); pole pytania i „Zapytaj” |
+| Chmura | tylko przy `cloud.enabled: true`: przełącznik, wybór „Automatycznie” albo model (`cloud_choice.choices()`), panel „Limity chmury dziś” (`panel_rows()`), podgląd treści przed wysłaniem (D9) |
+
+* Przy niepewnym urządzeniu albo okresie czat dopytuje przyciskami; przycisk kończy wywołanie bez modelu.
+* Historia rozmowy żyje tylko w bieżącej karcie przeglądarki (identyfikator w `sessionStorage`); trwały ślad – `chat_log`.
+* „Przerwij” kończy czekanie w oknie: odpowiedź nie jest pokazywana, wymiana nie zostaje w wątku rozmowy, a wpis
+  `chat_log` dostaje dopisek „przerwane w oknie”. Zapytanie do Ollamy kończy się w tle (Ollama liczy jedno pytanie naraz).
+* Rozgrzewanie: po starcie usługa zadaje modelowi jedno pytanie z pełnym prefiksem. Do końca okno pokazuje
+  „Model się uruchamia (ok. 3–4 min).” (`render.WARMING_UP`) i nie przyjmuje pytań. Po 10 min bez odpowiedzi stan
+  „niedostępny” – pytania wolno zadawać, rozgrzewanie ponawia się w tle.
+
+## Logowanie i nagłówki
+
+* HTTP Basic, jedno konto: `CHAT_BASIC_USER` i `CHAT_BASIC_PASSWORD` w `.env` (zasada 6). Bez nich usługa nie startuje.
+  Bez logowania odpowiada tylko `/api/health` (healthcheck kontenera, sam stan modelu).
+* `Content-Security-Policy`: wszystko tylko z własnego hosta (`'self'`), bez skryptów i stylów w treści strony,
+  `frame-ancestors <web.grafana_url>` – stronę wolno osadzić w ramce wyłącznie w tej Grafanie (U4).
+* Strona nie ma żadnych odwołań zewnętrznych (test: brak `http(s)://` w `static/`); działa bez internetu.
+* Tekst odpowiedzi trafia na stronę wyłącznie jako tekst (`textContent`), nigdy jako HTML.
+
+## API (dla strony; JSON)
+
+| Metoda | Ścieżka | Opis |
+| --- | --- | --- |
+| GET | `/api/health` | `{"status": "ok", "model": "warming/ready/unavailable"}` – bez logowania |
+| GET | `/api/status` | nagłówek okna: zakład, model, chmura, wiek danych, przykładowe pytania |
+| POST | `/api/ask` | `{session_id, question, use_cloud, cloud_choice}` → `202 {job_id}`; 503 w czasie rozgrzewania |
+| GET | `/api/jobs/{id}?session_id=` | `running` (etap, sekundy) / `done` (karta) / `cancelled` |
+| POST | `/api/jobs/{id}/cancel` | „Przerwij” |
+| POST | `/api/clarify` | `{session_id, choice_id}` – przycisk dopytania; nieaktualny przycisk → 410 |
+| POST | `/api/new` | „Nowa rozmowa” |
+| POST | `/api/cloud/preview` | treść, która poszłaby do chmury (tylko przy włączonej chmurze) |
+| GET | `/api/csv/{token}` | plik CSV; nieznany → 404, po terminie → 410 „plik wygasł” |
+
+Najwyżej 4 pytania liczone naraz (wszystkie karty); dwa pytania tej samej karty liczą się po kolei.
+
+## Konfiguracja `web` w `config/chat.yaml`
+
+| Klucz | Znaczenie |
+| --- | --- |
+| `plant_name` | nazwa zakładu w nagłówku okna (**do potwierdzenia**) |
+| `port` | port usługi w kontenerze (8080, D10) |
+| `grafana_url` | adres Grafany **z przeglądarki użytkownika** – trafia do `frame-ancestors` i do linków „Otwórz w Grafanie” |
+| `chat_url` | adres czatu z przeglądarki – trafia do `<iframe>` pulpitu „Czat AI” i linku „Czat AI (osobne okno)” |
+| `state_dir` | wolumen usługi: `csv/` (pliki do pobrania), `chat.lock` (jeden proces), licznik limitów chmury (k7) |
+| `profiles.aip_test` | te same adresy dla aip-test (porty 13000 i 18080); wybór: `CHAT_WEB_PROFILE=aip_test` |
+
+Adresy to tylko `http(s)://host[:port]` – bez ścieżki i bez danych logowania. Nigdy nazwa usługi Dockera (`chat`,
+`grafana`): przeglądarka na laptopie jej nie rozwiąże.
+
+## Jeden proces (decyzja 7.12)
+
+Licznik limitów chmury i rozmowy żyją w pamięci procesu, więc usługa działa w **jednym** procesie:
+`python -m chat.app --host 0.0.0.0 --port 8080 --workers 1` (Dockerfile). Inna liczba workerów:
+`main` kończy się kodem 2 przed startem serwera; start innym poleceniem (`uvicorn --workers N`, `WEB_CONCURRENCY`) zatrzymuje
+sprawdzenie przy starcie aplikacji; drugi proces na tym samym wolumenie zatrzymuje blokada `chat.lock`.
+
+## Pliki CSV (D8)
+
+* Raport T10 („Przygotuj raport CSV …”) i pełna tabela odpowiedzi, gdy ma więcej niż 20 wierszy („reszta w CSV”).
+* Format: separator `;`, przecinek dziesiętny, daty `dd.mm.rrrr`, czas lokalny, UTF-8 z BOM (Excel).
+* Plik leży w `state_dir/csv/` pod losową nazwą (token), ważny 7 dni (`limits.csv_valid_days`); po terminie pobranie zwraca
+  „plik wygasł”, a sprzątanie (przy starcie i przy każdym zapisie) usuwa plik.
+
+## „Otwórz w Grafanie”
+
+Link do pulpitu z tabeli rozdz. 4 planu k0 (`links.dashboard_for`): uid pulpitu, zakres odpowiedzi (`from`/`to` w ms;
+„teraz” – ostatnia godzina) i urządzenie w zmiennej pulpitu, jeśli lista pulpitu je zawiera (pulpity „Jakość energii”
+i „Stan i diagnostyka” – tylko licznik prawdziwy). Ścieżka SQL, dopytanie i odmowa – bez linku. Test pilnuje, że uid
+i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
+
+## Osadzenie w Grafanie (O2, U4)
+
+* Pulpit „Czat AI” (`uid aip-czat`): notatka i panel tekstowy HTML z `<iframe src="<chat_url>/">`; w nagłówku każdego
+  pulpitu linki „Czat AI” (pulpit z ramką) i „Czat AI (osobne okno)”. Generator: `grafana/generate.py`.
+* Panel HTML z `<iframe>` wymaga w Grafanie `GF_PANELS_DISABLE_SANITIZE_HTML=true`. Do k8 ustawione tylko w usłudze
+  `grafana-chat` w `docker-compose.test.yml` (aip-test).
+* **Do k8 produkcja bez zmian:** produkcyjna Grafana czyta `grafana/dashboards/` i sama wczytuje zmiany po `git pull`,
+  dlatego zestaw z czatem generator zapisuje do `grafana/dashboards-chat/` (adresy profilu `aip_test`).
+  W k8: `CHAT_IN_PRODUCTION = True` w `grafana/generate.py`, `python grafana/generate.py`, flaga
+  `GF_PANELS_DISABLE_SANITIZE_HTML` w produkcyjnym `docker-compose.yml`, restart Grafany w osobnym oknie (U3).
+* Logowanie w ramce: przeglądarka może nie pokazać okna logowania HTTP Basic w ramce z innego portu. Wtedy: otworzyć czat
+  raz „w osobnym oknie” (link w nagłówku), zalogować się i odświeżyć pulpit – przeglądarka pamięta logowanie do końca sesji.
+  Notatka na pulpicie mówi to samo.
+* Jeśli osadzenie nie działa w Grafanie 13.0.2, zostaje sam link w nagłówku (plan k0).
+
+## T11 – szacunek zużycia do końca miesiąca (jak liczymy)
+
+* Część już zmierzona w bieżącym miesiącu to szacunek z uzupełnieniem luk za cały okres: energia i koszt zmierzone od 1. dnia
+  podzielone przez pokrycie okresu danymi (gdy pokrycie wynosi co najmniej 50 %), tak samo jak w T1.
+* Przedział to suma 10. i 90. percentyla dób danego typu dnia; gdy odstająca doba przesuwa średnią poza te percentyle,
+  przedział domykamy do średniej, bo inaczej szacunek leżałby poza własnym przedziałem niepewności.
+
+## Test na aip-test (k6)
+
+`tests/run-chat-k6.sh` (blokada `aip-test`, profil compose `chat`): baza z migracjami i danymi testowymi
+(`tests/chat/tooldata.py`), usługa `chat` z atrapą modelu (`CHAT_LLM=fake`, scenariusz `tests/chat/fake_script.yaml`,
+zegar danych `CHAT_FROZEN_NOW`), Grafana z pulpitem „Czat AI”. Adresy z laptopa: czat `http://jumo-ipc:18080`,
+Grafana `http://jumo-ipc:13000`. Hasła testowe skrypt losuje przy każdym uruchomieniu i wypisuje na ekran; po Ctrl+C
+sprząta wszystko (`down -v`).
+
+Testy: `tests/chat/test_app.py` (bez bazy), `tests/grafana/test_chat_dashboard.py` (bez Grafany),
+`tests/chat/test_app_db.py` (**z bazą** – `tests/run-tests.sh` na aip-test).

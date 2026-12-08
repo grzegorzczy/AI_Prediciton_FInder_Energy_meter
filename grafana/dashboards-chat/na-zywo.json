@@ -1,0 +1,1579 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "aip-timescaledb"
+        },
+        "enable": true,
+        "iconColor": "rgba(255, 152, 48, 0.6)",
+        "name": "Okna testów i przerw",
+        "target": {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT start_time AS time, end_time AS \"timeEnd\", kind AS tags, description AS text FROM data_windows WHERE start_time <= $__timeTo() AND end_time >= $__timeFrom() ORDER BY start_time",
+          "refId": "Anno"
+        }
+      }
+    ]
+  },
+  "description": "Pomiary z licznika w czasie rzeczywistym (odświeżanie 5 s, domyślnie ostatnie 15 min). Dla zakresów dłuższych niż kilka godzin użyj dashboardów „Jakość energii” i „Energia i profil” (dane zagregowane).",
+  "editable": true,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Przegląd",
+      "type": "link",
+      "url": "/d/aip-przeglad"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Licznik na żywo",
+      "type": "link",
+      "url": "/d/aip-na-zywo"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Jakość energii",
+      "type": "link",
+      "url": "/d/aip-jakosc"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Energia i profil",
+      "type": "link",
+      "url": "/d/aip-energia"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Stan i diagnostyka",
+      "type": "link",
+      "url": "/d/aip-diagnostyka"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Flota",
+      "type": "link",
+      "url": "/d/aip-flota"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Pompa",
+      "type": "link",
+      "url": "/d/aip-pompa"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Koszty i stany",
+      "type": "link",
+      "url": "/d/aip-koszty"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Alarmy",
+      "type": "link",
+      "url": "/d/aip-alarmy"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": false,
+      "targetBlank": false,
+      "title": "Czat AI",
+      "type": "link",
+      "url": "/d/aip-czat"
+    },
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": false,
+      "targetBlank": true,
+      "title": "Czat AI (osobne okno)",
+      "type": "link",
+      "url": "http://jumo-ipc:18080/"
+    }
+  ],
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Napięcie U: ostatnia wartość w oknie. Napięcie fazowe [V]. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "unit": "volt"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 5,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Napięcie U\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'voltage' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'voltage' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Napięcie U",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Prąd I: ostatnia wartość w oknie. Prąd [A]. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "unit": "amp"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 5,
+        "x": 5,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Prąd I\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'current' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'current' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Prąd I",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Moc czynna P: ostatnia wartość w oknie. Moc czynna P [W]: faktycznie pobierana energia. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "unit": "watt"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 5,
+        "x": 10,
+        "y": 0
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc czynna P\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'active_power' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'active_power' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Moc czynna P",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Moc bierna Q: ostatnia wartość w oknie. Moc bierna Q [var]. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "unit": "suffix: var"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 5,
+        "x": 15,
+        "y": 0
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc bierna Q\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'reactive_power' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'reactive_power' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Moc bierna Q",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Współczynnik mocy PF: ostatnia wartość w oknie. PF = P / S (cos φ przy przebiegach sinusoidalnych), bez jednostki. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Współczynnik mocy PF\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'power_factor' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'power_factor' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Współczynnik mocy PF",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Ostatnia, minimalna, maksymalna i średnia wartość każdej wielkości w wybranym oknie czasu. Licznik symulatora: wielkości spoza modelu jako „Nie symulowane”.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 2,
+          "mappings": [
+            {
+              "options": {
+                "-999999": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Nie symulowane"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "noValue": "Brak danych (mapa v1)",
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 14,
+        "w": 24,
+        "x": 0,
+        "y": 3
+      },
+      "id": 6,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT CASE metric WHEN 'voltage' THEN 'Napięcie U [V]' WHEN 'current' THEN 'Prąd I [A]' WHEN 'active_power' THEN 'Moc czynna P [W]' WHEN 'reactive_power' THEN 'Moc bierna Q [var]' WHEN 'apparent_power' THEN 'Moc pozorna S [VA]' WHEN 'power_factor' THEN 'PF' WHEN 'frequency' THEN 'Częstotliwość f [Hz]' WHEN 'thd_voltage' THEN 'THD U [%]' WHEN 'thd_current' THEN 'THD I [%]' WHEN 'phase_angle' THEN 'Kąt U–I [°]' ELSE 'Temperatura [°C]' END AS \"Wielkość\", last(value, time) AS \"Ostatnia\", min(value) AS \"Min\", max(value) AS \"Maks\", avg(value) AS \"Średnia\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric IN ('voltage','current','active_power','reactive_power','apparent_power','power_factor','frequency','thd_voltage','thd_current','phase_angle','meter_temperature') GROUP BY metric UNION ALL SELECT CASE metric WHEN 'voltage' THEN 'Napięcie U [V]' WHEN 'current' THEN 'Prąd I [A]' WHEN 'active_power' THEN 'Moc czynna P [W]' WHEN 'reactive_power' THEN 'Moc bierna Q [var]' WHEN 'apparent_power' THEN 'Moc pozorna S [VA]' WHEN 'power_factor' THEN 'PF' WHEN 'frequency' THEN 'Częstotliwość f [Hz]' WHEN 'thd_voltage' THEN 'THD U [%]' WHEN 'thd_current' THEN 'THD I [%]' WHEN 'phase_angle' THEN 'Kąt U–I [°]' ELSE 'Temperatura [°C]' END, -999999::float8, -999999::float8, -999999::float8, -999999::float8 FROM unnest(ARRAY['voltage','current','active_power','reactive_power','apparent_power','power_factor','frequency','thd_voltage','thd_current','phase_angle','meter_temperature']) AS v(metric) WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = v.metric AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Wartości w oknie",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Napięcie fazowe [V]. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": 5000
+          },
+          "decimals": 2,
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+          "unit": "volt"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Napięcie U\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'voltage' GROUP BY 1 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Napięcie U",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Prąd [A]. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": 5000
+          },
+          "decimals": 2,
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+          "unit": "amp"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Prąd I\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'current' GROUP BY 1 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Prąd I",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Moc czynna P [W]: faktycznie pobierana energia. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": 5000
+          },
+          "decimals": 2,
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+          "unit": "watt"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc czynna P\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'active_power' GROUP BY 1 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Moc czynna P",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "Moc bierna Q [var]. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": 5000
+          },
+          "decimals": 2,
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+          "unit": "suffix: var"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 10,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc bierna Q\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'reactive_power' GROUP BY 1 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Moc bierna Q",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aip-timescaledb"
+      },
+      "description": "PF = P / S (cos φ przy przebiegach sinusoidalnych), bez jednostki. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": 5000
+          },
+          "decimals": 2,
+          "max": 1,
+          "min": 0,
+          "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+          "unit": ""
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "id": 11,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Współczynnik mocy PF\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'power_factor' GROUP BY 1 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Współczynnik mocy PF",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": true,
+      "description": "Moc pozorna, częstotliwość, THD, kąt U–I i temperatura licznika – wielkości mierzone tylko przez licznik prawdziwy (Finder, mapa v2); symulator ich nie ma. Domyślnie zwinięty, kliknij tytuł, żeby rozwinąć.",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 38
+      },
+      "id": 12,
+      "panels": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Moc pozorna S: ostatnia wartość w oknie. Moc pozorna S [VA] = U × I. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "mappings": [
+                {
+                  "options": {
+                    "-999999": {
+                      "color": "text",
+                      "index": 0,
+                      "text": "Nie symulowane"
+                    }
+                  },
+                  "type": "value"
+                }
+              ],
+              "unit": "voltamp"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 3,
+            "w": 4,
+            "x": 0,
+            "y": 39
+          },
+          "id": 13,
+          "options": {
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc pozorna S\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'apparent_power' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'apparent_power' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Moc pozorna S",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Częstotliwość f: ostatnia wartość w oknie. Częstotliwość sieci [Hz]. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "mappings": [
+                {
+                  "options": {
+                    "-999999": {
+                      "color": "text",
+                      "index": 0,
+                      "text": "Nie symulowane"
+                    }
+                  },
+                  "type": "value"
+                }
+              ],
+              "unit": "hertz"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 3,
+            "w": 4,
+            "x": 4,
+            "y": 39
+          },
+          "id": 14,
+          "options": {
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Częstotliwość f\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'frequency' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'frequency' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Częstotliwość f",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "THD napięcia (THD U): ostatnia wartość w oknie. Zawartość harmonicznych napięcia U1 [%] (mapa v2). Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "mappings": [
+                {
+                  "options": {
+                    "-999999": {
+                      "color": "text",
+                      "index": 0,
+                      "text": "Nie symulowane"
+                    }
+                  },
+                  "type": "value"
+                }
+              ],
+              "noValue": "Brak danych (mapa v1)",
+              "unit": "percent"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 3,
+            "w": 4,
+            "x": 8,
+            "y": 39
+          },
+          "id": 15,
+          "options": {
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"THD napięcia (THD U)\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'thd_voltage' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'thd_voltage' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "THD napięcia",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "THD prądu (THD I): ostatnia wartość w oknie. Zawartość harmonicznych prądu I1 [%] (mapa v2). Zasilacze impulsowe dają wartości rzędu 100–150%. Przy małym prądzie względem zakresu licznika (80 mA wobec 40 A) wartość może być niepewna. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "mappings": [
+                {
+                  "options": {
+                    "-999999": {
+                      "color": "text",
+                      "index": 0,
+                      "text": "Nie symulowane"
+                    }
+                  },
+                  "type": "value"
+                }
+              ],
+              "noValue": "Brak danych (mapa v1)",
+              "unit": "percent"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 3,
+            "w": 4,
+            "x": 12,
+            "y": 39
+          },
+          "id": 16,
+          "options": {
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"THD prądu (THD I)\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'thd_current' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'thd_current' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "THD prądu",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Kąt U–I: ostatnia wartość w oknie. Kąt między napięciem a prądem [°] (mapa v2). U nas kąt jest ujemny przy mocy biernej Q < 0 (zmierzone 25.11.2026: −50,6° przy Q ≈ −9 var); konwencja znaku Findera nie jest potwierdzona w dokumentacji. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "mappings": [
+                {
+                  "options": {
+                    "-999999": {
+                      "color": "text",
+                      "index": 0,
+                      "text": "Nie symulowane"
+                    }
+                  },
+                  "type": "value"
+                }
+              ],
+              "noValue": "Brak danych (mapa v1)",
+              "unit": "degree"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 3,
+            "w": 4,
+            "x": 16,
+            "y": 39
+          },
+          "id": 17,
+          "options": {
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Kąt U–I\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'phase_angle' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'phase_angle' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Kąt U–I",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Temperatura licznika: ostatnia wartość w oknie. Temperatura wewnętrzna licznika [°C] (mapa v2), odświeżana w PLC co 10 s. Licznik symulatora bez tej wielkości: „Nie symulowane”.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "decimals": 2,
+              "mappings": [
+                {
+                  "options": {
+                    "-999999": {
+                      "color": "text",
+                      "index": 0,
+                      "text": "Nie symulowane"
+                    }
+                  },
+                  "type": "value"
+                }
+              ],
+              "noValue": "Brak danych (mapa v1)",
+              "unit": "celsius"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 3,
+            "w": 4,
+            "x": 20,
+            "y": 39
+          },
+          "id": 18,
+          "options": {
+            "colorMode": "none",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Temperatura licznika\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'meter_temperature' GROUP BY 1 UNION ALL SELECT now(), -999999::float8 WHERE EXISTS (SELECT 1 FROM devices s WHERE s.device_id = '$device' AND s.source = 'sim') AND NOT EXISTS (SELECT 1 FROM measurements n WHERE n.device_id = '$device' AND n.metric = 'meter_temperature' AND n.time > now() - interval '1 day') AND EXISTS (SELECT 1 FROM measurements a WHERE a.device_id = '$device' AND a.time > now() - interval '1 day') ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Temperatura licznika",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Moc pozorna S [VA] = U × I. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": 5000
+              },
+              "decimals": 2,
+              "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+              "unit": "voltamp"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 42
+          },
+          "id": 19,
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Moc pozorna S\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'apparent_power' GROUP BY 1 ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Moc pozorna S",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Częstotliwość sieci [Hz]. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": 5000
+              },
+              "decimals": 2,
+              "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+              "unit": "hertz"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 42
+          },
+          "id": 20,
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Częstotliwość f\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'frequency' GROUP BY 1 ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Częstotliwość f",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Zawartość harmonicznych napięcia U1 [%] (mapa v2). Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": 5000
+              },
+              "decimals": 2,
+              "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+              "unit": "percent"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 49
+          },
+          "id": 21,
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"THD napięcia (THD U)\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'thd_voltage' GROUP BY 1 ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "THD napięcia (THD U)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Zawartość harmonicznych prądu I1 [%] (mapa v2). Zasilacze impulsowe dają wartości rzędu 100–150%. Przy małym prądzie względem zakresu licznika (80 mA wobec 40 A) wartość może być niepewna. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": 5000
+              },
+              "decimals": 2,
+              "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+              "unit": "percent"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 49
+          },
+          "id": 22,
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"THD prądu (THD I)\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'thd_current' GROUP BY 1 ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "THD prądu (THD I)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aip-timescaledb"
+          },
+          "description": "Kąt między napięciem a prądem [°] (mapa v2). U nas kąt jest ujemny przy mocy biernej Q < 0 (zmierzone 25.11.2026: −50,6° przy Q ≈ −9 var); konwencja znaku Findera nie jest potwierdzona w dokumentacji. Średnia w kroku wykresu; luki dłuższe niż 5 s przerywają linię (brak danych, nie zero).",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": 5000
+              },
+              "decimals": 2,
+              "noValue": "Brak danych (mapa v1) albo wielkość nie symulowana",
+              "unit": "degree"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 56
+          },
+          "id": 23,
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "aip-timescaledb"
+              },
+              "editorMode": "code",
+              "format": "time_series",
+              "hide": false,
+              "rawQuery": true,
+              "rawSql": "SELECT $__timeGroupAlias(time, $__interval), avg(value) AS \"Kąt U–I\" FROM measurements WHERE $__timeFilter(time) AND device_id = '$device' AND metric = 'phase_angle' GROUP BY 1 ORDER BY 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Kąt U–I",
+          "type": "timeseries"
+        }
+      ],
+      "title": "Jakość zasilania i diagnostyka licznika",
+      "type": "row"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": [
+    "AI Predykcja"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "aip-timescaledb"
+        },
+        "definition": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled ORDER BY 1",
+        "hide": 0,
+        "includeAll": false,
+        "label": "Licznik",
+        "multi": false,
+        "name": "device",
+        "query": "SELECT device_id AS __value, name || CASE WHEN source = 'sim' THEN ' (SYMULACJA)' ELSE '' END AS __text FROM devices WHERE kind = 'energy_meter' AND enabled ORDER BY 1",
+        "refresh": 1,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "timezone": "Europe/Warsaw",
+  "title": "Licznik na żywo",
+  "uid": "aip-na-zywo",
+  "version": 1
+}

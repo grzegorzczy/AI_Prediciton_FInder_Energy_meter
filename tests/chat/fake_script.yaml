@@ -1,0 +1,31 @@
+# E6 k6: scenariusz atrapy modelu dla usługi chat na aip-test (tests/run-chat-k6.sh, A3 – bez prawdziwego modelu na IPC).
+# Pytanie (dokładnie jak w oknie) → wywołanie, które zwróciłby model; kod dalej robi to samo co z prawdziwym modelem
+# (walidacja, dopytanie, okres z pytania, narzędzie, szablon). Dane: tests/chat/tooldata.py, zegar 2.12.2026 10:17:30.
+# Każde wywołanie przechodzi catalog.validate (tests/chat/test_app.py). Pytanie spoza listy → komunikat atrapy.
+questions:
+  # przyciski z config/chat.yaml (suggestions)
+  "Ile energii zużyły wczoraj wszystkie maszyny i ile to kosztowało?":
+    {tool: energy_summary, args: {device: all, period: {kind: yesterday}}}
+  "Jaki jest teraz stan maszyn?":
+    {tool: device_status, args: {device: all}}
+  "Jaki jest stan techniczny pompy?":
+    {tool: pump_condition, args: {device: sim_pump_p101}}
+  "Jakie alarmy są otwarte?":
+    {tool: events, args: {open_only: true}}
+  "Która maszyna kosztowała najwięcej w tym miesiącu?":
+    {tool: ranking, args: {measure: cost, period: {kind: this_month}}}
+  "Czy dziś były przerwy w danych?":
+    {tool: data_quality, args: {device: all, period: {kind: today}}}
+  # tabela dłuższa niż 20 wierszy (reszta w CSV), raport T10, dopytanie przez kod, ścieżka SQL
+  "Ile energii zużyła chłodnia w zeszłym miesiącu dzień po dniu?":
+    {tool: energy_summary, args: {device: sim_chlodnia, group_by: day, period: {kind: last_month}}}
+  "Przygotuj raport CSV zużycia dzień po dniu za zeszły miesiąc.":
+    {tool: csv_report, args: {report: energy_daily, period: {kind: last_month}}}
+  "Ile energii zużyto wczoraj?":
+    {tool: energy_summary, args: {period: {kind: yesterday}}}
+  "Jaka była wczoraj maksymalna moc czynna licznika Finder?":
+    {tool: measurement_stats, args: {device: finder_7m24_1, metric: active_power, agg: max, period: {kind: yesterday}}}
+  "Jakie urządzenia są zapisane w bazie?":
+    {tool: sql, args: {}}
+sql:
+  "Jakie urządzenia są zapisane w bazie?": "SELECT device_id, name, kind, source FROM chat_devices ORDER BY device_id"

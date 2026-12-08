@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Czat AI</title>
+<link rel="stylesheet" href="static/style.css">
+<script src="static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="title"><strong id="plant">Czat AI</strong><span class="sub">czat z danymi zakładu – tylko odczyt</span></div>
+  <div class="badges">
+    <span class="badge" id="model-badge" title="Stan modelu lokalnego">model: …</span>
+    <span class="badge" id="cloud-badge" title="Model w chmurze">chmura: …</span>
+    <span class="badge" id="age-badge" title="Wiek najnowszego odczytu w bazie">dane: …</span>
+    <button type="button" id="new-btn" class="secondary" title="Kończy wątek – następne pytanie bez historii">Nowa rozmowa</button>
+  </div>
+</header>
+
+<div id="warming" class="banner hidden" role="status"></div>
+
+<main id="conversation" aria-live="polite">
+  <p class="hint" id="intro">Zapytaj o zużycie i koszty energii, stany maszyn, zdarzenia, pompę albo jakość danych. Liczby
+  pochodzą z bazy (narzędzia i zapytania sprawdzone przez kod), model tylko wybiera narzędzie. Czat niczego nie zmienia.</p>
+</main>
+
+<footer class="bottom">
+  <div id="progress" class="progress hidden" role="status">
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="progress-time">0 s</span>
+    <span id="progress-stage"></span>
+    <button type="button" id="cancel-btn" class="danger">Przerwij</button>
+  </div>
+  <div id="suggestions" class="suggestions"></div>
+  <form id="ask-form" autocomplete="off">
+    <textarea id="question" rows="2" maxlength="500" placeholder="Wpisz pytanie, np. Ile energii zużył wczoraj pasteryzator?"></textarea>
+    <button type="submit" id="ask-btn">Zapytaj</button>
+  </form>
+  <div id="cloud-controls" class="cloud hidden">
+    <label><input type="checkbox" id="cloud-toggle"> Wyślij to pytanie do chmury</label>
+    <label>Model: <select id="cloud-choice"></select></label>
+    <details id="quota">
+      <summary>Limity chmury dziś</summary>
+      <table class="quota"><thead><tr><th>Model</th><th>Dziś</th><th>W tej minucie</th><th>Odnowienie</th><th>Stan</th></tr></thead>
+        <tbody id="quota-rows"></tbody></table>
+      <p class="hint" id="quota-note"></p>
+    </details>
+  </div>
+</footer>
+
+<div id="preview" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+  <div class="modal-box">
+    <h2 id="preview-title">Podgląd treści wysyłanej do chmury</h2>
+    <p id="preview-note" class="hint"></p>
+    <p>Model: <strong id="preview-model"></strong></p>
+    <pre id="preview-payload"></pre>
+    <div class="modal-actions">
+      <button type="button" id="preview-send">Wyślij do chmury</button>
+      <button type="button" id="preview-cancel" class="secondary">Anuluj</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -51,7 +51,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    environment:
+    environment: &grafana-test-env
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${TEST_GRAFANA_ADMIN_PASSWORD:?uzyj tests/run-tests.sh}
       GF_SECURITY_SECRET_KEY: ${TEST_GRAFANA_SECRET_KEY:?uzyj tests/run-tests.sh}
@@ -74,6 +74,72 @@ services:
       - ./grafana/dashboards:/etc/grafana/dashboards:ro
     tmpfs:
       - /var/lib/grafana:mode=1777
+    mem_limit: 512m
+    memswap_limit: 512m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # --- E6 k6: okno czatu z atrapą modelu i osadzenie w Grafanie (profil chat – tylko przez tests/run-chat-k6.sh) ----------------
+  # Zwykły przebieg testów (run-tests.sh) tych usług nie uruchamia. Porty inne niż produkcja (Grafana 3000, czat 8080 od k8);
+  # adresy z przeglądarki – config/chat.yaml web.profiles.aip_test (U4). Dane: tests/chat/tooldata.py (zegar 2.12.2026).
+  chat:
+    profiles: [chat]
+    build:
+      context: ./services/chat
+    image: aip-chat:test
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      POSTGRES_DB: energy
+      APP_CHAT_PASSWORD: ${TEST_APP_CHAT_PASSWORD:-}
+      APP_CHAT_SQL_PASSWORD: ${TEST_APP_CHAT_SQL_PASSWORD:-}
+      APP_CHAT_LOG_PASSWORD: ${TEST_APP_CHAT_LOG_PASSWORD:-}
+      CHAT_BASIC_USER: czat
+      CHAT_BASIC_PASSWORD: ${TEST_CHAT_BASIC_PASSWORD:-}
+      CHAT_LLM: fake                                  # A3: atrapa modelu, bez Ollamy
+      CHAT_FAKE_SCRIPT: /config-test/fake_script.yaml
+      CHAT_FROZEN_NOW: "2026-12-02T10:17:30+01:00"   # zegar danych tooldata (tylko z atrapą)
+      CHAT_WEB_PROFILE: aip_test
+      CHAT_APP_VERSION: e6-k6-aip-test
+    volumes:
+      - ./config:/config:ro
+      - ./tests/chat/fake_script.yaml:/config-test/fake_script.yaml:ro
+    tmpfs:
+      - /var/lib/chat:uid=10006,gid=10006,mode=0750
+      - /tmp
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "18080:8080"
+    mem_limit: 256m
+    memswap_limit: 256m
+
+  grafana-chat:
+    # Jak usługa grafana wyżej (ta sama wersja i provisioning) + GF_PANELS_DISABLE_SANITIZE_HTML=true (O2: tylko aip-test do k8)
+    # i zestaw pulpitów z „Czat AI” (grafana/dashboards-chat/, generator – profil aip_test).
+    profiles: [chat]
+    image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *grafana-test-env
+      GF_PANELS_DISABLE_SANITIZE_HTML: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards-chat:/etc/grafana/dashboards:ro
+    tmpfs:
+      - /var/lib/grafana:mode=1777
+    ports:
+      - "13000:3000"
     mem_limit: 512m
     memswap_limit: 512m
     healthcheck:

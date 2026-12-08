@@ -131,3 +131,20 @@ suggestions:
   - "Jakie alarmy są otwarte?"
   - "Która maszyna kosztowała najwięcej w tym miesiącu?"
   - "Czy dziś były przerwy w danych?"
+
+# Okno czatu (k6: D10, O2, U4). Adresy osiągalne z PRZEGLĄDARKI użytkownika – nigdy nazwa usługi Dockera (U4).
+#   grafana_url – jedyny adres w nagłówku Content-Security-Policy: frame-ancestors (ramka czatu tylko w tej Grafanie)
+#                 i początek linków „Otwórz w Grafanie”;
+#   chat_url    – adres <iframe> w pulpicie „Czat AI” i link „Czat AI (osobne okno)” w nagłówku pulpitów.
+# Logowanie: HTTP Basic, jedno konto z .env (CHAT_BASIC_USER, CHAT_BASIC_PASSWORD – zasada 6). Pełne logowanie i role – etap 7.
+# state_dir – wolumen usługi chat: pliki CSV (podkatalog csv, ważne limits.csv_valid_days) i blokada jednego procesu (chat.lock).
+# profiles.aip_test – zrzut osadzenia na aip-test (k6, docker-compose.test.yml, profil chat): porty inne niż produkcja;
+# usługa bierze profil ze zmiennej CHAT_WEB_PROFILE, generator pulpitów – do katalogu grafana/dashboards-chat/.
+web:
+  plant_name: "Zakład 1"            # nagłówek okna (site.yaml: site zaklad1) – nazwa do potwierdzenia
+  port: 8080                        # D10
+  grafana_url: "http://jumo-ipc:3000"
+  chat_url: "http://jumo-ipc:8080"
+  state_dir: /var/lib/chat
+  profiles:
+    aip_test: {grafana_url: "http://jumo-ipc:13000", chat_url: "http://jumo-ipc:18080"}

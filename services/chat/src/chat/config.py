@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -25,7 +25,7 @@ from .errors import CallError, ConfigError
 MEASUREMENT_KEYS = ("llm.models", "llm.default_model", "llm.num_ctx", "llm.num_thread", "llm.keep_alive",
                     "thread.max_exchanges", "response_time_target.p50_s", "response_time_target.p95_s")
 TOP_KEYS = {"llm", "thread", "response_time_target", "limits", "quality", "cloud", "aliases", "examples", "link_answers",
-            "suggestions"}
+            "suggestions", "web"}
 LLM_KEYS = {"provider", "ollama_url", "models", "default_model", "num_ctx", "num_thread", "keep_alive", "temperature", "seed",
             "strict_schema"}
 LIMIT_KEYS = ("minute_data_days", "daily_data_days", "hourly_csv_days", "raw_measurements_days", "statement_timeout_s",
@@ -69,6 +69,17 @@ class ChatConfig:
     link_answers: tuple[dict, ...] = ()       # katalog odpowiedzi z odesłaniem do pulpitu (L7, L8, L9) – k4
     suggestions: tuple[str, ...] = ()         # przykładowe pytania (D4 odmowa, D10 przyciski)
     holidays: frozenset[date] = frozenset()   # site.yaml calendar.holidays – typ dnia (L9) w wynikach T1, T3, T5, T11
+    web: dict = field(default_factory=dict)   # okno czatu (k6): adresy Grafany i czatu, port, katalog stanu
+
+    def web_urls(self, profile: str | None = None) -> tuple[str, str]:
+        """(grafana_url, chat_url) – produkcja albo profil z web.profiles (aip_test). Adresy tylko z configu (U4)."""
+        if not profile:
+            return self.web["grafana_url"], self.web["chat_url"]
+        try:
+            p = self.web["profiles"][profile]
+        except KeyError:
+            raise ConfigError(f"web.profiles: brak profilu {profile!r}") from None
+        return p["grafana_url"], p["chat_url"]
 
     def day_type(self, d: date) -> str:
         """Typ dnia jak w analityce (site.yaml): workday (pn–pt bez świąt) / saturday / sunday_holiday."""
@@ -317,6 +328,54 @@ def _link_answers(raw: Any) -> tuple[dict, ...]:
     return tuple(out)
 
 
+# Adres z przeglądarki użytkownika (U4): tylko schemat, host i port – bez ścieżki, zapytania i danych logowania (nagłówek
+# frame-ancestors, <iframe> w pulpicie i linki „Otwórz w Grafanie” składają resztę same).
+_WEB_URL = re.compile(r"^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$")
+_PROFILE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+def _web_url(v: Any, where: str) -> str:
+    if not isinstance(v, str) or not _WEB_URL.match(v):
+        raise ConfigError(f"{where}: oczekiwany adres http(s)://host[:port] bez ścieżki (adres z przeglądarki użytkownika)")
+    port = v.rsplit(":", 1)[-1]
+    if port.isdigit() and not 1 <= int(port) <= 65535:
+        raise ConfigError(f"{where}: port poza zakresem 1–65535")
+    return v
+
+
+def _web(raw: Any) -> dict:
+    """Okno czatu (k6, D10, U4): nazwa zakładu, port, adresy Grafany i czatu (produkcja + profile, np. aip_test), katalog stanu."""
+    _no_unknown(raw, {"plant_name", "port", "grafana_url", "chat_url", "state_dir", "profiles"}, "web")
+    name = _need(raw, "plant_name", "web")
+    if not isinstance(name, str) or not name.strip() or len(name) > 80:
+        raise ConfigError("web.plant_name: nazwa zakładu (1–80 znaków)")
+    port = _pos_int(_need(raw, "port", "web"), "web.port")
+    if port > 65535:
+        raise ConfigError("web.port: port poza zakresem 1–65535")
+    for key in ("grafana_url", "chat_url"):
+        _web_url(_need(raw, key, "web"), f"web.{key}")
+    if raw["grafana_url"] == raw["chat_url"]:
+        raise ConfigError("web: czat i Grafana pod tym samym adresem")
+    sd = _need(raw, "state_dir", "web")
+    if not isinstance(sd, str) or not sd.startswith("/") or sd.rstrip("/") in ("", "/"):
+        raise ConfigError("web.state_dir: ścieżka bezwzględna do wolumenu usługi chat")
+    profiles = raw.get("profiles") or {}
+    if not isinstance(profiles, dict):
+        raise ConfigError("web.profiles: słownik nazwa → {grafana_url, chat_url}")
+    out_profiles = {}
+    for pname, p in profiles.items():
+        where = f"web.profiles.{pname}"
+        if not isinstance(pname, str) or not _PROFILE.match(pname):
+            raise ConfigError(f"{where}: nazwa profilu małymi literami (np. aip_test)")
+        _no_unknown(p, {"grafana_url", "chat_url"}, where)
+        g = _web_url(_need(p, "grafana_url", where), f"{where}.grafana_url")
+        c = _web_url(_need(p, "chat_url", where), f"{where}.chat_url")
+        if g == c:
+            raise ConfigError(f"{where}: czat i Grafana pod tym samym adresem")
+        out_profiles[pname] = {"grafana_url": g, "chat_url": c}
+    return {**raw, "plant_name": name.strip(), "profiles": out_profiles}
+
+
 def _suggestions(raw: Any) -> tuple[str, ...]:
     if not isinstance(raw, list) or not 3 <= len(raw) <= 10 or not all(isinstance(q, str) and q.strip() for q in raw):
         raise ConfigError("suggestions: od 3 do 10 pytań (tekst)")
@@ -378,7 +437,8 @@ def load_config_dicts(chat: Any, devices_raw: Any, site_raw: Any, require_comple
     if llm.get("models") is not None and llm.get("default_model") is None and require_complete:
         raise ConfigError("llm.default_model: wymagany")
     return ChatConfig(tz, devices, aliases, llm, dict(thread), dict(rtt), dict(limits), quality, cloud, tuple(examples), pending,
-                      _link_answers(chat["link_answers"]), _suggestions(chat["suggestions"]), _holidays(site_raw))
+                      _link_answers(chat["link_answers"]), _suggestions(chat["suggestions"]), _holidays(site_raw),
+                      _web(chat["web"]))
 
 
 def _holidays(site_raw: Any) -> frozenset[date]:
