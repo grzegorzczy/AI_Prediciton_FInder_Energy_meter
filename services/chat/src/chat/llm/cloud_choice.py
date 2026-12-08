@@ -66,8 +66,8 @@ class CloudChoice(LLMProvider):
         history = tuple(history)
         return self._ask(lambda p: p.choose_tool(question, history, now))
 
-    def write_sql(self, question: str, schema_text: str, now: datetime) -> LLMReply:
-        return self._ask(lambda p: p.write_sql(question, schema_text, now))
+    def write_sql(self, question: str, schema_text: str, now: datetime, *, correction: str | None = None) -> LLMReply:
+        return self._ask(lambda p: p.write_sql(question, schema_text, now, correction=correction))
 
     # --- wnętrze --------------------------------------------------------------------------------------------------------------
 

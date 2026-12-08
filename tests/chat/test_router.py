@@ -245,14 +245,6 @@ def test_out_of_scope_refusal_with_three_examples(cfg, q, reason):
     assert_log_ok(out)
 
 
-def test_sql_path_waits_for_k5(cfg):
-    q = "Które 3 dni listopada miały najwyższy koszt energii pakowaczki?"
-    r, _, tools = make(cfg, {q: {"tool": "sql", "args": {}}})
-    out, _ = ask(r, q)
-    assert out.status == "error" and out.log[-1].path == "sql" and not tools.calls
-    assert_log_ok(out)
-
-
 @pytest.mark.parametrize("q, uid", [("Pokaż histogram napięcia z ostatniego tygodnia", "aip-jakosc"),
                                     ("Ile wierszy na minutę zapisuje baza?", "aip-diagnostyka"),
                                     ("Ile jest wierszy na minute z licznika?", "aip-diagnostyka"),

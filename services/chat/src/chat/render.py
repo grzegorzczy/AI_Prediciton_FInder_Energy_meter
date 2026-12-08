@@ -9,8 +9,10 @@ zasada twarda 8 – szacowana liczba dni do przekroczenia progu z przedziałem, 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from . import catalog
@@ -164,11 +166,21 @@ class Answer:
         return "\n".join(p for p in parts if p)
 
 
+def _wording_key(text: str) -> str:
+    """Tekst do porównania z FORBIDDEN: małe litery bez polskich znaków, „_”, cudzysłowy i inne znaki → spacja (aliasy kolumn
+    od modelu na ścieżce SQL: prognoza_awarii, "Przewidywana awaria" – review k5 W1)."""
+    low = text.lower().translate(_PL_ASCII)
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", low).split())
+
+
+_PL_ASCII = str.maketrans("ąćęłńóśźż", "acelnoszz")
+
+
 def check_wording(text: str) -> None:
     """Zasada twarda 8: zakazane sformułowania nigdy nie wychodzą (druga linia za testami szablonów)."""
-    low = text.lower()
+    key = _wording_key(text)
     for phrase in FORBIDDEN:
-        if phrase in low:
+        if _wording_key(phrase) in key:
             raise ValueError(f"zakazane sformułowanie w odpowiedzi: {phrase!r}")
 
 
@@ -592,6 +604,53 @@ def refusal(reason: str, examples: list[str]) -> Answer:
     else:
         text = "Odpowiadam tylko na pytania o dane z zakładu: energia i koszty, stany maszyn, zdarzenia, pompa, jakość danych."
     return Answer(text=text, notes=["Możesz zapytać na przykład: " + "; ".join(f"„{e}”" for e in examples[:3]) + "."])
+
+
+SQL_NOTE = ("Odpowiedź z zapytania SQL napisanego przez model i sprawdzonego przez walidator (tylko widoki chat_*, tylko odczyt) – "
+            "sprawdź, czy liczy to, o co pytasz.")
+SQL_CANNOT = "Nie umiem odpowiedzieć na to pytanie – zapytanie do bazy nie powiodło się."
+
+
+def sql_value(v: Any) -> str:
+    """Komórka wyniku SQL po polsku (D8): liczby z przecinkiem, daty jak w innych odpowiedziach, NULL = brak danych."""
+    if v is None:
+        return "brak danych"
+    if isinstance(v, bool):
+        return "tak" if v else "nie"
+    if isinstance(v, datetime):
+        return dt_text(v)
+    if isinstance(v, date):
+        return date_text(v)
+    if isinstance(v, int):
+        return num(v, 0)
+    if isinstance(v, (float, Decimal)):
+        return num(v, 0 if float(v).is_integer() and abs(float(v)) >= 1000 else 2)
+    return str(v)
+
+
+def sql_answer(columns: list[str], rows: list[tuple], sql: str, limit: int = 20) -> Answer:
+    """Ścieżka SQL (D5): wynik w tabeli ≤ 20 wierszy, pewność „średnia”, zapytanie widoczne pod odpowiedzią."""
+    n = len(rows)
+    if n == 0:
+        text = "Zapytanie nie zwróciło żadnego wiersza – brak danych spełniających warunki pytania."
+    elif n == 1 and len(columns) == 1:
+        text = f"Wynik: {sql_value(rows[0][0])} ({columns[0]})."
+    else:
+        text = f"Wynik zapytania do bazy – {n} {_rows_word(n)}."
+    answer = Answer(text=text, notes=[SQL_NOTE], confidence="średnia")
+    if n and not (n == 1 and len(columns) == 1):
+        answer.headers = list(columns)
+        answer.rows = [[sql_value(v) for v in r] for r in rows[:limit]]
+        if n > limit:
+            answer.notes.append(f"Pokazano {limit} pierwszych z {n} wierszy.")
+    answer.notes.append(f"Zapytanie: {sql}")
+    return answer
+
+
+def _rows_word(n: int) -> str:
+    if n == 1:
+        return "wiersz"
+    return "wiersze" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "wierszy"
 
 
 def link_answer(entry: dict) -> Answer:

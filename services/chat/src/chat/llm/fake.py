@@ -52,7 +52,10 @@ class FakeProvider(LLMProvider):
         value = self._answer(self._script, question.strip(), question, history, now)
         return LLMReply(value, PROVIDER, self.model)
 
-    def write_sql(self, question: str, schema_text: str, now: datetime) -> LLMReply:
-        self.calls.append({"kind": "write_sql", "question": question, "schema_text": schema_text, "now": now})
-        value = self._answer(self._sql, question.strip(), question, schema_text, now)
+    def write_sql(self, question: str, schema_text: str, now: datetime, *, correction: str | None = None) -> LLMReply:
+        self.calls.append({"kind": "write_sql", "question": question, "schema_text": schema_text, "now": now,
+                           "correction": correction})
+        first = question.strip().split("\n")[0]       # pytanie bez podpowiedzi dat od kodu (k5)
+        key = first if correction is None else f"{first}\n{correction}"
+        value = self._answer(self._sql, key, question, schema_text, now)
         return LLMReply(value, PROVIDER, self.model)

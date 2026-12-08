@@ -7,8 +7,8 @@ Liczby, okresy i odpowiedź liczy kod. Dostawca zwraca `LLMReply`: surowe wywoł
 k4: wspólny prefiks i końcówka promptu – chat/prompt.py (router_prefix: ten sam tekst dla Ollamy i jako systemInstruction
 chmury); `tool_schema_text` zostaje dla zgodności testów k7. Odpowiedź modelu, której nie da się odczytać jako obiektu JSON
 → InvalidModelOutput (router: jedna ponowna próba przy modelu lokalnym).
-Do uzupełnienia w k5: poprawka SQL po błędzie walidatora (D5) – nowy parametr `write_sql`; do chmury wolno wtedy wysłać tylko
-komunikat walidatora, nigdy tekstu błędu bazy (może zawierać wartości z danych).
+k5: poprawka SQL po błędzie (D5) – parametr `correction` w `write_sql` (dopisek do pytania). Do chmury idzie w nim tylko
+komunikat walidatora albo stały opis SQLSTATE, nigdy tekst błędu bazy (może zawierać wartości z danych) – sqlpath.correction_text.
 """
 from __future__ import annotations
 
@@ -111,8 +111,9 @@ class LLMProvider(ABC):
         w strefie zakładu (okres liczy kod, D2)."""
 
     @abstractmethod
-    def write_sql(self, question: str, schema_text: str, now: datetime) -> LLMReply:
-        """Ścieżka SQL (D5): LLMReply.value = tekst jednego SELECT. schema_text – opis widoków chat_* (bez danych)."""
+    def write_sql(self, question: str, schema_text: str, now: datetime, *, correction: str | None = None) -> LLMReply:
+        """Ścieżka SQL (D5): LLMReply.value = tekst jednego SELECT. schema_text – reguły i opis widoków chat_* (bez danych);
+        correction – dopisek przy jedynej poprawce (komunikat walidatora / opis SQLSTATE)."""
 
 
 # --- wspólne kawałki promptu (k4 przeniesie je do routera) --------------------------------------------------------------------

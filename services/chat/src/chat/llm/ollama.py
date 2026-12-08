@@ -95,9 +95,13 @@ class OllamaProvider(LLMProvider):
     def tool_body(self, question: str, history: Iterable[Exchange], now: datetime) -> dict:
         return self.body(self._prefix, self._suffix(question, tuple(history), now), self._tool_format)
 
-    def sql_body(self, question: str, schema_text: str, now: datetime) -> dict:
-        user = f"Now: {now_text(now)}\nQuestion: {question.strip()}"
-        return self.body(f"{SQL_INSTRUCTION}\n{schema_text}", user, SQL_SCHEMA)
+    def sql_body(self, question: str, schema_text: str, now: datetime, correction: str | None = None) -> dict:
+        """N4 (a): ten sam stały prefiks routera co przy wyborze narzędzia (bajt w bajt – po pytaniu SQL następne pytanie
+        routera zostaje ciepłe); część SQL (reguły + opis widoków, też stała) ZA nim; „teraz” i pytanie na końcu."""
+        user = f"{schema_text}\nNow: {now_text(now)}\nQuestion: {question.strip()}"
+        if correction:
+            user += f"\n{correction}"
+        return self.body(self._prefix, user, SQL_SCHEMA)
 
     # --- LLMProvider ----------------------------------------------------------------------------------------------------------
 
@@ -105,8 +109,8 @@ class OllamaProvider(LLMProvider):
         data, usage = self._post(self.tool_body(question, history, now))
         return LLMReply(data, PROVIDER, self.model, None, *usage)
 
-    def write_sql(self, question: str, schema_text: str, now: datetime) -> LLMReply:
-        data, usage = self._post(self.sql_body(question, schema_text, now))
+    def write_sql(self, question: str, schema_text: str, now: datetime, *, correction: str | None = None) -> LLMReply:
+        data, usage = self._post(self.sql_body(question, schema_text, now, correction))
         if not isinstance(data.get("sql"), str):
             raise InvalidModelOutput("Model nie zwrócił zapytania SQL.", model=self.model)
         return LLMReply(data["sql"], PROVIDER, self.model, None, *usage)

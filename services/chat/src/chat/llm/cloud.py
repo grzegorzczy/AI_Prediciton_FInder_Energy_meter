@@ -167,8 +167,9 @@ class GeminiProvider(LLMProvider):
         return cloud_payload(question, self._tool_schema, history, now, self._tool_response, self._schema_field,
                              self._thinking, self._thinking_case)
 
-    def preview_write_sql(self, question: str, schema_text: str, now: datetime) -> dict:
-        return cloud_payload(question, f"{SQL_INSTRUCTION}\n{schema_text}", (), now, SQL_SCHEMA, self._schema_field,
+    def preview_write_sql(self, question: str, schema_text: str, now: datetime, correction: str | None = None) -> dict:
+        text = question if not correction else f"{question.strip()}\n{correction}"   # poprawka: tylko komunikat (k5)
+        return cloud_payload(text, f"{SQL_INSTRUCTION}\n{schema_text}", (), now, SQL_SCHEMA, self._schema_field,
                              self._thinking, self._thinking_case)
 
     # --- LLMProvider ----------------------------------------------------------------------------------------------------------
@@ -180,8 +181,8 @@ class GeminiProvider(LLMProvider):
             raise ProviderError("Model w chmurze zwrócił odpowiedź w niewłaściwej postaci.", cloud_payload=payload)
         return LLMReply(data, PROVIDER, self.model, payload, *usage)
 
-    def write_sql(self, question: str, schema_text: str, now: datetime) -> LLMReply:
-        payload = self.preview_write_sql(question, schema_text, now)
+    def write_sql(self, question: str, schema_text: str, now: datetime, *, correction: str | None = None) -> LLMReply:
+        payload = self.preview_write_sql(question, schema_text, now, correction)
         data, usage = self._post(payload)
         if not isinstance(data, dict) or not isinstance(data.get("sql"), str):
             raise ProviderError("Model w chmurze nie zwrócił zapytania SQL.", cloud_payload=payload)

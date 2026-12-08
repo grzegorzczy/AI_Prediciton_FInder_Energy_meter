@@ -7,6 +7,7 @@ services:
       CHAT_HARNESS_OLLAMA_URL: http://ollama:11434
       CHAT_HARNESS_MODEL: ${CHAT_HARNESS_MODEL:-}
       CHAT_HARNESS_SECTIONS: ${CHAT_HARNESS_SECTIONS:-questions,reserve}
+      CHAT_K5_ONLY_SQL: ${CHAT_K5_ONLY_SQL:-}               # k5: pomiar tylko ścieżki SQL (bez tokenów)
     networks: [default, bench]
 
 networks:

@@ -15,16 +15,15 @@ import chat_harness as H
 from tooldata import NOW
 
 from chat.llm.fake import FakeProvider
-from chat.router import SQL_NOT_READY
 
 QUESTIONS = H.load_questions()
 
 
 @pytest.fixture(scope="module")
-def fake_report(tools_db, cfg):
+def fake_report(tools_db, cfg, sql_config):
     _, admin, chat = tools_db
-    provider = FakeProvider(H.fake_script(QUESTIONS))
-    report = H.run_harness(cfg, provider, chat, admin, NOW, questions=QUESTIONS)
+    provider = FakeProvider(H.fake_script(QUESTIONS), H.fake_sql_script(QUESTIONS))
+    report = H.run_harness(cfg, provider, chat, admin, NOW, questions=QUESTIONS, sql=sql_config)
     print("\n" + report.text())
     return report
 
@@ -32,9 +31,6 @@ def fake_report(tools_db, cfg):
 @pytest.mark.parametrize("qid", [q["id"] for q in QUESTIONS])
 def test_question_on_fake_model(fake_report, qid):
     r = next(x for x in fake_report.results if x.id == qid)
-    if r.pending:                                                  # Q18: ścieżka SQL w k5 – na razie uczciwy komunikat
-        assert r.a and r.status == "error" and SQL_NOT_READY in r.answer, r.line()
-        return
     assert r.passed, r.line()
     assert r.c is not None or qid in NO_NUMBERS, r.line()           # liczby sprawdzone wszędzie, gdzie odpowiedź je podaje
 
@@ -45,7 +41,7 @@ NO_NUMBERS = {"R1", "R2", "R4", "Q19", "Q19a", "Q19b", "Q03a", "Q03b", "Q08b", "
 
 
 def test_criterion_on_fake_model(fake_report):
-    assert fake_report.criterion() == (19, 20)                    # wszystko poza Q18 (k5)
+    assert fake_report.criterion() == (20, 20)                    # k5: Q18 ścieżką SQL
     assert len([r for r in fake_report.results if r.section == "variants"]) == 40
 
 
@@ -53,7 +49,7 @@ def test_criterion_on_fake_model(fake_report):
 
 @pytest.mark.model
 @pytest.mark.skipif(not os.environ.get("CHAT_HARNESS_OLLAMA_URL"), reason="bez CHAT_HARNESS_OLLAMA_URL (Z6, Z8)")
-def test_harness_on_real_model(tools_db, cfg):
+def test_harness_on_real_model(tools_db, cfg, sql_config):
     from chat import prompt
     from chat.llm.ollama import OllamaProvider
 
@@ -62,8 +58,83 @@ def test_harness_on_real_model(tools_db, cfg):
     provider = OllamaProvider(llm, prompt.router_prefix(cfg), lambda q, h, now: prompt.router_suffix(cfg, q, h, now),
                               model=os.environ.get("CHAT_HARNESS_MODEL") or None, timeout_s=600)
     sections = tuple(os.environ.get("CHAT_HARNESS_SECTIONS", "questions,reserve").split(","))
-    report = H.run_harness(cfg, provider, chat, admin, NOW, questions=QUESTIONS + H.load_holdout(), sections=sections)
+    report = H.run_harness(cfg, provider, chat, admin, NOW, questions=QUESTIONS + H.load_holdout(), sections=sections,
+                           sql=sql_config)
     print("\n" + report.text())
     lat = sorted(r.latency_s for r in report.results)
     print(f"Czas odpowiedzi: mediana {lat[len(lat) // 2]:.1f} s, maks. {lat[-1]:.1f} s")
     assert report.results
+
+
+# --- k5: tokeny promptu i zapas do num_ctx (informacyjnie, z modelem) ----------------------------------------------------------
+
+def _eval_count(provider, body: dict, *, cold: bool) -> tuple[int, float]:
+    """prompt_eval_count jednego żądania. cold – keep_alive 0: model zwalnia pamięć po żądaniu, następne liczy prompt od zera
+    (Ollama liczy tylko tokeny spoza pamięci prefiksu). Odpowiedź skrócona do 1 tokenu – liczy się sam prompt."""
+    import json
+    import time
+    import urllib.request
+    body = {**body, "options": {**body["options"], "num_predict": 1}}
+    if cold:
+        body["keep_alive"] = 0
+    req = urllib.request.Request(os.environ["CHAT_HARNESS_OLLAMA_URL"].rstrip("/") + "/api/chat",
+                                 data=json.dumps(body, ensure_ascii=False).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    t0 = time.monotonic()
+    with urllib.request.urlopen(req, timeout=900) as resp:
+        data = json.loads(resp.read())
+    return data["prompt_eval_count"], time.monotonic() - t0
+
+
+@pytest.mark.model
+@pytest.mark.skipif(not os.environ.get("CHAT_HARNESS_OLLAMA_URL"), reason="bez CHAT_HARNESS_OLLAMA_URL (pomiar k5)")
+def test_prompt_tokens_and_sql_path_on_real_model(tools_db, cfg, sql_config):
+    from chat import catalog, prompt, sqlpath
+    from chat.llm.base import Exchange
+    from chat.llm.ollama import SQL_SCHEMA, OllamaProvider
+    from chat.router import Router
+    from chat.tools import ToolContext, run
+
+    _, admin, chat = tools_db
+    llm = {**cfg.llm, "ollama_url": os.environ["CHAT_HARNESS_OLLAMA_URL"]}
+    p = OllamaProvider(llm, prompt.router_prefix(cfg), lambda q, h, now: prompt.router_suffix(cfg, q, h, now),
+                       model=os.environ.get("CHAT_HARNESS_MODEL") or None, timeout_s=900)
+    q18 = next(x for x in QUESTIONS if x["id"] == "Q18")["question"]
+    hist = []
+    for x in QUESTIONS:
+        if x.get("counts_for_criterion") and x["tool"] not in ("sql", "clarify") and len(hist) < cfg.thread["max_exchanges"]:
+            try:
+                hist.append(Exchange(x["question"], catalog.validate(H.fake_call(x))))
+            except Exception:                                      # noqa: BLE001 – pytanie z niepełnym wywołaniem atrapy
+                pass
+    schema = sqlpath.sql_part(sql_config.views.text)
+    correction = sqlpath.correction_text("SELECT local_day, sum(cost_zl) FROM chat_energy_minute WHERE device_id = "
+                                         "'sim_pakowaczka' GROUP BY local_day ORDER BY 2 DESC LIMIT 3",
+                                         "nieznana kolumna (SQLSTATE 42703)")
+    bodies = {
+        "prefiks (system + „?”)": p.body(p._prefix, "?", SQL_SCHEMA),
+        "router, bez historii": p.tool_body(q18, (), NOW),
+        f"router, historia {len(hist)} wymian": p.tool_body(q18, tuple(hist), NOW),
+        "SQL (prefiks + reguły + widoki)": p.sql_body(q18, schema, NOW),
+        "SQL z poprawką": p.sql_body(q18, schema, NOW, correction),
+    }
+    print(f"\nModel {p.model}, num_ctx {llm.get('num_ctx')}:")
+    counts = {}
+    if os.environ.get("CHAT_K5_ONLY_SQL"):                       # tylko ścieżka SQL (Q18, Q18a, Q18b), bez pomiaru tokenów
+        bodies = {}
+    for label, body in bodies.items():
+        counts[label], secs = _eval_count(p, body, cold=True)
+        print(f"  {label}: {counts[label]} tokenów (zimno, {secs:.0f} s)")
+    # N4 (a): po routerze prompt SQL liczy tylko część za wspólnym prefiksem
+    if bodies:
+        _eval_count(p, bodies["router, bez historii"], cold=False)
+        warm, secs = _eval_count(p, bodies["SQL (prefiks + reguły + widoki)"], cold=False)
+        print(f"  SQL po routerze (ciepło): {warm} tokenów policzonych ({secs:.0f} s) – wspólny prefiks z pamięci")
+
+    router = Router(cfg, p, lambda call, at: run(ToolContext(chat, cfg, at), call), app_version="harness", sql=sql_config)
+    for qid in ("Q18", "Q18a", "Q18b"):
+        x = next(v for v in QUESTIONS if v["id"] == qid)
+        r = H.Harness(cfg, router, admin, NOW).run_one(x)
+        print(f"  {r.line()}")
+        print("    " + next((s for s in r.answer.splitlines() if s.startswith(("Zapytanie:", "Powód:"))), r.answer[:200]))
+    assert bodies == {} or counts

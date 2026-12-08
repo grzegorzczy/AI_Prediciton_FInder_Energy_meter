@@ -212,7 +212,8 @@ def test_chat_role_settings(admin):
     common = {"statement_timeout=5s", "idle_in_transaction_session_timeout=30s", "lock_timeout=2s"}
     planner = {"jit=off"}                                                      # k3 (T9 perf): bez kompilacji JIT
     assert rows["app_chat"] == (True, 3, common | planner | {"default_transaction_read_only=on"})
-    assert rows["app_chat_sql"] == (True, 3, common | planner | {"default_transaction_read_only=on"})
+    sql_limits = {"work_mem=16MB", "temp_file_limit=256MB"}                  # k5 (U1 c): duże sortowanie kończy się błędem
+    assert rows["app_chat_sql"] == (True, 3, common | planner | sql_limits | {"default_transaction_read_only=on"})
     assert rows["app_chat_log"] == (True, 2, common | {"default_transaction_read_only=off"})
     for role in CHAT_ROLES:
         attrs = admin.execute("SELECT rolsuper, rolcreatedb, rolcreaterole, rolinherit FROM pg_roles WHERE rolname = %s",

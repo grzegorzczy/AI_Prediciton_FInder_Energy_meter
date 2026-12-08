@@ -54,6 +54,10 @@ CHAT_STATEMENT_TIMEOUT = "5s"
 # statement_timeout does not interrupt the compilation. Generic plans were measured too and are not slower (38 ms), so
 # plan_cache_mode stays at its default.
 CHAT_PLANNER_SETTINGS = {"jit": "off"}
+# E6-k5 (U1 c from the k2 review): the SQL path runs model-written queries. A big sort or hash must end with an error, not eat
+# the shared 16 GB: work_mem per sort/hash node and a cap on temporary files per session (temp_file_limit is superuser-only,
+# so the role cannot raise it; SET and set_config are also rejected by the validator).
+CHAT_SQL_SETTINGS = {"work_mem": "16MB", "temp_file_limit": "256MB"}
 NOT_FOR_READER = ("chat_log",)
 
 
@@ -154,6 +158,9 @@ def sync_chat_roles(conn: psycopg.Connection, passwords: dict[str, str | None]) 
             ident, sql.Literal("on" if read_only else "off")))
         if read_only:
             for name, value in CHAT_PLANNER_SETTINGS.items():
+                conn.execute(sql.SQL("ALTER ROLE {} SET {} = {}").format(ident, sql.Identifier(name), sql.Literal(value)))
+        if role == "app_chat_sql":
+            for name, value in CHAT_SQL_SETTINGS.items():
                 conn.execute(sql.SQL("ALTER ROLE {} SET {} = {}").format(ident, sql.Identifier(name), sql.Literal(value)))
 
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Callable
 
-from . import catalog, intents, period_words, periods, render
+from . import catalog, intents, period_words, periods, render, sqlpath
 from .aliases import normalize
 from .chatlog import ChatLogEntry, attempt_entries
 from .errors import CallError, PeriodError, PeriodTooLong
@@ -111,14 +111,14 @@ def model_text(reply_or_provider) -> str:
 class Router:
     def __init__(self, cfg, local: LLMProvider, runner: Runner, *, cloud_factory: select.CloudFactory | None = None,
                  app_version: str = "dev", clock: Callable[[], float] = time.monotonic,
-                 sql_handler: Callable[..., "Outcome"] | None = None):
+                 sql: sqlpath.SqlConfig | None = None):
         self.cfg = cfg
         self.local = local
         self.runner = runner
         self.cloud_factory = cloud_factory or _no_cloud
         self.app_version = app_version
         self.clock = clock
-        self.sql_handler = sql_handler
+        self.sql = sql                                # None – ścieżka SQL wyłączona (SQL_NOT_READY)
         self.refs = cfg.device_refs()
 
     def new_thread(self) -> Thread:
@@ -127,7 +127,8 @@ class Router:
     # --- pytanie --------------------------------------------------------------------------------------------------------------
 
     def ask(self, question: str, thread: Thread, now: datetime, *, session_id: str, use_cloud: bool = False,
-            cloud_choice: str = AUTO) -> Outcome:
+            cloud_choice: str = AUTO, progress: Callable[[str], None] | None = None) -> Outcome:
+        """progress – opcjonalny komunikat dla strony w trakcie (ścieżka SQL: render.SQL_WAIT przed pisaniem zapytania)."""
         t0 = self.clock()
         q = question.strip() if isinstance(question, str) else ""
         entry = ChatLogEntry(session_id, q, self.local.name, "error", self.app_version)
@@ -164,7 +165,7 @@ class Router:
                 f"„{e}”" for e in self.cfg.suggestions[:3]) + "."]))
             out.log = earlier
             return self._finish(out, entry, t0, error=f"wywołanie odrzucone: {error}")
-        out = self._dispatch(q, call, thread, history, now, entry, reply, t0)
+        out = self._dispatch(provider, q, call, thread, history, now, entry, reply, t0, progress)
         out.log = earlier + out.log
         return out
 
@@ -202,6 +203,9 @@ class Router:
             prompt_tokens = _add(prompt_tokens, reply.prompt_tokens)
             output_tokens = _add(output_tokens, reply.output_tokens)
             reply = replace(reply, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
+            if self._ranking_one_device(reply.value) is not None:
+                # review k4 pkt 4: ranking jednego urządzenia to pytanie spoza narzędzi – ścieżka SQL, bez cichej zamiany
+                return reply, catalog.validate({"tool": "sql", "args": {}}), None
             try:
                 return reply, catalog.validate(reply.value, self.refs), None
             except CallError as exc:
@@ -211,7 +215,7 @@ class Router:
                                      model=getattr(provider, "model", None))
         return reply, None, note
 
-    def _dispatch(self, q, call, thread, history, now, entry, reply, t0) -> Outcome:
+    def _dispatch(self, provider, q, call, thread, history, now, entry, reply, t0, progress=None) -> Outcome:
         tool = call["tool"]
         if tool == "out_of_scope":
             answer = render.refusal(call["args"]["reason"], list(self.cfg.suggestions))
@@ -223,15 +227,140 @@ class Router:
             out = Outcome("clarify", q, render.message(call["args"]["question"]), call=call, choices=choices)
             return self._finish(out, replace(entry, tool_or_sql=tool), t0, reply=reply)
         if tool == "sql":
-            if self.sql_handler is not None:
-                return self.sql_handler(self, q, thread, now, entry, reply, t0)
-            return self._finish(Outcome("error", q, render.message(SQL_NOT_READY), call=call),
-                                replace(entry, path="sql"), t0, error="ścieżka SQL niedostępna (k5)", reply=reply)
+            if self.sql is None:
+                return self._finish(Outcome("error", q, render.message(SQL_NOT_READY), call=call),
+                                    replace(entry, path="sql"), t0, error="ścieżka SQL wyłączona", reply=reply)
+            return self._sql(provider, q, call, thread, now, entry, reply, t0, progress)
         call, override = self._code_period(q, call, now)
         call = self._named_device(q, call)
         out = self._complete(q, call, thread, history, now, entry, reply, t0, override=override)
         out.period_from_code = override
         return out
+
+    def _ranking_one_device(self, value) -> str | None:
+        """Ranking z jednym konkretnym urządzeniem (review k4 pkt 4) → id urządzenia, inaczej None."""
+        if not isinstance(value, dict) or value.get("tool") != "ranking" or not isinstance(value.get("args"), dict):
+            return None
+        dev = value["args"].get("device")
+        return dev if isinstance(dev, str) and dev != "all" and dev in self.refs else None
+
+    # --- ścieżka SQL (D5, k5) -------------------------------------------------------------------------------------------------
+
+    def _sql(self, provider: LLMProvider, q, call, thread, now, entry, reply, t0, progress=None) -> Outcome:
+        """Model pisze SELECT → walidator → wykonanie rolą app_chat_sql. Błąd → jedna poprawka (model lokalny dostaje swoje
+        zapytanie i komunikat, chmura – sam komunikat) → druga porażka: „nie umiem odpowiedzieć”. Do modelu nigdy nie trafia
+        tekst błędu bazy – tylko komunikat walidatora albo stały opis SQLSTATE (sqlpath.SqlFailed)."""
+        cfg = self.sql
+        schema = sqlpath.sql_part(cfg.views.text)
+        routed = self._ranking_one_device(reply.value)
+        if progress is not None:
+            progress(render.SQL_WAIT)
+        prompt_tokens, output_tokens = entry.prompt_tokens, entry.output_tokens
+        payloads: list[dict] = []                     # treści wysłane do chmury przez write_sql (zasada 5)
+        earlier: list[ChatLogEntry] = []
+        attempts: list[dict] = []                     # do chat_log.tool_args: zapytanie modelu i powód odrzucenia
+        correction: str | None = None
+        failure: sqlpath.SqlFailed | None = None
+        last: LLMReply | None = None
+        asked = q + (f"\n{hint}" if (hint := self._sql_period_hint(q, now)) else "")
+        for _ in range(2):
+            model = getattr(provider, "model", None)
+            try:
+                r = provider.write_sql(asked, schema, now, correction=correction)
+            except InvalidModelOutput as exc:
+                if exc.cloud_payload:
+                    payloads.append(exc.cloud_payload)
+                earlier += attempt_entries(entry, exc.earlier_attempts)
+                error, text, failure = "odpowiedź modelu nie była obiektem JSON z polem sql", None, None
+            except ProviderError as exc:
+                if exc.cloud_payload:
+                    payloads.append(exc.cloud_payload)
+                earlier += attempt_entries(entry, exc.earlier_attempts)
+                out = Outcome("error", q, render.message(str(exc)), call=call)
+                out.log = earlier
+                entry = self._sql_entry(entry, attempts, payloads, prompt_tokens, output_tokens, routed)
+                return self._finish(out, replace(entry, path="sql"), t0, error=str(exc), reply=reply)
+            except Exception as exc:                  # noqa: BLE001 – zawsze odpowiedź i wpis chat_log (review k5 B2)
+                out = Outcome("error", q, render.message(render.SQL_CANNOT), call=call)
+                out.log = earlier
+                entry = self._sql_entry(entry, attempts, payloads, prompt_tokens, output_tokens, routed)
+                return self._finish(out, replace(entry, path="sql"), t0, error=f"{type(exc).__name__}: {exc}", reply=reply)
+            else:
+                last = r
+                model = r.model
+                earlier += attempt_entries(entry, r.earlier_attempts)
+                if r.cloud_payload is not None:
+                    payloads.append(r.cloud_payload)
+                prompt_tokens = _add(prompt_tokens, r.prompt_tokens)
+                output_tokens = _add(output_tokens, r.output_tokens)
+                text = r.value if isinstance(r.value, str) else None
+                try:
+                    sql = sqlpath.validate(text, cfg.views.names)
+                    result = sqlpath.execute(cfg.connect, sql, cfg.timeout_s)
+                    answer = render.sql_answer(result.columns, result.rows, sql)
+                    render.check_wording(answer.full_text())      # zasada 8 także w aliasach kolumn od modelu
+                except sqlpath.SqlRejected as exc:
+                    error, failure = f"walidator: {exc}", None
+                except sqlpath.SqlFailed as exc:
+                    error, failure = str(exc), exc
+                except ValueError:                    # render.check_wording – tekstu frazy nie powtarzamy (zasada 8)
+                    error, failure = "odpowiedź odrzucona: zakazane sformułowanie w nazwach kolumn (zasada 8)", None
+                except Exception as exc:              # noqa: BLE001 – błąd poza walidatorem i bazą: bez poprawki
+                    error, failure = f"błąd wewnętrzny ({type(exc).__name__})", sqlpath.SqlFailed(None, repr(exc))
+                else:
+                    attempts.append(_attempt(text, None, model, provider))
+                    answer.model = model_text(r)
+                    thread.add(q, {"tool": "sql", "args": {}}, now)
+                    entry = self._sql_entry(entry, attempts, payloads, prompt_tokens, output_tokens, routed)
+                    entry = replace(entry, path="sql", tool_or_sql=sql, result_rows=len(result.rows), confidence="medium")
+                    out = Outcome("ok", q, answer, call=call, result=result)
+                    out.log = earlier
+                    return self._finish(out, entry, t0, reply=reply)
+            attempts.append(_attempt(text, error if failure is None else f"{error}: {failure.detail}", model, provider))
+            if failure is not None and not failure.fixable:
+                break                                 # połączenie / limit połączeń: poprawka zapytania nic nie zmieni
+            prev = text if not provider.is_cloud else None
+            correction = sqlpath.correction_text(prev, error)
+        timeout = failure is not None and failure.sqlstate == "57014"
+        examples = "Możesz zapytać na przykład: " + "; ".join(f"„{e}”" for e in self.cfg.suggestions[:3]) + "."
+        try:
+            answer = render.message(render.SQL_CANNOT, [f"Powód: {error}.", examples])
+        except ValueError:                            # komunikat walidatora z nazwą od modelu z zakazaną frazą
+            answer = render.message(render.SQL_CANNOT, [examples])
+        out = Outcome("timeout" if timeout else "error", q, answer, call=call)
+        out.log = earlier
+        entry = self._sql_entry(entry, attempts, payloads, prompt_tokens, output_tokens, routed)
+        entry = replace(entry, path="sql", tool_or_sql=attempts[-1]["sql"])
+        return self._finish(out, entry, t0, error=attempts[-1]["error"], reply=last or reply)
+
+    def _sql_period_hint(self, q: str, now: datetime) -> str | None:
+        """Daty okresu nazwanego w pytaniu (słownik D2, jak podpowiedź routera – k4b). Pomiar k5: gemma3:4b pisała rok 2023
+        mimo linii „Now:”. Linia idzie za pytaniem – stała część promptu i pamięć prefiksu bez zmian."""
+        local = now.astimezone(self.cfg.timezone)
+        found = period_words.find(q, local)
+        code = found.decisive if found.hits else period_words.month_named(q, local)
+        if code is None or code["kind"] == "now":
+            return None
+        try:
+            rng = periods.resolve(code, now, self.cfg.timezone)
+        except Exception:                             # noqa: BLE001 – okres nie do policzenia = bez podpowiedzi
+            return None
+        last = (rng.end - timedelta(microseconds=1)).date()
+        return (f"Period named in the question (Polish time): local_day from {rng.start.date().isoformat()} to "
+                f"{last.isoformat()} inclusive; minute_local >= '{rng.start:%Y-%m-%d %H:%M}' AND "
+                f"minute_local < '{rng.end:%Y-%m-%d %H:%M}'.")
+
+    @staticmethod
+    def _sql_entry(entry: ChatLogEntry, attempts, payloads, prompt_tokens, output_tokens, routed) -> ChatLogEntry:
+        """Wpis chat_log ścieżki SQL: tokeny obu wywołań, próby, a przy chmurze – wszystkie wysłane treści w jednym obiekcie
+        {"router": …, "sql": […]} (zasada 5: każde użycie chmury w chat_log)."""
+        args: dict = {"attempts": attempts}
+        if routed is not None:
+            args = {"routed_from": "ranking", "device": routed, **args}
+        payload = entry.cloud_payload
+        if payloads:
+            payload = {"router": entry.cloud_payload, "sql": payloads}
+        return replace(entry, tool_args=args, prompt_tokens=prompt_tokens, output_tokens=output_tokens, cloud_payload=payload)
 
     def _code_period(self, q: str, call: dict, now: datetime) -> tuple[dict, dict | None]:
         """Okres z kodu (D1): jednoznaczny okres w pytaniu wygrywa z okresem modelu o innym zakresie (albo z jego brakiem).
@@ -390,6 +519,16 @@ class Router:
                         error=error if error is not None else entry.error)
         out.log = list(out.log) + [entry]
         return out
+
+
+def _attempt(sql: str | None, error: str | None, model: str | None, provider) -> dict:
+    """Próba ścieżki SQL do chat_log.tool_args; przy chmurze także model (tryb „Automatycznie” może zmienić model)."""
+    out: dict = {"sql": sql}
+    if error is not None:
+        out["error"] = error
+    if provider.is_cloud:
+        out["model"] = model
+    return out
 
 
 def _with(call: dict, **args) -> dict:

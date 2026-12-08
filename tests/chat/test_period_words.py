@@ -134,3 +134,19 @@ def test_every_found_period_passes_catalog_validation():
         call = catalog.validate({"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": p}},
                                 {"sim_mieszalnik": catalog.DeviceRef("machine", frozenset({"active_power"}))})
         assert call["args"]["period"]["kind"] == p["kind"], text
+
+
+# --- k5: sama nazwa miesiąca – tylko podpowiedź dat ścieżki SQL ---------------------------------------------------------------
+
+@pytest.mark.parametrize("q, expected", [
+    ("Które 3 dni listopada miały najwyższy koszt energii pakowaczki?", "2026-11"),
+    ("Jaki był średni dobowy koszt energii chłodni w dni robocze listopada?", "2026-11"),
+    ("Najdroższa godzina grudnia?", "2026-12"),
+    ("Które dni stycznia były najzimniejsze?", "2026-01"),
+    ("Które maszyny mają najwięcej zdarzeń?", None),
+    ("Porównaj listopad z październikiem", None),
+    ("Dni listopada 2025 z najwyższym kosztem", None),
+])
+def test_month_named_for_sql_hint(q, expected):
+    got = period_words.month_named(q, NOW)
+    assert (got or {}).get("date") == expected

@@ -120,7 +120,8 @@ def test_write_sql_body_and_reply(cfg, server):
     reply = provider(cfg, server).write_sql("Ile?", "chat_energy_daily(...)", NOW)
     assert reply.value == "SELECT 1" and reply.provider == "ollama"
     body = FakeOllama.bodies[0]["body"]
-    assert body["format"] == ollama.SQL_SCHEMA and "chat_energy_daily" in body["messages"][0]["content"]
+    assert body["format"] == ollama.SQL_SCHEMA and "chat_energy_daily" in body["messages"][1]["content"]
+    assert body["messages"][0]["content"] == prompt.router_prefix(cfg)              # N4 (a): wspólny prefiks z routerem
 
 
 # --- kontrakt LLMReply: ta sama postać od każdego dostawcy -----------------------------------------------------------------

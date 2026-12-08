@@ -94,6 +94,11 @@ def fake_script(questions: list[dict]) -> dict[str, dict]:
     return {q["question"].strip(): fake_call(q) for q in questions}
 
 
+def fake_sql_script(questions: list[dict]) -> dict[str, str]:
+    """Ścieżka SQL na atrapie (k5): pytanie → zapytanie `fake_sql` z pliku pytań."""
+    return {q["question"].strip(): q["fake_sql"] for q in questions if q.get("fake_sql")}
+
+
 # --- wynik ---------------------------------------------------------------------------------------------------------------------
 
 @dataclass
@@ -300,6 +305,8 @@ class Harness:
         r = out.result
         ok = True
         mode = chk.get("mode")
+        if mode == "sql":
+            return self._check_sql(chk, out, res)
         if mode == "ranking":
             rows = self._ref(chk["ref"], self._params(chk.get("params", {}), out))
             m = chk["measure"]
@@ -344,6 +351,49 @@ class Harness:
             if shown not in text:
                 res.problems.append(f"w odpowiedzi brak „{shown}” ({path})")
                 ok = False
+        return ok
+
+    def _check_sql(self, chk: dict, out, res: QuestionResult) -> bool:
+        """Ścieżka SQL (k5): nazwy kolumn pisze model, więc porównanie po wartościach, nie po nazwach.
+        value – kolumna liczby w referencji; key (opcjonalnie) – kolumna klucza (np. doba): wiersz wyniku musi zawierać klucz
+        z referencji i liczbę tego klucza; top – liczby wyniku = największe liczby referencji (remisy dopuszczalne w dowolnej
+        kolejności kluczy); n – dokładna liczba wierszy."""
+        ref = self._ref(chk["ref"], self._params(chk.get("params", {}), out))
+        rows = list(out.result.rows)
+        ok = True
+        n = chk.get("n")
+        if not rows or (n is not None and len(rows) != n) or len(rows) > len(ref):
+            res.problems.append(f"SQL: {len(rows)} wierszy (oczekiwane {n or f'1–{len(ref)}'})")
+            return False
+        vcol, kcol = chk["value"], chk.get("key")
+        by_key = {_key(e[kcol]): e[vcol] for e in ref} if kcol else {}
+        got_values = []
+        for i, row in enumerate(rows):
+            nums = [v for v in row if _is_number(v)]
+            if kcol:
+                keys = [_key(v) for v in row if _key(v) in by_key]
+                if not keys:
+                    res.problems.append(f"SQL wiersz {i + 1}: brak klucza {kcol} z referencji w {list(row)}")
+                    ok = False
+                    continue
+                exp = by_key[keys[0]]
+                if not any(_close(v, exp) for v in nums):
+                    res.problems.append(f"SQL wiersz {i + 1} ({keys[0]}): {nums} ≠ {exp}")
+                    ok = False
+                got_values.append(exp)
+            else:
+                got_values.append(next((v for v in nums if any(_close(v, e[vcol]) for e in ref)), None))
+        if chk.get("top"):
+            best = sorted((e[vcol] for e in ref if e[vcol] is not None), key=lambda v: -float(v))[:len(rows)]
+            for i, (g, e) in enumerate(zip(got_values, best)):
+                if g is None or not _close(g, e):
+                    res.problems.append(f"SQL wiersz {i + 1}: {g} zamiast {e} (kolejność od największej)")
+                    ok = False
+        elif not kcol:
+            for i, g in enumerate(got_values):
+                if g is None:
+                    res.problems.append(f"SQL wiersz {i + 1}: żadna liczba nie zgadza się z referencją {chk['ref']}")
+                    ok = False
         return ok
 
     def _same(self, label: str, got, exp, res: QuestionResult, abs_tol: float = 0.0) -> bool:
@@ -427,6 +477,34 @@ class Harness:
         return ok
 
 
+SQL_ABS_TOL = 0.005                                   # model zaokrągla do 2 miejsc (reguła promptu SQL)
+
+
+def _is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) or hasattr(v, "is_finite")
+
+
+def _close(got, exp) -> bool:
+    if got is None or exp is None:
+        return got is None and exp is None
+    g, e = float(got), float(exp)
+    return abs(g - e) <= max(abs(e) * REL_TOL, SQL_ABS_TOL)
+
+
+def _key(v):
+    """Klucz wiersza SQL do porównania: doba jako 'RRRR-MM-DD' (date, datetime o północy albo tekst), liczba jako float."""
+    from datetime import date
+    if isinstance(v, datetime):
+        return v.date().isoformat() if (v.hour, v.minute, v.second) == (0, 0, 0) else v.isoformat()
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, str) and re.match(r"^\d{4}-\d{2}-\d{2}", v):
+        return v[:10]
+    if _is_number(v):
+        return float(v)
+    return v
+
+
 def resolve(result, path: str) -> Any:
     """Wartość z wyniku narzędzia: "summary.energy_kwh", "meta.previous.summary.x", "rows.#device=X.col",
     "summary.data_events[].id" (lista), "csvsum:Nagłówek" (suma kolumny pliku CSV)."""
@@ -461,13 +539,15 @@ def _get(node, path: str):
 
 
 def run_harness(cfg, provider, tool_conn, reference_conn, now: datetime, *, questions: list[dict] | None = None,
-                sections: tuple[str, ...] = SECTIONS) -> Report:
-    """Cały przebieg: router z podanym dostawcą (atrapa albo model), narzędzia na połączeniu tool_conn (app_chat)."""
+                sections: tuple[str, ...] = SECTIONS, sql=None) -> Report:
+    """Cały przebieg: router z podanym dostawcą (atrapa albo model), narzędzia na połączeniu tool_conn (app_chat);
+    sql – sqlpath.SqlConfig (rola app_chat_sql) albo None (ścieżka SQL wyłączona)."""
     from chat.router import Router
     from chat.tools import ToolContext, run
 
     qs = [q for q in (questions or load_questions()) if q["section"] in sections]
-    router = Router(cfg, provider, lambda call, at: run(ToolContext(tool_conn, cfg, at), call), app_version="harness")
+    router = Router(cfg, provider, lambda call, at: run(ToolContext(tool_conn, cfg, at), call), app_version="harness",
+                    sql=sql)
     h = Harness(cfg, router, reference_conn, now)
     by_id = {q["id"]: q for q in (questions or load_questions())}
     results = [h.run_one(q, by_id) for q in qs]

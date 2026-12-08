@@ -67,3 +67,16 @@ def tools_db(pg, role_passwords):
     finally:
         with admin_connect(pg) as conn:
             conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.fixture(scope="module")
+def sql_config(pg, role_passwords, tools_db):
+    """Ścieżka SQL (k5) na bazie tools_db: SqlConfig z opisem widoków z katalogu i nowym połączeniem app_chat_sql na zapytanie."""
+    from chat import sqlpath
+    from dbtools import role_connect
+
+    name = tools_db[0]
+    connect = lambda: role_connect(pg, name, "app_chat_sql", role_passwords["app_chat_sql"])   # noqa: E731
+    with connect() as conn:
+        views = sqlpath.describe_views(conn)
+    return sqlpath.SqlConfig(views, connect)

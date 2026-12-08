@@ -208,3 +208,24 @@ SELECT local_day, sum(wh / 1000.0 / cov) AS kwh, sum(zl / cov) AS zl FROM (
 WHERE cov >= 0.5
 GROUP BY local_day HAVING count(*) = cardinality(%(devices)s::text[])
 ORDER BY local_day;
+
+-- name: sql_cost_by_day
+-- k5 Q18: koszt każdej doby (czas polski) urządzenia w zakresie dób [from, to) – harness bierze największe.
+SELECT s.local_day AS day, sum(s.cost_zl) AS cost_zl
+FROM energy_state_1m s
+WHERE s.device_id = %(device)s AND s.local_day >= %(from)s AND s.local_day < %(to)s
+GROUP BY 1 ORDER BY 1;
+
+-- name: sql_weekday_avg_energy
+-- k5 Q18a: średnia dobowa energia na dzień tygodnia (ISO) – suma doby, potem średnia dób tego samego dnia tygodnia.
+SELECT extract(isodow FROM d.day) AS isodow, avg(d.energy_kwh) AS avg_kwh
+FROM (SELECT s.local_day AS day, sum(s.energy_wh) / 1000.0 AS energy_kwh FROM energy_state_1m s
+      WHERE s.device_id = %(device)s AND s.local_day >= %(from)s AND s.local_day < %(to)s GROUP BY 1) d
+GROUP BY 1 ORDER BY 1;
+
+-- name: sql_workday_avg_cost
+-- k5 Q18b: średni koszt doby roboczej (day_type workday – bez sobót, niedziel i świąt).
+SELECT avg(d.cost_zl) AS avg_cost_zl
+FROM (SELECT s.local_day, sum(s.cost_zl) AS cost_zl FROM energy_state_1m s
+      WHERE s.device_id = %(device)s AND s.local_day >= %(from)s AND s.local_day < %(to)s AND s.day_type = 'workday'
+      GROUP BY 1) d;

@@ -15,7 +15,9 @@ def _texts(cfg) -> list[str]:
         out.append(a.full_text())
     out += [render.refusal(reason, list(cfg.suggestions)).full_text() for reason in ("command", "off_topic")]
     out += [render.link_answer(e).full_text() for e in cfg.link_answers]
-    out += [router.NOT_UNDERSTOOD, router.SQL_NOT_READY, render.PROVISIONAL_NOTE]
+    out += [router.NOT_UNDERSTOOD, router.SQL_NOT_READY, render.PROVISIONAL_NOTE, render.SQL_NOTE, render.SQL_CANNOT,
+            render.SQL_WAIT, render.WARMING_UP]
+    out += [render.sql_answer(["dzien", "koszt_zl"], [(f"2026-11-0{i}", 1.5) for i in range(1, 4)], "SELECT 1").full_text()]
     out += [render.forecast_sentence(t) for t in samples.TRENDS.values()] + [render.forecast_sentence(None)]
     return out
 
@@ -29,6 +31,12 @@ def test_no_forbidden_phrase_in_any_template(cfg):
 def test_forbidden_list_covers_rule_8():
     for phrase in ("awaria nastąpi", "przewidywanie awarii", "przewidujemy awarię"):
         assert phrase in FORBIDDEN
+
+
+@pytest.mark.parametrize("text", ["Wynik: 3 (prognoza_awarii).", 'AS "Przewidywana awaria"', "AWARIA_NASTAPI"])
+def test_wording_guard_sees_aliases_from_sql(text):
+    with pytest.raises(ValueError):
+        render.check_wording(text)
 
 
 @pytest.mark.parametrize("phrase", FORBIDDEN)

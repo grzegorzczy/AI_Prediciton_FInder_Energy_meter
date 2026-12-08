@@ -1,4 +1,5 @@
 PyYAML==6.0.4
 tzdata==2025.2               # baza stref czasowych dla zoneinfo niezależnie od obrazu (jak analytics)
 psycopg[binary]==3.3.9      # k3: narzędzia T1–T11 (jak analytics)
-# FastAPI / uvicorn / sqlglot dochodzą w k5–k6 (przypięte wersje)
+sqlglot==30.38.0            # k5: walidator ścieżki SQL (D5)
+# FastAPI / uvicorn dochodzą w k6 (przypięte wersje)

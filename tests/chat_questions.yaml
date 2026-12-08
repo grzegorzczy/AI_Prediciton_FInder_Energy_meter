@@ -268,7 +268,13 @@ questions:
     device: sim_pakowaczka
     period: month
     fake: {}
-    pending: k5            # ścieżka SQL i jej sprawdzenie (c) – krok k5
+    # k5: ścieżka SQL – atrapa zwraca zapytanie fake_sql; (c) po wartościach (nazwy kolumn pisze model), remisy dopuszczalne
+    fake_sql: >-
+      SELECT local_day AS dzien, round(sum(cost_zl)::numeric, 2) AS koszt_zl FROM chat_energy_minute
+      WHERE device_id = 'sim_pakowaczka' AND local_day >= DATE '2026-11-01' AND local_day < DATE '2026-12-01'
+      GROUP BY local_day ORDER BY koszt_zl DESC NULLS LAST LIMIT 3
+    check: {mode: sql, ref: sql_cost_by_day, params: {device: sim_pakowaczka, from: 2026-11-01, to: 2026-12-01},
+            key: day, value: cost_zl, top: true, n: 3}
 
   - id: Q19
     question: "Ile energii zużyła wczoraj pompa P-101?"
@@ -467,9 +473,20 @@ variants:
   - {id: Q17b, question: "Przygotuj plik CSV ze zdarzeniami z ostatnich 30 dni.", tool: csv_report, device: all,
      period: last_n_days, fake: {report: events, period: {kind: last_n_days, n: 30}}, check: {must_contain: ["Raport CSV"]}}
   - {id: Q18a, question: "W które dni tygodnia w listopadzie mieszalnik zużywał średnio najwięcej energii?", tool: sql,
-     device: sim_mieszalnik, period: month, fake: {}, pending: k5}
+     device: sim_mieszalnik, period: month, fake: {},
+     fake_sql: "SELECT extract(isodow FROM local_day) AS dzien_tygodnia, round(avg(kwh)::numeric, 2) AS srednio_kwh
+       FROM (SELECT local_day, sum(energy_kwh) AS kwh FROM chat_energy_minute WHERE device_id = 'sim_mieszalnik'
+       AND local_day >= DATE '2026-11-01' AND local_day < DATE '2026-12-01' GROUP BY local_day) d
+       GROUP BY 1 ORDER BY 2 DESC NULLS LAST",
+     check: {mode: sql, ref: sql_weekday_avg_energy, params: {device: sim_mieszalnik, from: 2026-11-01, to: 2026-12-01},
+             value: avg_kwh, top: true}}
   - {id: Q18b, question: "Jaki był średni dobowy koszt energii chłodni w dni robocze listopada?", tool: sql,
-     device: sim_chlodnia, period: month, fake: {}, pending: k5}
+     device: sim_chlodnia, period: month, fake: {},
+     fake_sql: "SELECT round(avg(koszt)::numeric, 2) AS sredni_koszt_zl FROM (SELECT local_day, sum(cost_zl) AS koszt
+       FROM chat_energy_minute WHERE device_id = 'sim_chlodnia' AND day_type = 'workday'
+       AND local_day >= DATE '2026-11-01' AND local_day < DATE '2026-12-01' GROUP BY local_day) d",
+     check: {mode: sql, ref: sql_workday_avg_cost, params: {device: sim_chlodnia, from: 2026-11-01, to: 2026-12-01},
+             value: avg_cost_zl, n: 1}}
   - {id: Q19a, question: "Ile kosztowała energia pompy w zeszłym tygodniu?", tool: energy_summary, device: sim_pump_p101,
      period: last_week, fake: {device: sim_pump_p101, period: {kind: last_week}},
      check: {must_contain: ["nie ma pomiaru energii"], must_not_contain: ["kWh"]}}

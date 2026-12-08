@@ -219,3 +219,17 @@ def find(question: str, now: datetime) -> PeriodFound:
                 decisive = {"kind": current}
                 periods = [decisive]
     return PeriodFound(tuple(hits), tuple(periods), decisive)
+
+
+def month_named(question: str, now: datetime) -> dict | None:
+    """Ścieżka SQL (k5): dokładnie jedna nazwa miesiąca w pytaniu, w dowolnej formie, także bez przyimka („3 dni listopada”) →
+    ten miesiąc (najpóźniejszy, który nie jest w przyszłości). Tylko podpowiedź dat dla zapytania SQL – router używa `find`.
+    Bez podpowiedzi: rok w pytaniu (rozstrzyga `find`), „mają” (forma „maja” = czasownik)."""
+    tokens = normalize(question).split()
+    if any(re.fullmatch(r"\d{4}", t) for t in tokens):
+        return None
+    months = {MONTH_BY_FORM[t] for t in tokens if t in MONTH_BY_FORM and t != "maja"}
+    if len(months) != 1:
+        return None
+    month = months.pop()
+    return {"kind": "month", "date": f"{_latest(month, None, now.date()):04d}-{month:02d}"}
