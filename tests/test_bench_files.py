@@ -242,6 +242,7 @@ def test_ollama_service_limits_and_volume(compose):
     env = svc["environment"]
     # k5b: jeden slot domyślnie; dwa tylko na czas pomiaru (BENCH_NUM_PARALLEL=2, tests/k5b-measure.sh)
     assert env["OLLAMA_NUM_PARALLEL"] == "${BENCH_NUM_PARALLEL:-1}" and env["OLLAMA_CONTEXT_LENGTH"] == "8192"
+    assert env["LLAMA_ARG_CACHE_RAM"] == "${BENCH_CACHE_RAM:-8192}"                 # review k5b: pomiar 1536 MiB przed k8
     assert compose["volumes"]["ollama"]["name"] == "aip_ollama"
 
 

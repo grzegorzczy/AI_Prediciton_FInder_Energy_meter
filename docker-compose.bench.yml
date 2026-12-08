@@ -18,6 +18,9 @@ services:
     environment:
       TZ: Europe/Warsaw
       OLLAMA_NUM_PARALLEL: "${BENCH_NUM_PARALLEL:-1}" # k5b: pomiar dwóch slotów (BENCH_NUM_PARALLEL=2)
+      # review k5b: pamięć promptów llama-server w MiB (Ollama przekazuje środowisko do llama-server); 8192 = domyślna
+      # w llama.cpp b12973 (log „prompt cache is enabled, size limit: 8192 MiB”), k8: 1536 (BENCH_CACHE_RAM=1536)
+      LLAMA_ARG_CACHE_RAM: "${BENCH_CACHE_RAM:-8192}"
       OLLAMA_MAX_LOADED_MODELS: ${BENCH_MAX_LOADED:-1}
       OLLAMA_CONTEXT_LENGTH: "8192"
       OLLAMA_KEEP_ALIVE: 30m
