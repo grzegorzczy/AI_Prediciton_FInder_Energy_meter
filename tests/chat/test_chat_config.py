@@ -37,7 +37,15 @@ def test_measurement_values_filled_from_the_report(raws):
     assert llm["default_model"] == "gemma3:4b" and llm["num_ctx"] == 8192 and llm["num_thread"] == 3
     assert llm["keep_alive"] == "-1"
     assert cfg.thread["max_exchanges"] == 6
-    assert cfg.response_time_target == {"p50_s": 20, "p95_s": 45}
+    assert cfg.response_time_target == {"p50_s": 20, "p95_s": 45, "sql_p95_s": 150}     # SQL: review k5b
+
+
+def test_sql_target_not_shorter_than_tool_path_target(raws):
+    chat, devices, site = raws
+    chat = copy.deepcopy(chat)
+    chat["response_time_target"]["sql_p95_s"] = 30
+    with pytest.raises(ConfigError, match="ścieżki SQL"):
+        load(chat, devices, site)
 
 
 def blank(chat):

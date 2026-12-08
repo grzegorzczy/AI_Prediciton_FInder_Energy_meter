@@ -209,7 +209,7 @@ def _coverage_note(cov: float | None, est_kwh: float | None, est_zl: float | Non
 # Komunikaty okna (k6): rozgrzewanie modelu przy starcie usługi (review k4b pkt 3 – prefiks 4,8 tys. znaków, zimny start Z6
 # do 204 s) i czekanie na ścieżkę SQL (review pomiaru, pkt 4 – p95 ≤ 90 s). Okno nie przyjmuje pytań do końca rozgrzewania.
 WARMING_UP = "Model się uruchamia (ok. 3–4 min)."
-SQL_WAIT = "Piszę zapytanie do bazy – to potrwa do ok. 1,5 min."
+SQL_WAIT = "Piszę zapytanie do bazy – to potrwa ok. 2 min."             # cel SQL p95 ≤ 150 s (review k5b)
 PROVISIONAL_NOTE = "Koszt liczony na stawkach tymczasowych (jak na pulpicie „Koszty i stany”) – może się zmienić."
 
 

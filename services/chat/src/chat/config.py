@@ -404,11 +404,13 @@ def load_config_dicts(chat: Any, devices_raw: Any, site_raw: Any, require_comple
     _pos_int(thread.get("max_exchanges"), "thread.max_exchanges", allow_null=True)
     _pos_int(_need(thread, "idle_timeout_min", "thread"), "thread.idle_timeout_min")
     rtt = chat["response_time_target"]
-    _no_unknown(rtt, {"p50_s", "p95_s"}, "response_time_target")
-    for k in ("p50_s", "p95_s"):
+    _no_unknown(rtt, {"p50_s", "p95_s", "sql_p95_s"}, "response_time_target")
+    for k in ("p50_s", "p95_s", "sql_p95_s"):
         _pos_int(rtt.get(k), f"response_time_target.{k}", allow_null=True)
     if rtt.get("p50_s") and rtt.get("p95_s") and rtt["p50_s"] > rtt["p95_s"]:
         raise ConfigError("response_time_target: p50 większe niż p95")
+    if rtt.get("p95_s") and rtt.get("sql_p95_s") and rtt["sql_p95_s"] < rtt["p95_s"]:
+        raise ConfigError("response_time_target: cel ścieżki SQL krótszy niż cel ścieżki narzędzi")
     limits = chat["limits"]
     _no_unknown(limits, set(LIMIT_KEYS), "limits")
     for k in LIMIT_KEYS:

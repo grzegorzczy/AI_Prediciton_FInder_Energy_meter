@@ -23,9 +23,10 @@ thread:                  # D4: wątek rozmowy – do N ostatnich wymian (pytanie
   max_exchanges: 6       # [po pomiarze] +326 tokenów; „teraz” za historią (raport rozdz. 4)
   idle_timeout_min: 30
 
-response_time_target:    # [po pomiarze] P10 potwierdzony dla ciepłej ścieżki routera (faza C: 11,7 / 16,7 s); ścieżka SQL – cel w k5
+response_time_target:    # [po pomiarze] P10 potwierdzony dla ciepłej ścieżki routera (faza C: 11,7 / 16,7 s)
   p50_s: 20
   p95_s: 45
+  sql_p95_s: 150          # ścieżka SQL na ciepło (review k5b 8.12: zmierzone p95 ok. 125 s + 20 %; num_batch domyślne)
 
 limits:                  # D3, U2
   minute_data_days: 92

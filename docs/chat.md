@@ -15,15 +15,15 @@ Kod: `services/chat/src/chat/` – `app.py` (HTTP), `service.py` (sesje, zadania
 | --- | --- |
 | Nagłówek | nazwa zakładu (`web.plant_name`), stan modelu (rozgrzewanie / gotowy / niedostępny), chmura (wyłączona – domyślnie), wiek danych („dane sprzed 12 s”), „Nowa rozmowa” |
 | Rozmowa | karty odpowiedzi: tekst, tabela do 20 wierszy (reszta w CSV), zakres czasu, pewność, źródło (real / SYMULACJA), model i czas odpowiedzi, „Pokaż zapytanie” (narzędzie z parametrami albo SQL), przyciski dopytania, „Pobierz CSV”, „Otwórz w Grafanie” |
-| Dół | licznik sekund i etap („Wybieram narzędzie…”, „Liczę…”, „Piszę zapytanie do bazy…”) z przyciskiem „Przerwij”; przykładowe pytania (`suggestions` z `config/chat.yaml`); pole pytania i „Zapytaj” |
+| Dół | licznik sekund i etap („Wybieram narzędzie…”, „Liczę…”, „Piszę zapytanie do bazy – to potrwa ok. 2 min.”, „Kończę poprzednie liczenie – pytanie czeka w kolejce…”) z przyciskiem „Przerwij”; przykładowe pytania (`suggestions` z `config/chat.yaml`); pole pytania i „Zapytaj” |
 | Chmura | tylko przy `cloud.enabled: true`: przełącznik, wybór „Automatycznie” albo model (`cloud_choice.choices()`), panel „Limity chmury dziś” (`panel_rows()`), podgląd treści przed wysłaniem (D9) |
 
 * Przy niepewnym urządzeniu albo okresie czat dopytuje przyciskami; przycisk kończy wywołanie bez modelu.
 * Historia rozmowy żyje tylko w bieżącej karcie przeglądarki (identyfikator w `sessionStorage`); trwały ślad – `chat_log`.
 * „Przerwij” kończy czekanie w oknie: odpowiedź nie jest pokazywana, wymiana nie zostaje w wątku rozmowy, a wpis
   `chat_log` dostaje dopisek „przerwane w oknie”. Zapytanie do Ollamy kończy się w tle (Ollama liczy jedno pytanie naraz).
-  Pytanie przerwane, zanim przyszła jego kolej (czekało na poprzednie pytanie tej karty), nie trafia ani do modelu, ani do
-  bazy; w `chat_log` zostaje wpis ze statusem `error` i powodem „przerwane przed wykonaniem” – każde pytanie ma wiersz.
+  Pytanie przerwane, zanim przyszła jego kolej (czekało na poprzednie pytanie tej karty albo na model lokalny zajęty pytaniem
+  innej karty – etap „Kończę poprzednie liczenie…”), nie trafia ani do modelu, ani do bazy; w `chat_log` zostaje wpis ze statusem `error` i powodem „przerwane przed wykonaniem” – każde pytanie ma wiersz.
   Tak samo wpis minimalny (status `error`, „błąd wewnętrzny usługi: …”) zostaje po nieoczekiwanym wyjątku w usłudze.
 * „Nowa rozmowa” nie czeka na liczone pytanie: wątek czyści się, gdy to pytanie się skończy, a następne zaczyna bez historii.
 * W pamięci najwyżej 200 rozmów (kart); nowa wypiera najdawniej używaną, która akurat nic nie liczy.
@@ -46,19 +46,28 @@ Kod: `services/chat/src/chat/` – `app.py` (HTTP), `service.py` (sesje, zadania
 | --- | --- | --- |
 | GET | `/api/health` | `{"status": "ok", "model": "warming/ready/unavailable"}` – bez logowania |
 | GET | `/api/status` | nagłówek okna: zakład, model, chmura, wiek danych, przykładowe pytania |
-| POST | `/api/ask` | `{session_id, question, use_cloud, cloud_choice}` → `202 {job_id}`; 503 w czasie rozgrzewania |
+| POST | `/api/ask` | `{session_id, question, use_cloud, preview_id}` → `202 {job_id}`; 503 w czasie rozgrzewania; `use_cloud: true` tylko z `preview_id` (niżej) |
 | GET | `/api/jobs/{id}?session_id=` | `running` (etap, sekundy) / `done` (karta) / `cancelled` |
 | POST | `/api/jobs/{id}/cancel` | „Przerwij” |
 | POST | `/api/clarify` | `{session_id, choice_id}` – przycisk dopytania; nieaktualny przycisk → 410 |
 | POST | `/api/new` | „Nowa rozmowa” |
-| POST | `/api/cloud/preview` | treść, która poszłaby do chmury (tylko przy włączonej chmurze) |
+| POST | `/api/cloud/preview` | `{session_id, question, cloud_choice}` → treść, która pójdzie do chmury, model i `preview_id` (tylko przy włączonej chmurze) |
 | GET | `/api/csv/{token}` | plik CSV; nieznany → 404, po terminie → 410 „plik wygasł” |
 
-Najwyżej 4 pytania liczone naraz (wszystkie karty); dwa pytania tej samej karty liczą się po kolei.
+Najwyżej 4 pytania liczone naraz (wszystkie karty); dwa pytania tej samej karty liczą się po kolei. Model lokalny liczy
+jedno pytanie naraz (`OLLAMA_NUM_PARALLEL=1`, review k5b) – pytanie innej karty czeka i pokazuje „Kończę poprzednie
+liczenie…”.
 
-**Chmura bez podglądu (review k6 U5, do zamknięcia w k7/k8):** strona pokazuje podgląd treści przed wysłaniem do chmury,
-ale samo API przyjmuje `use_cloud: true` także bez wcześniejszego `/api/cloud/preview`. Przy wyłączonej chmurze
-(domyślnie) to bez znaczenia – usługa odpowiada 409. Zanim chmura zostanie włączona, API ma wymagać potwierdzenia podglądu.
+**Do chmury tylko treść z podglądu (review k6 U5):** `/api/cloud/preview` zapisuje w rozmowie podgląd: pytanie, chwilę
+„teraz”, wybór modelu i skrót SHA-256 wysyłanych bajtów (`cloud.payload_digest`) – dla wybranego modelu albo, w trybie
+„Automatycznie”, dla każdego modelu z listy (treść różni się między nimi tylko poziomem myślenia). `/api/ask` z
+`use_cloud: true` przyjmuje tylko `preview_id` tej rozmowy, dla tego samego pytania, najwyżej 5 min po podglądzie,
+jednorazowo; treść liczy od nowa z bieżącej historii i porównuje skróty. Inaczej 409 – nic nie wychodzi i nic nie jest
+liczone w limicie. Pytanie liczy się z „teraz” i wyborem modelu z podglądu (pole `cloud_choice` żądania nie ma znaczenia).
+Druga linia: dostawca Gemini z okna sprawdza skrót jeszcze raz tuż przed wysłaniem (`check_payload`) – gdy historia
+zmieniła się, kiedy pytanie czekało w kolejce, karta pokazuje błąd i nic nie wychodzi. Podgląd obejmuje wybór narzędzia;
+gdy pytanie trafi do ścieżki SQL, do chmury idzie jeszcze opis widoków `chat_*` (bez danych) – mówi o tym notatka podglądu,
+a każde wysłanie ma wiersz w `chat_log`.
 
 ## Konfiguracja `web` w `config/chat.yaml`
 
@@ -122,6 +131,19 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
   różnią się tylko tym. W k8: `CHAT_IN_PRODUCTION = True` → generator dopisuje czat do `grafana/dashboards/` (adresy
   produkcji z `web.grafana_url` / `web.chat_url`) i przestaje tworzyć `grafana/dashboards-chat/` – katalog usuwamy,
   usługę `grafana-chat` w `docker-compose.test.yml` przełączamy na `grafana/dashboards/`.
+
+## Nasłuch tylko na adresie Tailscale – także w produkcji (review k5b/k6, 8.12)
+
+* Usługa czatu nasłuchuje tylko na adresie Tailscale IPC (`100.102.169.119`, nazwa `jumo-ipc`) – na aip-test (razem
+  z testową Grafaną) i w produkcji od k8. Produkcyjna Grafana zostaje na swoich adresach. Z sieci stanowiska
+  (`192.168.0.x`) i zakładu czatu nie widać. To świadoma decyzja:
+  czat ma dostęp do danych zakładu i do chmury (gdy włączona), a jedyne logowanie to HTTP Basic po zwykłym HTTP – Tailscale
+  daje szyfrowanie i listę urządzeń.
+* **Świadome ograniczenie:** Grafana otwarta przez `http://192.168.0.215:3000` (sieć stanowiska) nie pokaże czatu w ramce –
+  ramka wskazuje `jumo-ipc`, a `frame-ancestors` dopuszcza tylko `web.grafana_url`. Czat w ramce i „w osobnym oknie” działa
+  z komputera w sieci Tailscale, przez adres `jumo-ipc`.
+* Port przypięty do adresu, którego nie ma (Tailscale nie wstał przed Dockerem), nie da się otworzyć – kontener nie
+  wystartuje. Do sprawdzenia w k8 (restart IPC, kolejność startu usług).
 
 ## T11 – szacunek zużycia do końca miesiąca (jak liczymy)
 

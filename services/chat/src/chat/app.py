@@ -134,6 +134,7 @@ class AskBody(BaseModel):
     question: str = Field(max_length=2000)
     use_cloud: bool = False
     cloud_choice: str = Field(default="auto", max_length=64)
+    preview_id: str | None = Field(default=None, max_length=64)       # U5: use_cloud tylko po podglądzie treści
 
 
 class ChoiceBody(BaseModel):
@@ -215,7 +216,8 @@ def create_app(service: ChatService | None = None, *, auth: tuple[str, str] | No
 
     @app.post("/api/ask", status_code=202)
     def ask(body: AskBody):
-        job = service.ask(body.session_id, body.question, use_cloud=body.use_cloud, cloud_choice=body.cloud_choice)
+        job = service.ask(body.session_id, body.question, use_cloud=body.use_cloud, cloud_choice=body.cloud_choice,
+                          preview_id=body.preview_id)
         return {"job_id": job.id}
 
     @app.post("/api/clarify", status_code=202)
@@ -287,8 +289,8 @@ def build_service(env: Mapping[str, str]) -> tuple[ChatService, str, Path]:
 
         book = QuotaBook(limits_from_config(cfg.cloud), cfg.cloud["quota_file"])
         schema = prompt.router_prefix(cfg)
-        cloud = CloudSide(cfg, book, lambda mid, before: GeminiProvider(cfg.cloud, schema, model=mid, before_send=before,
-                                                                        strict_schema=cfg.llm["strict_schema"]))
+        cloud = CloudSide(cfg, book, lambda mid, before, check: GeminiProvider(
+            cfg.cloud, schema, model=mid, before_send=before, check_payload=check, strict_schema=cfg.llm["strict_schema"]))
         cloud_factory = cloud.factory
     router = Router(cfg, local, runner, cloud_factory=cloud_factory, app_version=env.get("CHAT_APP_VERSION") or "e6-k6",
                     sql=None)

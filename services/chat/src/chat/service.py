@@ -24,6 +24,7 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable
@@ -45,13 +46,17 @@ MAX_SESSIONS = 200                   # sesji w pamięci najwyżej tyle; nowa wyp
 WARM_RETRY_S = 30.0
 WARM_DEADLINE_S = 600.0              # 10 min bez odpowiedzi modelu → „niedostępny” (zimny start 87–204 s – pomiar i Z6)
 DATA_AGE_CACHE_S = 30.0
+PREVIEW_TTL_S = 300.0                # podgląd chmury ważny 5 min – potem „Wyślij” wymaga nowego podglądu (U5)
+MAX_PREVIEWS = 5                     # podglądów na sesję w pamięci (najstarszy wypada)
 
 STAGE_CHOOSE = "Wybieram narzędzie…"
 STAGE_COMPUTE = "Liczę…"
-STAGE_QUEUE = "Czekam na zakończenie poprzedniego pytania…"
+STAGE_QUEUE = "Kończę poprzednie liczenie – pytanie czeka w kolejce…"   # review k5b/k6: model zajęty innym pytaniem
 CANCELLED_NOTE = "przerwane w oknie – odpowiedź niepokazana"
 CANCELLED_BEFORE = "przerwane przed wykonaniem"            # „Przerwij” w kolejce: bez modelu i narzędzi, wpis chat_log
 INTERNAL_ERROR = "Błąd wewnętrzny usługi czatu – spróbuj ponownie."
+PREVIEW_REQUIRED = ("Pytanie do chmury wysyłam tylko po podglądzie treści – otwórz podgląd jeszcze raz (mógł wygasnąć po "
+                    "5 minutach albo rozmowa zmieniła się od podglądu). Nic nie wysłano.")
 MODEL_STATE_TEXT = {"warming": render.WARMING_UP, "ready": "gotowy", "unavailable": "niedostępny – sprawdź usługę Ollama"}
 
 
@@ -72,6 +77,18 @@ class Session:
     last_seen: float = 0.0
     busy: bool = False                # pytanie tej sesji właśnie się liczy (pod ChatService._lock)
     reset_pending: bool = False       # „Nowa rozmowa” w trakcie pytania – wątek wyczyszczony po jego końcu (review k6 U2)
+    previews: dict[str, "Preview"] = field(default_factory=dict)          # podglądy chmury (U5), pod ChatService._lock
+
+
+@dataclass(frozen=True)
+class Preview:
+    """Podgląd treści do chmury (D9, review k6 U5): „Wyślij” przyjmuje tylko to pytanie, z tym „teraz” i tym wyborem modelu;
+    hashes – skrót treści na każdy model, do którego pytanie może pójść. Jednorazowy, ważny PREVIEW_TTL_S."""
+    question: str
+    choice: str
+    now: datetime
+    hashes: dict
+    created: float
 
 
 @dataclass
@@ -123,17 +140,75 @@ class WarmUp:
             return
 
 
+class LocalModelQueue:
+    """Model lokalny liczy jedno pytanie naraz (OLLAMA_NUM_PARALLEL=1, review k5b). Pytanie innej karty i tak czeka w kolejce
+    Ollamy – ta blokada pokazuje to w oknie (etap STAGE_QUEUE: „Kończę poprzednie liczenie…”) i pozwala „Przerwij”
+    w czasie czekania w ogóle nie wołać modelu. Reszta atrybutów (name, model, is_cloud) – z modelu lokalnego."""
+
+    def __init__(self, inner, service: "ChatService"):
+        self._inner, self._service = inner, service
+        self._lock = threading.Lock()
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def choose_tool(self, *args, **kwargs):
+        return self._call("choose_tool", args, kwargs)
+
+    def write_sql(self, *args, **kwargs):
+        return self._call("write_sql", args, kwargs)
+
+    def _call(self, method: str, args, kwargs):
+        if not self._lock.acquire(blocking=False):
+            before = self._service._stage()
+            self._service._set_stage(STAGE_QUEUE)
+            self._lock.acquire()
+            self._service._set_stage(before)
+        try:
+            if self._service._job_cancelled():
+                from .llm.base import ProviderError
+
+                raise ProviderError(CANCELLED_BEFORE)
+            return getattr(self._inner, method)(*args, **kwargs)
+        finally:
+            self._lock.release()
+
+
 class CloudSide:
     """Chmura w oknie (D9, decyzja 7.12): wybór „Automatycznie” / model, panel „Limity chmury dziś”, podgląd treści przed
     wysłaniem. Istnieje tylko przy cloud.enabled: true – przy wyłączonej chmurze okno nie ma przełącznika."""
 
-    def __init__(self, cfg, book, make: Callable[[str, Callable[[], None] | None], Any]):
+    def __init__(self, cfg, book, make: Callable[..., Any]):
+        """make(id modelu, before_send, check_payload) → GeminiProvider jednego modelu."""
         from .llm.cloud_choice import CloudChoice
 
         self.cfg, self.book, self._make, self._choice_cls = cfg, book, make, CloudChoice
+        self._expect = threading.local()              # skróty z podglądu dla pytania liczonego w tym wątku (U5)
+
+    @contextmanager
+    def expecting(self, hashes: dict[str, str]):
+        """Na czas jednego pytania: do chmury wolno wysłać tylko treść o skrócie z podglądu (model → skrót)."""
+        self._expect.hashes = dict(hashes)
+        try:
+            yield
+        finally:
+            self._expect.hashes = None
 
     def factory(self, choice: str):
-        return self._choice_cls(self.cfg.cloud, self.book, self._make, choice, self.cfg.timezone)
+        """Dostawca dla routera. Każde wysłanie wyboru narzędzia sprawdza skrót treści z podglądem (review k6 U5): bez podglądu
+        albo przy innej treści – PreviewMismatch, nic nie wychodzi i nic nie jest liczone w limicie."""
+        from .llm.cloud import PreviewMismatch, payload_digest
+
+        allowed = getattr(self._expect, "hashes", None)
+
+        def make(model: str, before):
+            def check(payload: dict) -> None:
+                if not allowed or allowed.get(model) != payload_digest(payload):
+                    raise PreviewMismatch()
+
+            return self._make(model, before, check)
+
+        return self._choice_cls(self.cfg.cloud, self.book, make, choice, self.cfg.timezone)
 
     def choices(self) -> list[dict]:
         return [{"id": cid, "label": label} for cid, label in cloud_choices(self.cfg.cloud)]
@@ -142,7 +217,9 @@ class CloudSide:
         return panel_rows(self.book, self.cfg.timezone)
 
     def preview(self, question: str, history, now: datetime, choice: str) -> dict:
-        """Dokładna treść, którą wyśle pierwsze wywołanie (wybór narzędzia) – bez sieci. Model: wybrany albo pierwszy dostępny."""
+        """Dokładna treść, którą wyśle pierwsze wywołanie (wybór narzędzia) – bez sieci. Model: wybrany albo pierwszy dostępny.
+        hashes – skrót treści dla każdego modelu, do którego to pytanie może pójść: wybrany model albo (tryb „Automatycznie”)
+        każdy z cloud.models – treść różni się między modelami tylko poziomem myślenia (cloud.models[].thinking)."""
         model = choice if choice != AUTO else self.book.first_available()
         if model is None:
             raise ServiceError(409, "Żaden model w chmurze nie jest teraz dostępny (limity darmowe).")
@@ -150,8 +227,12 @@ class CloudSide:
             self.book.limit(model)
         except ValueError:
             raise ServiceError(400, "Nieznany model w chmurze.") from None
-        provider = self._make(model, None)
-        return {"model": model, "payload": provider.preview_choose_tool(question, history, now)}
+        from .llm.cloud import payload_digest
+
+        targets = [model] if choice != AUTO else [m["id"] for m in self.cfg.cloud.get("models") or ()]
+        payloads = {m: self._make(m, None, None).preview_choose_tool(question, history, now) for m in targets}
+        return {"model": model, "payload": payloads[model],
+                "hashes": {m: payload_digest(p) for m, p in payloads.items()}}
 
 
 class ChatService:
@@ -184,6 +265,7 @@ class ChatService:
             return inner(call, now)
 
         router.runner = runner
+        router.local = LocalModelQueue(router.local, self)
 
     # --- start / stop ---------------------------------------------------------------------------------------------------------
 
@@ -272,7 +354,8 @@ class ChatService:
 
     # --- pytania --------------------------------------------------------------------------------------------------------------
 
-    def ask(self, session_id: str, question: Any, *, use_cloud: bool = False, cloud_choice: str = AUTO) -> Job:
+    def ask(self, session_id: str, question: Any, *, use_cloud: bool = False, cloud_choice: str = AUTO,
+            preview_id: Any = None) -> Job:
         if self.warm.state == "warming":
             raise ServiceError(503, render.WARMING_UP)
         if not isinstance(question, str) or not question.strip():
@@ -287,12 +370,37 @@ class ChatService:
             raise ServiceError(400, "Niepoprawny wybór modelu w chmurze.")
         s = self.session(session_id)
         q = question.strip()
+        if not use_cloud:
+            def work(job: Job) -> Outcome:
+                return self.router.ask(q, s.thread, self._now(), session_id=s.id, progress=self._set_stage)
 
-        def work(job: Job) -> Outcome:
-            return self.router.ask(q, s.thread, self._now(), session_id=s.id, use_cloud=use_cloud, cloud_choice=cloud_choice,
-                                   progress=self._set_stage)
+            return self._submit(s, STAGE_CHOOSE, work, q)
 
-        return self._submit(s, STAGE_CHOOSE, work, q)
+        p = self._checked_preview(s, q, preview_id)
+
+        def cloud_work(job: Job) -> Outcome:
+            # „teraz” i wybór modelu z podglądu – treść ma być ta sama; każde wysłanie sprawdza skrót jeszcze raz (historia
+            # mogła się zmienić, gdy pytanie czekało w kolejce) – inaczej PreviewMismatch i nic nie wychodzi
+            with self.cloud.expecting(p.hashes):
+                return self.router.ask(q, s.thread, p.now, session_id=s.id, use_cloud=True, cloud_choice=p.choice,
+                                       progress=self._set_stage)
+
+        return self._submit(s, STAGE_CHOOSE, cloud_work, q)
+
+    def _checked_preview(self, s: Session, q: str, preview_id: Any) -> Preview:
+        """U5 (review k6): use_cloud tylko z identyfikatorem podglądu, dla tego samego pytania, w terminie i z treścią zgodną
+        z podglądem (liczoną od nowa z bieżącej historii). Inaczej 409 – nic nie wychodzi. Podgląd jest jednorazowy."""
+        with self._lock:
+            p = s.previews.pop(preview_id, None) if isinstance(preview_id, str) else None
+        if p is None or p.question != q or self._clock() - p.created > PREVIEW_TTL_S:
+            raise ServiceError(409, PREVIEW_REQUIRED)
+        try:
+            again = self.cloud.preview(q, s.thread.history(p.now), p.now, p.choice)
+        except ServiceError:
+            raise ServiceError(409, PREVIEW_REQUIRED) from None
+        if again["hashes"] != p.hashes:
+            raise ServiceError(409, PREVIEW_REQUIRED)
+        return p
 
     def choose(self, session_id: str, choice_id: Any) -> Job:
         """Przycisk dopytania (D4): wywołanie dokończone przez kod (bez modelu) albo nowe pytanie od dopytania modelu."""
@@ -315,16 +423,32 @@ class ChatService:
             raise ServiceError(409, "Model w chmurze jest wyłączony.")
         if not isinstance(question, str) or not question.strip() or len(question) > MAX_QUESTION:
             raise ServiceError(400, "Wpisz pytanie.")
+        if not isinstance(cloud_choice, str) or not cloud_choice:
+            raise ServiceError(400, "Niepoprawny wybór modelu w chmurze.")
         s = self.session(session_id)
         from .llm.base import ProviderError
 
+        q, now = question.strip(), self._now()
         try:
-            out = self.cloud.preview(question.strip(), s.thread.history(self._now()), self._now(), cloud_choice)
+            out = self.cloud.preview(q, s.thread.history(now), now, cloud_choice)
         except ProviderError as exc:
             raise ServiceError(409, str(exc)) from None
+        pid = secrets.token_urlsafe(12)
+        t = self._clock()
+        with self._lock:                              # U5: „Wyślij” przyjmie tylko tę treść
+            for old in [k for k, v in s.previews.items() if t - v.created > PREVIEW_TTL_S]:
+                del s.previews[old]
+            while len(s.previews) >= MAX_PREVIEWS:
+                del s.previews[next(iter(s.previews))]
+            s.previews[pid] = Preview(q, cloud_choice, now, out.pop("hashes"), t)
+        out["preview_id"] = pid
         out["note"] = ("Tak wygląda treść, która pójdzie do Google (Gemini) przy wyborze narzędzia: pytanie, opis narzędzi i "
                        "urządzeń, wcześniejsze pytania tej rozmowy – bez wyników z bazy (zasada 5). Jeśli pytanie trafi do "
-                       "ścieżki SQL, pójdzie jeszcze opis widoków chat_* (też bez danych). Każde wysłanie trafia do chat_log.")
+                       "ścieżki SQL, pójdzie jeszcze opis widoków chat_* (też bez danych). Każde wysłanie trafia do chat_log. "
+                       "Wysłać można tylko tę treść, w ciągu 5 minut.")
+        if cloud_choice == AUTO:
+            out["note"] += (" Tryb „Automatycznie”: gdy model wyczerpie limit, ta sama treść pójdzie do następnego modelu "
+                            "z listy – różni się tylko poziom myślenia (thinkingLevel).")
         return out
 
     def job(self, session_id: str, job_id: Any) -> dict:
@@ -422,6 +546,15 @@ class ChatService:
         """Wpis chat_log bez odpowiedzi (każde pytanie ma wiersz): status error i powód. Dostawca „template” – model nie był
         pytany (przerwane w kolejce) albo jego wpisy przepadły z wyjątkiem (router zawsze zwraca Outcome – to zabezpieczenie)."""
         return ChatLogEntry(job.session, job.question, "template", "error", self.router.app_version, error=error)
+
+    def _stage(self) -> str:
+        job = getattr(self._local, "job", None)
+        return job.stage if job is not None else STAGE_CHOOSE
+
+    def _job_cancelled(self) -> bool:
+        job = getattr(self._local, "job", None)
+        with self._lock:
+            return job is not None and job.cancelled
 
     def _set_stage(self, text: str) -> None:
         job = getattr(self._local, "job", None)

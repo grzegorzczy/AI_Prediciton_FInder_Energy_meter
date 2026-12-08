@@ -133,7 +133,7 @@
   async function showPreview(q) {
     try {
       const p = await api("POST", "api/cloud/preview", { session_id: sessionId(), question: q, cloud_choice: $("cloud-choice").value });
-      pendingCloud = q;
+      pendingCloud = { q: q, id: p.preview_id };   // U5: wysłać można tylko treść z tego podglądu
       $("preview-note").textContent = p.note;
       $("preview-model").textContent = p.model;
       $("preview-payload").textContent = JSON.stringify(p.payload, null, 2);
@@ -307,10 +307,10 @@
     });
     $("preview-cancel").addEventListener("click", () => { pendingCloud = null; $("preview").classList.add("hidden"); });
     $("preview-send").addEventListener("click", () => {
-      const q = pendingCloud;
+      const p = pendingCloud;
       pendingCloud = null;
       $("preview").classList.add("hidden");
-      if (q) start("api/ask", { session_id: sessionId(), question: q, use_cloud: true, cloud_choice: $("cloud-choice").value }, q);
+      if (p) start("api/ask", { session_id: sessionId(), question: p.q, use_cloud: true, preview_id: p.id }, p.q);
     });
     refreshStatus();
     setInterval(refreshStatus, STATUS_MS);

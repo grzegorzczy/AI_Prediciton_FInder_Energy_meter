@@ -385,6 +385,157 @@ def test_cancel_of_queued_question_calls_neither_model_nor_tools(build):
     assert b.service._running._value == service_mod.MAX_RUNNING_JOBS                  # miejsca zwolnione
 
 
+def test_question_of_another_tab_waits_for_local_model_and_cancel_skips_the_model(build):
+    """Review k5b/k6: model lokalny liczy jedno pytanie naraz – pytanie innej karty pokazuje „Kończę poprzednie liczenie…”;
+    „Przerwij” w tym czasie: model nie jest wołany, wpis chat_log z powodem i dopiskiem."""
+    gate, entered = threading.Event(), threading.Event()
+    q2 = "Ile energii zużył wczoraj mieszalnik?"
+    call2 = {"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": {"kind": "yesterday"}}}
+    other = "inna-sesja-0002"
+    b = build({Q01: CALL_Q01, q2: call2}, run_inline=False)
+    original = b.fake.choose_tool
+
+    def slow(question, history, now):
+        if question == Q01:
+            entered.set()
+            assert gate.wait(10)
+        return original(question, history, now)
+
+    b.fake.choose_tool = slow
+    first = b.ask(Q01)
+    assert entered.wait(10)
+    r = b.client.post("/api/ask", json={"session_id": other, "question": q2})
+    assert r.status_code == 202
+    waiting = r.json()["job_id"]
+    deadline = time.monotonic() + 10
+    while b.job(waiting, sid=other).json().get("stage") != service_mod.STAGE_QUEUE and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert b.job(waiting, sid=other).json()["stage"] == service_mod.STAGE_QUEUE == \
+        "Kończę poprzednie liczenie – pytanie czeka w kolejce…"
+    assert b.client.post(f"/api/jobs/{waiting}/cancel", json={"session_id": other}).json() == {"state": "cancelled"}
+    gate.set()
+    _wait_done(b, first)
+    _wait_done(b, waiting)
+    assert b.job(first).json()["state"] == "done"
+    assert [c["question"] for c in b.fake.calls] == [Q01] and len(b.tools.calls) == 1   # q2 nie poszło do modelu
+    entry = next(e for e in b.log if e.question == q2)
+    assert entry.status == "error" and service_mod.CANCELLED_BEFORE in entry.error and CANCELLED_NOTE in entry.error
+    assert chatlog.check(entry) is None
+    assert b.service.session(other).thread.exchanges == []
+
+
+# --- U5 (review k6): do chmury tylko treść z podglądu --------------------------------------------------------------------------
+
+class Tick:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class CloudBuilt:
+    pass
+
+
+def cloud_window(cfg, tmp_path, script):
+    """Okno z włączoną chmurą: prawdziwy GeminiProvider i CloudSide, transport – atrapa (zapisuje wysłane ciała, bez sieci)."""
+    from chat import prompt
+    from chat.llm.cloud import GeminiProvider
+    from chat.llm.quota import QuotaBook, limits_from_config
+    from chat.service import CloudSide
+    from test_router import GeminiStub, cloud_cfg
+
+    k = CloudBuilt()
+    c = cloud_cfg(cfg)
+    k.stub = GeminiStub(CALL_Q01)
+    k.book = QuotaBook(limits_from_config(c.cloud), tmp_path / "cloud_quota.json")
+    k.models = [m["id"] for m in c.cloud["models"]]
+
+    def make(mid, before, check):
+        return GeminiProvider(c.cloud, prompt.router_prefix(c), model=mid, env={c.cloud["api_key_env"]: "test-key"},
+                              base_url="http://127.0.0.1:9/v1beta", opener=k.stub, before_send=before, check_payload=check)
+
+    k.side = CloudSide(c, k.book, make)
+    k.fake, k.tools, k.log, k.tick = FakeProvider(script), Tools(), [], Tick()
+    r = router.Router(c, k.fake, k.tools, cloud_factory=k.side.factory)
+    k.service = ChatService(c, r, grafana_url=GRAFANA, csv_store=CsvStore(tmp_path / "csv", c.limits["csv_valid_days"],
+                                                                          clock=Clock()),
+                            log_writer=k.log.append, cloud=k.side, now=lambda: NOW, clock=k.tick, run_inline=True)
+    k.client = TestClient(chat_app.create_app(k.service, auth=(USER, PASSWORD), grafana_url=GRAFANA), headers=basic())
+    return k
+
+
+def test_u5_cloud_send_only_with_preview_matching_the_payload(cfg, tmp_path):
+    q2 = "Ile energii zużył wczoraj mieszalnik?"
+    k = cloud_window(cfg, tmp_path, {Q01: CALL_Q01})
+
+    def preview(question, choice="auto"):
+        r = k.client.post("/api/cloud/preview", json={"session_id": SID, "question": question, "cloud_choice": choice})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def send(**body):
+        return k.client.post("/api/ask", json={"session_id": SID, "question": Q01, "use_cloud": True, **body})
+
+    def refused(r):
+        return r.status_code == 409 and r.json()["detail"] == service_mod.PREVIEW_REQUIRED
+
+    assert refused(send())                                                     # bez podglądu
+    assert refused(send(preview_id="nieznany-podglad"))
+    assert refused(send(preview_id=preview(q2)["preview_id"]))                 # podgląd innego pytania
+    stale = preview(Q01)["preview_id"]
+    k.client.post("/api/ask", json={"session_id": SID, "question": Q01})        # rozmowa zmieniła się po podglądzie (lokalnie)
+    assert refused(send(preview_id=stale))
+    old = preview(Q01)["preview_id"]
+    k.tick.t += service_mod.PREVIEW_TTL_S + 1                                  # podgląd wygasł
+    assert refused(send(preview_id=old))
+    assert k.stub.bodies == [] and all(k.book.status(m).used_today == 0 for m in k.models)   # nic nie wyszło, nic nie liczone
+
+    p = preview(Q01)
+    assert p["model"] == k.models[0] and "hashes" not in p and "Automatycznie" in p["note"]
+    r = send(preview_id=p["preview_id"], cloud_choice=k.models[2])            # wybór z żądania nie zmienia podglądu
+    assert r.status_code == 202
+    card = k.client.get(f"/api/jobs/{r.json()['job_id']}", params={"session_id": SID}).json()["card"]
+    assert card["status"] == "ok"
+    assert k.stub.bodies == [p["payload"]]                                     # wyszła dokładnie treść z podglądu
+    cloud_rows = [e for e in k.log if e.cloud_payload is not None]
+    assert [e.cloud_payload for e in cloud_rows] == [p["payload"]] and cloud_rows[0].model == k.models[0]
+    assert refused(send(preview_id=p["preview_id"]))                           # podgląd jednorazowy
+    assert len(k.stub.bodies) == 1
+
+
+def test_u5_manual_model_preview_binds_that_model(cfg, tmp_path):
+    k = cloud_window(cfg, tmp_path, {Q01: CALL_Q01})
+    p = k.client.post("/api/cloud/preview", json={"session_id": SID, "question": Q01, "cloud_choice": k.models[1]}).json()
+    assert p["model"] == k.models[1] and "Automatycznie" not in p["note"]
+    r = k.client.post("/api/ask", json={"session_id": SID, "question": Q01, "use_cloud": True, "preview_id": p["preview_id"]})
+    assert r.status_code == 202
+    assert k.stub.bodies == [p["payload"]] and k.book.status(k.models[1]).used_today == 1
+    assert p["payload"]["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "minimal"   # poziom myślenia modelu 2
+
+
+def test_u5_send_time_guard_blocks_payload_other_than_preview(cfg, tmp_path):
+    """Druga linia: dostawca z okna sprawdza skrót tuż przed wysłaniem – bez podglądu albo przy innej treści (np. historia
+    zmieniła się, gdy pytanie czekało w kolejce) PreviewMismatch: nic nie wychodzi, limit nietknięty."""
+    from chat.llm.cloud import PreviewMismatch, payload_digest
+
+    k = cloud_window(cfg, tmp_path, {})
+    with pytest.raises(PreviewMismatch):
+        k.side.factory("auto").choose_tool(Q01, (), NOW)
+    shown = k.side.preview(Q01, (), NOW, "auto")
+    with k.side.expecting(shown["hashes"]):
+        with pytest.raises(PreviewMismatch) as exc:
+            k.side.factory("auto").choose_tool("Ile energii zużył wczoraj mieszalnik?", (), NOW)
+    assert exc.value.cloud_payload is None
+    assert k.stub.bodies == [] and all(k.book.status(m).used_today == 0 for m in k.models)
+    with k.side.expecting(shown["hashes"]):
+        reply = k.side.factory("auto").choose_tool(Q01, (), NOW)
+    assert payload_digest(reply.cloud_payload) == shown["hashes"][k.models[0]] and len(k.stub.bodies) == 1
+    with pytest.raises(PreviewMismatch):                                       # poza pytaniem – znów nic
+        k.side.factory("auto").choose_tool(Q01, (), NOW)
+
+
 def test_cancel_after_answer_was_accepted_changes_nothing(build):
     """U3: odpowiedź przyjęta do wątku → „Przerwij” zwraca done, karta zostaje, chat_log bez dopisku."""
     b = build({Q01: CALL_Q01})

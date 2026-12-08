@@ -19,6 +19,7 @@ Granice (testy: tests/chat/test_cloud.py, test_no_egress.py):
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -97,6 +98,19 @@ def payload_bytes(payload: dict) -> bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def payload_digest(payload: dict) -> str:
+    """Skrót SHA-256 wysyłanych bajtów – wiąże podgląd w oknie z tym, co naprawdę wyjdzie (review k6 U5)."""
+    return hashlib.sha256(payload_bytes(payload)).hexdigest()
+
+
+class PreviewMismatch(ProviderError):
+    """Treść wyboru narzędzia różni się od pokazanej w podglądzie (albo podglądu nie było) – nic nie wyszło (review k6 U5)."""
+
+    def __init__(self):
+        super().__init__("Treść do wysłania różni się od podglądu – nic nie wysłano do chmury. Otwórz podgląd jeszcze raz.",
+                         cloud_payload=None)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):   # noqa: D401 – przekierowanie = błąd HTTP 3xx
         return None
@@ -111,6 +125,8 @@ class GeminiProvider(LLMProvider):
     wyboru narzędzia (base.tool_schema_text, od k4 – prefiks routera). env – środowisko procesu (domyślnie os.environ);
     model – id jednego modelu z cloud.models. before_send – wołane tuż przed otwarciem połączenia, po złożeniu ładunku
     (rezerwacja w liczniku limitów, cloud_choice.py); może zgłosić QuotaExceeded – wtedy nic nie wychodzi.
+    check_payload – wołane z ładunkiem wyboru narzędzia przed rezerwacją i wysłaniem (okno czatu: zgodność z podglądem, review
+    k6 U5); zgłasza PreviewMismatch – wtedy nic nie wychodzi i nic nie jest liczone w limicie.
     base_url i opener tylko dla testów (atrapa HTTP)."""
 
     name = PROVIDER
@@ -118,7 +134,8 @@ class GeminiProvider(LLMProvider):
 
     def __init__(self, cloud: Mapping, tool_schema: str, *, model: str, env: Mapping[str, str] | None = None,
                  base_url: str = GOOGLE_AI_STUDIO, opener: Opener | None = None, timeout_s: float = DEFAULT_TIMEOUT_S,
-                 strict_schema: bool = False, before_send: Callable[[], None] | None = None):
+                 strict_schema: bool = False, before_send: Callable[[], None] | None = None,
+                 check_payload: Callable[[dict], None] | None = None):
         if not isinstance(cloud, Mapping) or cloud.get("enabled") is not True:
             raise CloudDisabled("Model w chmurze jest wyłączony (config/chat.yaml: cloud.enabled: false).")
         if cloud.get("provider") != PROVIDER:
@@ -151,6 +168,7 @@ class GeminiProvider(LLMProvider):
         self._thinking_case = thinking_case
         self._cloud = cloud                                              # _post sprawdza cloud.enabled przed każdym wysłaniem
         self._before_send = before_send
+        self._check_payload = check_payload
         self._key = key.strip()
         self._url = f"{check_base_url(base_url)}/models/{model}:generateContent"
         self._opener = opener or _default_opener
@@ -176,6 +194,8 @@ class GeminiProvider(LLMProvider):
 
     def choose_tool(self, question: str, history: Iterable[Exchange], now: datetime) -> LLMReply:
         payload = self.preview_choose_tool(question, history, now)
+        if self._check_payload is not None:
+            self._check_payload(payload)                                 # U5: tylko treść z podglądu, inaczej nic nie wychodzi
         data, usage = self._post(payload)
         if not isinstance(data, dict):
             raise ProviderError("Model w chmurze zwrócił odpowiedź w niewłaściwej postaci.", cloud_payload=payload)
