@@ -10,6 +10,7 @@ Format (D8, Q17): separator `;`, przecinek dziesiętny, daty `dd.mm.rrrr`, czas 
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 
 from . import base
 from .base import ToolContext, ToolError, ToolResult
@@ -28,12 +29,29 @@ GROUP BY 1 ORDER BY 1
 """
 
 
+# Arkusz (Excel, LibreOffice) czyta komórkę zaczynającą się od tych znaków jako formułę (CSV injection, review k6 W1).
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_text(text: str) -> str:
+    """Komórka TEKSTOWA: na początku znak formuły → apostrof przed nią (arkusz pokaże tekst, nie policzy formuły);
+    separator „;” i końce wierszy zamienione. Liczb tu nie podajemy – „-1,5” z fmt zostaje liczbą."""
+    if text.startswith(FORMULA_START):
+        text = "'" + text
+    return text.replace(";", ",").replace("\r", " ").replace("\n", " ")
+
+
 def fmt(value) -> str:
-    """Wartość komórki po polsku: przecinek dziesiętny, data dd.mm.rrrr, czas dd.mm.rrrr HH:MM, brak = pusta komórka."""
+    """Wartość komórki po polsku: przecinek dziesiętny, data dd.mm.rrrr, czas dd.mm.rrrr HH:MM, brak = pusta komórka.
+    Tekst – przez safe_text (bez formuł arkusza); liczby (także ujemne) bez zmian."""
     if value is None:
         return ""
     if isinstance(value, bool):
         return "tak" if value else "nie"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, Decimal):
+        return format(value, "f").replace(".", ",")
     if isinstance(value, float):
         return f"{value:.6g}".replace(".", ",") if abs(value) < 1e6 else f"{value:.1f}".replace(".", ",")
     if isinstance(value, datetime):
@@ -47,11 +65,11 @@ def fmt(value) -> str:
             return dt.strftime("%d.%m.%Y") if len(text) == 10 else dt.strftime("%d.%m.%Y %H:%M")
         except ValueError:
             pass
-    return text.replace(";", ",").replace("\n", " ")
+    return safe_text(text)
 
 
 def to_csv(header: list[str], rows: list[list]) -> str:
-    lines = [";".join(header)] + [";".join(fmt(v) for v in r) for r in rows]
+    lines = [";".join(safe_text(str(h)) for h in header)] + [";".join(fmt(v) for v in r) for r in rows]
     return "﻿" + "\r\n".join(lines) + "\r\n"
 
 

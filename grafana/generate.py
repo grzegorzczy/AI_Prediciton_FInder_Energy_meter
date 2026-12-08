@@ -1976,26 +1976,129 @@ DASHBOARDS = {"przeglad": overview, "na-zywo": live, "jakosc": quality, "energia
               "flota": fleet, "pompa": pump, "koszty": costs, "alarmy": alarms}
 
 
+# --- Czat AI (E6 k6: D10, O2, U4) -------------------------------------------------------------------------------------------
+# Pulpit „Czat AI” = panel tekstowy z <iframe> strony czatu (wymaga GF_PANELS_DISABLE_SANITIZE_HTML=true w Grafanie) i link
+# w nagłówku każdego pulpitu. Adres czatu – z config/chat.yaml (web.chat_url / web.profiles.*), adres z przeglądarki
+# użytkownika, nigdy nazwa usługi Dockera (U4). Produkcyjna Grafana bez zmian do k8 (plan k0): grafana/dashboards/ czyta
+# produkcja (wczytuje zmiany sama po git pull), więc do czasu k8 zestaw z czatem trafia tylko do grafana/dashboards-chat/
+# (Grafana na aip-test, profil aip_test). k8: CHAT_IN_PRODUCTION = True → pulpit i linki także w grafana/dashboards/.
+CHAT_IN_PRODUCTION = False
+CHAT_CONFIG = REPO / "config" / "chat.yaml"
+OUT_CHAT = ROOT / "dashboards-chat"
+CHAT_PROFILE = "aip_test"
+CHAT_UID = "aip-czat"
+
+
+# Ta sama reguła co chat.config._WEB_URL (test: tests/chat/test_app.py): tylko http(s)://host[:port] – adres trafia do
+# <iframe> i do markdown pulpitu, więc nic poza schematem, hostem i portem (review k6 U8).
+WEB_URL = re.compile(r"^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$")
+
+
+def web_url(value, where: str) -> str:
+    if not isinstance(value, str) or not WEB_URL.match(value):
+        raise ValueError(f"{where}: oczekiwany adres http(s)://host[:port] bez ścieżki – {value!r}")
+    port = value.rsplit(":", 1)[-1]
+    if port.isdigit() and not 1 <= int(port) <= 65535:
+        raise ValueError(f"{where}: port poza zakresem 1–65535")
+    return value
+
+
+def chat_urls(profile: str | None = None, path: Path = CHAT_CONFIG) -> tuple[str, str]:
+    """(grafana_url, chat_url) z config/chat.yaml – produkcja albo profil (web.profiles), sprawdzone regułą WEB_URL."""
+    web = (yaml.safe_load(path.read_text(encoding="utf-8")) or {})["web"]
+    src = web if profile is None else web["profiles"][profile]
+    where = "web" if profile is None else f"web.profiles.{profile}"
+    return (web_url(src.get("grafana_url"), f"{where}.grafana_url"), web_url(src.get("chat_url"), f"{where}.chat_url"))
+
+
+def chat_header_links(chat_url: str) -> list[dict]:
+    """Nagłówek pulpitów: „Czat AI” (pulpit z ramką) i „Czat AI (osobne okno)” – strona czatu bezpośrednio (D10)."""
+    return [{"type": "link", "title": "Czat AI", "url": f"/d/{CHAT_UID}", "icon": "dashboard", "includeVars": False,
+             "keepTime": False, "targetBlank": False, "asDropdown": False},
+            {"type": "link", "title": "Czat AI (osobne okno)", "url": f"{chat_url}/", "icon": "external link",
+             "includeVars": False, "keepTime": False, "targetBlank": True, "asDropdown": False}]
+
+
+def chat_frame_html(chat_url: str) -> str:
+    return (f'<iframe src="{chat_url}/" title="Czat AI" referrerpolicy="no-referrer" '
+            'style="width:100%;height:100%;min-height:640px;border:0;display:block"></iframe>')
+
+
+class ChatDash(Dash):
+    def json(self) -> dict:
+        out = super().json()
+        out["timepicker"] = {"hidden": True}              # czat ma własny zakres w pytaniu; zakres pulpitu nic nie zmienia
+        out["annotations"] = {"list": []}
+        return out
+
+
+def chat_dashboard(chat_url: str) -> Dash:
+    d = ChatDash(CHAT_UID, "Czat AI",
+                 "Czat AI z danymi zakładu (etap 6, D10): pytania po polsku o energię, koszty, stany maszyn, zdarzenia, pompę i "
+                 "jakość danych. Liczby z bazy (narzędzia i sprawdzone zapytania), model tylko wybiera narzędzie. Tylko odczyt.")
+    d.links = nav_links() + chat_header_links(chat_url)
+    note = (f"**Czat AI** – odpowiedzi z bazy pomiarów; model wybiera tylko narzędzie albo pisze zapytanie sprawdzane przez kod. "
+            f"Czat niczego nie zmienia (tylko odczyt). Jeśli ramka niżej jest pusta albo prosi o hasło: otwórz czat raz "
+            f"[w osobnym oknie]({chat_url}/), zaloguj się (konto czatu) i odśwież ten pulpit.")
+    d.add(_panel("text", "O czacie", "Jak korzystać z czatu i co zrobić, gdy ramka jest pusta.", [],
+                 options={"mode": "markdown", "content": note}), 24, 2, new_row=True)
+    d.add(_panel("text", "Czat", "Strona usługi chat w ramce (wymaga GF_PANELS_DISABLE_SANITIZE_HTML=true; strona czatu pozwala "
+                 "na ramkę tylko w tej Grafanie – nagłówek frame-ancestors).", [],
+                 options={"mode": "html", "content": chat_frame_html(chat_url)}), 24, 24, new_row=True)
+    return d
+
+
+def _text(d: Dash) -> str:
+    return json.dumps(d.json(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def render_set(with_chat: bool, chat_url: str | None = None) -> dict[str, str]:
+    out = {}
+    for name, build in DASHBOARDS.items():
+        d = build()
+        if with_chat:
+            d.links = [*d.links, *chat_header_links(chat_url)]
+        out[name] = _text(d)
+    if with_chat:
+        out["czat"] = _text(chat_dashboard(chat_url))
+    return out
+
+
 def render() -> dict[str, str]:
-    return {name: json.dumps(build().json(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-            for name, build in DASHBOARDS.items()}
+    """Pulpity produkcji (grafana/dashboards/)."""
+    return render_set(CHAT_IN_PRODUCTION, chat_urls()[1] if CHAT_IN_PRODUCTION else None)
+
+
+def render_chat() -> dict[str, str]:
+    """Zestaw z pulpitem „Czat AI” dla Grafany na aip-test (grafana/dashboards-chat/, profil aip_test)."""
+    return render_set(True, chat_urls(CHAT_PROFILE)[1])
+
+
+def outputs() -> dict[Path, dict[str, str]]:
+    out = {OUT: render()}
+    if not CHAT_IN_PRODUCTION:
+        out[OUT_CHAT] = render_chat()
+    return out
 
 
 def main(argv: list[str]) -> int:
-    rendered = render()
+    sets = outputs()
     if "--check" in argv:
-        bad = [n for n, text in rendered.items()
-               if not (OUT / f"{n}.json").exists() or (OUT / f"{n}.json").read_text(encoding="utf-8") != text]
-        if bad:
-            print("Pliki różnią się od wyniku generatora:", ", ".join(bad))
+        bad = [f"{folder.name}/{n}" for folder, rendered in sets.items() for n, text in rendered.items()
+               if not (folder / f"{n}.json").exists() or (folder / f"{n}.json").read_text(encoding="utf-8") != text]
+        extra = [f"{folder.name}/{p.name}" for folder, rendered in sets.items() if folder.is_dir()
+                 for p in folder.glob("*.json") if p.stem not in rendered]
+        if bad or extra:
+            print("Pliki różnią się od wyniku generatora:", ", ".join(bad + extra))
             return 1
         print("OK: JSON zgodny z generatorem")
         return 0
-    OUT.mkdir(parents=True, exist_ok=True)
-    for name, text in rendered.items():
-        with open(OUT / f"{name}.json", "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-    print("zapisano:", ", ".join(f"{n}.json" for n in rendered))
+    for folder, rendered in sets.items():
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in rendered.items():
+            with open(folder / f"{name}.json", "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+        print(f"zapisano ({folder.name}):", ", ".join(f"{n}.json" for n in rendered))
     return 0
 
 

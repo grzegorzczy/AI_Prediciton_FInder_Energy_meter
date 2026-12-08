@@ -2,4 +2,17 @@ PyYAML==6.0.4
 tzdata==2025.2               # baza stref czasowych dla zoneinfo niezależnie od obrazu (jak analytics)
 psycopg[binary]==3.3.9      # k3: narzędzia T1–T11 (jak analytics)
 sqlglot==30.38.0            # k5: walidator ścieżki SQL (D5)
-# FastAPI / uvicorn dochodzą w k6 (przypięte wersje)
+fastapi==0.165.2            # k6: okno czatu (D10); wszystkie zależności przypięte niżej (pip freeze 8.12) – obraz bez niespodzianek
+starlette==1.10.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+annotated-types==0.8.0
+annotated-doc==0.0.7
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+opentelemetry-api==1.46.1   # wymagany przez fastapi 0.165 (sam interfejs, bez eksportu – nic nie wysyła)
+anyio==4.16.0
+idna==3.21
+uvicorn==0.56.0             # k6: serwer HTTP, jeden proces (--workers 1, decyzja 7.12); bez [standard] – h11 wystarcza
+h11==0.16.0
+click==8.5.1
