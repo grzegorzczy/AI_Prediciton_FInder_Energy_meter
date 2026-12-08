@@ -86,12 +86,16 @@ class SqlRejected(Exception):
     """Zapytanie odrzucone przez walidator. Komunikat po polsku, bez danych – może iść do modelu przy poprawce."""
 
 
+DETAIL_MAX = 500                                      # tekst błędu bazy w chat_log (review k5 p. 3)
+
+
 class SqlFailed(Exception):
-    """Błąd wykonania: SQLSTATE i stały opis (str). Tekst błędu bazy zostaje w `detail` – tylko do chat_log.error."""
+    """Błąd wykonania: SQLSTATE i stały opis (str). Tekst błędu bazy zostaje w `detail` – tylko do chat_log (lokalnie, do
+    modelu i chmury nie idzie), przycięty do DETAIL_MAX znaków (review k5 p. 3)."""
 
     def __init__(self, sqlstate: str | None, detail: str = ""):
         self.sqlstate = sqlstate
-        self.detail = detail
+        self.detail = detail[:DETAIL_MAX]
         super().__init__(f"{SQLSTATE_PL.get(sqlstate or '', 'błąd wykonania zapytania')} (SQLSTATE {sqlstate or '?'})")
 
     @property

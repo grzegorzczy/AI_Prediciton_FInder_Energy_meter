@@ -21,6 +21,7 @@ Router nie zapisuje chat_log sam – zwraca wpisy (Outcome.log); zapis robi usł
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Callable
@@ -166,7 +167,7 @@ class Router:
             out.log = earlier
             return self._finish(out, entry, t0, error=f"wywołanie odrzucone: {error}")
         out = self._dispatch(provider, q, call, thread, history, now, entry, reply, t0, progress)
-        out.log = earlier + out.log
+        out.log = _same_turn(earlier, out.log) + out.log
         return out
 
     def choose(self, choice: Choice, question: str, thread: Thread, now: datetime, *, session_id: str) -> Outcome:
@@ -249,50 +250,53 @@ class Router:
     def _sql(self, provider: LLMProvider, q, call, thread, now, entry, reply, t0, progress=None) -> Outcome:
         """Model pisze SELECT → walidator → wykonanie rolą app_chat_sql. Błąd → jedna poprawka (model lokalny dostaje swoje
         zapytanie i komunikat, chmura – sam komunikat) → druga porażka: „nie umiem odpowiedzieć”. Do modelu nigdy nie trafia
-        tekst błędu bazy – tylko komunikat walidatora albo stały opis SQLSTATE (sqlpath.SqlFailed)."""
+        tekst błędu bazy – tylko komunikat walidatora albo stały opis SQLSTATE (sqlpath.SqlFailed).
+        chat_log (review k5 p. 2): każde wysłanie do chmury to osobny wiersz (własny cloud_payload, model, status) z
+        tool_args {turn_id, attempt}; wiersz odpowiedzi ma ten sam turn_id i treść wysłaną przez router."""
         cfg = self.sql
         schema = sqlpath.sql_part(cfg.views.text)
         routed = self._ranking_one_device(reply.value)
         if progress is not None:
             progress(render.SQL_WAIT)
         prompt_tokens, output_tokens = entry.prompt_tokens, entry.output_tokens
-        payloads: list[dict] = []                     # treści wysłane do chmury przez write_sql (zasada 5)
+        turn_id = uuid.uuid4().hex[:16]
+        sends: list[ChatLogEntry] = []                # wysłania write_sql do chmury – wiersz na każde (zasada 5)
         earlier: list[ChatLogEntry] = []
         attempts: list[dict] = []                     # do chat_log.tool_args: zapytanie modelu i powód odrzucenia
         correction: str | None = None
         failure: sqlpath.SqlFailed | None = None
         last: LLMReply | None = None
         asked = q + (f"\n{hint}" if (hint := self._sql_period_hint(q, now)) else "")
-        for _ in range(2):
+        for n in (1, 2):
             model = getattr(provider, "model", None)
             try:
                 r = provider.write_sql(asked, schema, now, correction=correction)
             except InvalidModelOutput as exc:
-                if exc.cloud_payload:
-                    payloads.append(exc.cloud_payload)
-                earlier += attempt_entries(entry, exc.earlier_attempts)
+                earlier += _turn(attempt_entries(entry, exc.earlier_attempts), turn_id, n)
                 error, text, failure = "odpowiedź modelu nie była obiektem JSON z polem sql", None, None
-            except ProviderError as exc:
                 if exc.cloud_payload:
-                    payloads.append(exc.cloud_payload)
-                earlier += attempt_entries(entry, exc.earlier_attempts)
+                    sends.append(_send(entry, turn_id, n, provider.name, exc.model or model, exc.cloud_payload, None, error))
+            except ProviderError as exc:
+                earlier += _turn(attempt_entries(entry, exc.earlier_attempts), turn_id, n)
+                if exc.cloud_payload:
+                    sends.append(_send(entry, turn_id, n, provider.name, exc.model or model, exc.cloud_payload, None,
+                                       str(exc)))
                 out = Outcome("error", q, render.message(str(exc)), call=call)
-                out.log = earlier
-                entry = self._sql_entry(entry, attempts, payloads, prompt_tokens, output_tokens, routed)
+                out.log = earlier + sends
+                entry = self._sql_entry(entry, attempts, turn_id, prompt_tokens, output_tokens, routed)
                 return self._finish(out, replace(entry, path="sql"), t0, error=str(exc), reply=reply)
             except Exception as exc:                  # noqa: BLE001 – zawsze odpowiedź i wpis chat_log (review k5 B2)
                 out = Outcome("error", q, render.message(render.SQL_CANNOT), call=call)
-                out.log = earlier
-                entry = self._sql_entry(entry, attempts, payloads, prompt_tokens, output_tokens, routed)
+                out.log = earlier + sends
+                entry = self._sql_entry(entry, attempts, turn_id, prompt_tokens, output_tokens, routed)
                 return self._finish(out, replace(entry, path="sql"), t0, error=f"{type(exc).__name__}: {exc}", reply=reply)
             else:
                 last = r
                 model = r.model
-                earlier += attempt_entries(entry, r.earlier_attempts)
-                if r.cloud_payload is not None:
-                    payloads.append(r.cloud_payload)
-                prompt_tokens = _add(prompt_tokens, r.prompt_tokens)
-                output_tokens = _add(output_tokens, r.output_tokens)
+                earlier += _turn(attempt_entries(entry, r.earlier_attempts), turn_id, n)
+                if r.cloud_payload is None:           # model lokalny: tokeny obu wywołań w wierszu odpowiedzi
+                    prompt_tokens = _add(prompt_tokens, r.prompt_tokens)
+                    output_tokens = _add(output_tokens, r.output_tokens)
                 text = r.value if isinstance(r.value, str) else None
                 try:
                     sql = sqlpath.validate(text, cfg.views.names)
@@ -309,13 +313,18 @@ class Router:
                     error, failure = f"błąd wewnętrzny ({type(exc).__name__})", sqlpath.SqlFailed(None, repr(exc))
                 else:
                     attempts.append(_attempt(text, None, model, provider))
+                    if r.cloud_payload is not None:
+                        sends.append(_send(entry, turn_id, n, r.provider, model, r.cloud_payload, text, None, r))
                     answer.model = model_text(r)
                     thread.add(q, {"tool": "sql", "args": {}}, now)
-                    entry = self._sql_entry(entry, attempts, payloads, prompt_tokens, output_tokens, routed)
+                    entry = self._sql_entry(entry, attempts, turn_id, prompt_tokens, output_tokens, routed)
                     entry = replace(entry, path="sql", tool_or_sql=sql, result_rows=len(result.rows), confidence="medium")
                     out = Outcome("ok", q, answer, call=call, result=result)
-                    out.log = earlier
+                    out.log = earlier + sends
                     return self._finish(out, entry, t0, reply=reply)
+                logged = error if failure is None else f"{error}: {failure.detail}"
+                if r.cloud_payload is not None:
+                    sends.append(_send(entry, turn_id, n, r.provider, model, r.cloud_payload, text, logged, r))
             attempts.append(_attempt(text, error if failure is None else f"{error}: {failure.detail}", model, provider))
             if failure is not None and not failure.fixable:
                 break                                 # połączenie / limit połączeń: poprawka zapytania nic nie zmieni
@@ -328,8 +337,8 @@ class Router:
         except ValueError:                            # komunikat walidatora z nazwą od modelu z zakazaną frazą
             answer = render.message(render.SQL_CANNOT, [examples])
         out = Outcome("timeout" if timeout else "error", q, answer, call=call)
-        out.log = earlier
-        entry = self._sql_entry(entry, attempts, payloads, prompt_tokens, output_tokens, routed)
+        out.log = earlier + sends
+        entry = self._sql_entry(entry, attempts, turn_id, prompt_tokens, output_tokens, routed)
         entry = replace(entry, path="sql", tool_or_sql=attempts[-1]["sql"])
         return self._finish(out, entry, t0, error=attempts[-1]["error"], reply=last or reply)
 
@@ -351,16 +360,13 @@ class Router:
                 f"minute_local < '{rng.end:%Y-%m-%d %H:%M}'.")
 
     @staticmethod
-    def _sql_entry(entry: ChatLogEntry, attempts, payloads, prompt_tokens, output_tokens, routed) -> ChatLogEntry:
-        """Wpis chat_log ścieżki SQL: tokeny obu wywołań, próby, a przy chmurze – wszystkie wysłane treści w jednym obiekcie
-        {"router": …, "sql": […]} (zasada 5: każde użycie chmury w chat_log)."""
-        args: dict = {"attempts": attempts}
+    def _sql_entry(entry: ChatLogEntry, attempts, turn_id: str, prompt_tokens, output_tokens, routed) -> ChatLogEntry:
+        """Wiersz odpowiedzi ścieżki SQL: turn_id, próby (zapytanie modelu i powód odrzucenia), tokeny (model lokalny – obu
+        wywołań; chmura – samego routera, wysłania SQL mają własne wiersze). cloud_payload = treść wysłana przez router."""
+        args: dict = {"turn_id": turn_id, "attempts": attempts}
         if routed is not None:
             args = {"routed_from": "ranking", "device": routed, **args}
-        payload = entry.cloud_payload
-        if payloads:
-            payload = {"router": entry.cloud_payload, "sql": payloads}
-        return replace(entry, tool_args=args, prompt_tokens=prompt_tokens, output_tokens=output_tokens, cloud_payload=payload)
+        return replace(entry, tool_args=args, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
 
     def _code_period(self, q: str, call: dict, now: datetime) -> tuple[dict, dict | None]:
         """Okres z kodu (D1): jednoznaczny okres w pytaniu wygrywa z okresem modelu o innym zakresie (albo z jego brakiem).
@@ -519,6 +525,29 @@ class Router:
                         error=error if error is not None else entry.error)
         out.log = list(out.log) + [entry]
         return out
+
+
+def _send(entry: ChatLogEntry, turn_id: str, n: int, provider: str, model: str | None, payload: dict, sql: str | None,
+          error: str | None, reply: LLMReply | None = None) -> ChatLogEntry:
+    """Wiersz chat_log jednego wysłania write_sql do chmury (review k5 p. 2: jeden wiersz = jedno wysłanie): treść, model,
+    status próby (ok – zapytanie wykonane, error – odrzucone / błąd), zapytanie od modelu i tokeny tego wysłania."""
+    return replace(entry, provider=provider, model=model, status="ok" if error is None else "error", error=error,
+                   cloud_payload=payload, path="sql", tool_or_sql=sql, tool_args={"turn_id": turn_id, "attempt": n},
+                   period_from=None, period_to=None, result_rows=None, answer=None, confidence=None, latency_ms=None,
+                   prompt_tokens=reply.prompt_tokens if reply else None, output_tokens=reply.output_tokens if reply else None)
+
+
+def _turn(rows: list[ChatLogEntry], turn_id: str, n: int) -> list[ChatLogEntry]:
+    """Wcześniejsze próby trybu „Automatycznie” (429) w kroku SQL – ten sam turn_id i numer próby."""
+    return [replace(e, tool_args={"turn_id": turn_id, "attempt": n}) for e in rows]
+
+
+def _same_turn(rows: list[ChatLogEntry], log: list[ChatLogEntry]) -> list[ChatLogEntry]:
+    """Wiersze kroku routera (próby 429) dostają turn_id ścieżki SQL, jeśli pytanie nią poszło."""
+    tid = next((e.tool_args["turn_id"] for e in log if isinstance(e.tool_args, dict) and e.tool_args.get("turn_id")), None)
+    if tid is None:
+        return rows
+    return [replace(e, tool_args={**(e.tool_args or {}), "turn_id": tid}) for e in rows]
 
 
 def _attempt(sql: str | None, error: str | None, model: str | None, provider) -> dict:

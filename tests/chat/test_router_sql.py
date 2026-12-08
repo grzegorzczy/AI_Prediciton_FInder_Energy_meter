@@ -69,7 +69,7 @@ def test_sql_answer_with_medium_confidence_and_query_shown(cfg, run):
     assert "Pewność: średnia" in text and "Zapytanie: SELECT local_day" in text and "41,27" in text and "3 wiersze" in text
     entry = out.log[-1]
     assert entry.path == "sql" and entry.confidence == "medium" and entry.tool_or_sql == ex.sql[0] and entry.result_rows == 3
-    assert entry.tool_args == {"attempts": [{"sql": GOOD}]}
+    assert entry.tool_args == {"turn_id": entry.tool_args["turn_id"], "attempts": [{"sql": GOOD}]}
     sql_call = next(c for c in fake.calls if c["kind"] == "write_sql")
     assert sql_call["schema_text"] == sqlpath.sql_part(VIEWS.text) and sql_call["correction"] is None
     assert thread.exchanges[-1].call == {"tool": "sql", "args": {}}               # wątek: bez wyniku i bez zapytania
@@ -215,15 +215,24 @@ def test_cloud_sql_path_logs_every_payload_and_sends_no_previous_query(cfg, run)
     out, _ = ask(r, Q18, use_cloud=True, cloud_choice="auto")
     assert out.status == "ok" and len(stub.bodies) == 3
     entry = out.log[-1]
-    assert entry.provider == "gemini" and entry.cloud_payload == {"router": stub.bodies[0], "sql": stub.bodies[1:]}
+    # review k5 p. 2: jeden wiersz chat_log = jedno wysłanie (router w wierszu odpowiedzi, każda próba SQL osobno)
+    assert [e.cloud_payload for e in out.log] == [stub.bodies[1], stub.bodies[2], stub.bodies[0]]
+    first, second = out.log[:2]
+    tid = entry.tool_args["turn_id"]
+    assert first.tool_args == {"turn_id": tid, "attempt": 1} and second.tool_args == {"turn_id": tid, "attempt": 2}
+    assert first.status == "error" and first.error.startswith("walidator:") and first.tool_or_sql == BAD
+    assert second.status == "ok" and second.error is None and second.tool_or_sql == GOOD
+    assert all(e.provider == "gemini" and e.model == c.cloud["models"][0]["id"] and e.path == "sql" for e in out.log)
+    assert all((e.prompt_tokens, e.output_tokens) == (900, 20) for e in out.log)      # tokeny tego jednego wysłania
+    assert first.answer is None and entry.answer
     correction = json.dumps(stub.bodies[2], ensure_ascii=False)
     assert "Your previous query: " not in correction and BAD not in correction          # bez poprzedniego zapytania,
     assert "energy_state_1m" in correction                                              # sam komunikat walidatora
     for needle in ("41,27", "41.27", "2026-11-03"):                                       # wynik nie wraca do chmury
         assert needle not in json.dumps(stub.bodies, ensure_ascii=False)
-    assert entry.prompt_tokens == 2700 and entry.output_tokens == 60
     assert [a["model"] for a in entry.tool_args["attempts"]] == [c.cloud["models"][0]["id"]] * 2   # model każdej próby
-    chatlog.check(entry)
+    for e in out.log:
+        chatlog.check(e)
 
 
 def test_cloud_connection_error_still_logs_every_payload(cfg, monkeypatch):
@@ -243,8 +252,63 @@ def test_cloud_connection_error_still_logs_every_payload(cfg, monkeypatch):
     r = router.Router(c, FakeProvider({}), Tools(), cloud_factory=factory, sql=sqlpath.SqlConfig(VIEWS, connect))
     out, _ = ask(r, Q18, use_cloud=True, cloud_choice="auto")
     assert out.status == "error" and "brak połączenia z bazą" in out.answer.full_text() and len(stub.bodies) == 2
-    assert out.log[-1].cloud_payload == {"router": stub.bodies[0], "sql": stub.bodies[1:]}
-    chatlog.check(out.log[-1])
+    assert [e.cloud_payload for e in out.log] == [stub.bodies[1], stub.bodies[0]]
+    send = out.log[0]
+    assert send.status == "error" and "brak połączenia z bazą" in send.error and "connection refused" in send.error
+    assert send.tool_args == {"turn_id": out.log[-1].tool_args["turn_id"], "attempt": 1}
+    for e in out.log:
+        chatlog.check(e)
+
+
+def test_cloud_quota_attempts_on_router_and_sql_steps_share_the_turn(cfg, run):
+    """Tryb „Automatycznie”: próby 429 przed odpowiedzią (krok routera i krok SQL) to też wysłania – własne wiersze z tym
+    samym turn_id; próba 429 w kroku SQL ma numer próby."""
+    from chat.llm.base import FailedAttempt, LLMProvider, LLMReply
+
+    class Cloud(LLMProvider):
+        name, is_cloud, model = "gemini", True, "gemini-b"
+
+        def choose_tool(self, question, history, now):
+            return LLMReply(SQL_CALL, "gemini", "gemini-b", {"r": 1}, 900, 20,
+                            (FailedAttempt("gemini-a", "429 a", {"r": 0}),))
+
+        def write_sql(self, question, schema_text, now, *, correction=None):
+            return LLMReply(GOOD, "gemini", "gemini-b", {"s": 1}, 950, 30, (FailedAttempt("gemini-a", "429 a", {"s": 0}),))
+
+    run(RESULT)
+    r = router.Router(cloud_cfg(cfg), FakeProvider({}), Tools(), cloud_factory=lambda choice: Cloud(),
+                      sql=sqlpath.SqlConfig(VIEWS, lambda: None))
+    out, _ = ask(r, Q18, use_cloud=True, cloud_choice="auto")
+    assert out.status == "ok"
+    assert [e.cloud_payload for e in out.log] == [{"r": 0}, {"s": 0}, {"s": 1}, {"r": 1}]
+    tid = out.log[-1].tool_args["turn_id"]
+    assert [e.tool_args for e in out.log[:3]] == [{"turn_id": tid}, {"turn_id": tid, "attempt": 1},
+                                                  {"turn_id": tid, "attempt": 1}]
+    assert [e.status for e in out.log] == ["error", "error", "ok", "ok"]
+    assert [e.model for e in out.log] == ["gemini-a", "gemini-a", "gemini-b", "gemini-b"]
+    for e in out.log:
+        chatlog.check(e)
+
+
+def test_local_sql_path_is_one_row_with_turn_id_and_both_calls_tokens(cfg, run):
+    run(RESULT)
+    r, _, _ = make(cfg, {Q18: SQL_CALL}, {Q18: GOOD})
+    out, _ = ask(r, Q18)
+    assert out.status == "ok" and len(out.log) == 1
+    entry = out.log[0]
+    assert entry.cloud_payload is None and len(entry.tool_args["turn_id"]) == 16
+
+
+def test_database_error_text_in_chat_log_is_cut_to_500_chars(cfg, run):
+    """review k5 p. 3: pełny tekst błędu bazy zostaje lokalnie w chat_log, przycięty do 500 znaków; do modelu nie idzie."""
+    long = "column \"x\" does not exist " + "y" * 900
+    assert len(sqlpath.SqlFailed("42703", long).detail) == sqlpath.DETAIL_MAX == 500
+    run(sqlpath.SqlFailed("42703", long), RESULT)
+    r, fake, _ = make(cfg, {Q18: SQL_CALL}, [GOOD, GOOD])
+    out, _ = ask(r, Q18)
+    err = out.log[-1].tool_args["attempts"][0]["error"]
+    assert err.endswith(long[:500]) and long[:501] not in err
+    assert "does not exist" not in json.dumps(fake.calls, ensure_ascii=False, default=str)
 
 
 # --- N4 (a): wspólny prefiks promptu routera i SQL (model lokalny) ------------------------------------------------------------
