@@ -117,8 +117,8 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    ports:
-      - "18080:8080"
+    ports:                                            # tylko adres Tailscale IPC (jumo-ipc), nie sieć zakładu (review k6 U1)
+      - "${AIP_TEST_BIND:-100.102.169.119}:18080:8080"
     mem_limit: 256m
     memswap_limit: 256m
 
@@ -138,8 +138,8 @@ services:
       - ./grafana/dashboards-chat:/etc/grafana/dashboards:ro
     tmpfs:
       - /var/lib/grafana:mode=1777
-    ports:
-      - "13000:3000"
+    ports:                                            # tylko adres Tailscale IPC (jumo-ipc), nie sieć zakładu (review k6 U1)
+      - "${AIP_TEST_BIND:-100.102.169.119}:13000:3000"
     mem_limit: 512m
     memswap_limit: 512m
     healthcheck:
@@ -208,6 +208,7 @@ services:
       - ./tests:/repo/tests:ro
       - ./pytest.ini:/repo/pytest.ini:ro
       - ./docker-compose.yml:/repo/docker-compose.yml:ro
+      - ./docker-compose.test.yml:/repo/docker-compose.test.yml:ro            # E6 k6 (tests/grafana/test_chat_dashboard.py)
       - ./docker-compose.bench.yml:/repo/docker-compose.bench.yml:ro          # E6 pomiar (tests/test_bench_files.py)
       - ./docker-compose.bench-cpuset.yml:/repo/docker-compose.bench-cpuset.yml:ro
     working_dir: /repo

@@ -99,5 +99,22 @@ def test_ports_of_test_profile_match_config():
     web = yaml.safe_load((REPO / "config" / "chat.yaml").read_text(encoding="utf-8"))["web"]
     services = yaml.safe_load(COMPOSE_TEST.read_text(encoding="utf-8"))["services"]
     prof = web["profiles"]["aip_test"]
-    assert any(str(p).startswith(prof["chat_url"].rsplit(":", 1)[1] + ":") for p in services["chat"]["ports"])
-    assert any(str(p).startswith(prof["grafana_url"].rsplit(":", 1)[1] + ":") for p in services["grafana-chat"]["ports"])
+    for service, url, inner in (("chat", prof["chat_url"], str(web["port"])), ("grafana-chat", prof["grafana_url"], "3000")):
+        [spec] = services[service]["ports"]
+        bind, published, target = str(spec).rsplit(":", 2)
+        assert bind == "${AIP_TEST_BIND:-100.102.169.119}", spec            # U1: tylko adres Tailscale (jumo-ipc)
+        assert published == url.rsplit(":", 1)[1] and target == inner, spec
+
+
+def test_generator_refuses_urls_outside_the_rule(tmp_path):
+    """U8: adres z configu trafia do <iframe> i markdown – generator sprawdza go tą samą regułą co chat.config."""
+    import pytest
+
+    generator = load_generator()
+    for bad in ('http://jumo-ipc:8080/"><script>', "javascript:alert(1)", "http://jumo-ipc:8080/x", "http://a:99999",
+                "http://u:p@jumo-ipc:8080"):
+        cfg = tmp_path / "chat.yaml"
+        cfg.write_text(yaml.safe_dump({"web": {"grafana_url": "http://jumo-ipc:3000", "chat_url": bad}}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            generator.chat_urls(None, cfg)
+    assert generator.chat_urls("aip_test") == ("http://jumo-ipc:13000", "http://jumo-ipc:18080")

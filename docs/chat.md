@@ -22,6 +22,11 @@ Kod: `services/chat/src/chat/` – `app.py` (HTTP), `service.py` (sesje, zadania
 * Historia rozmowy żyje tylko w bieżącej karcie przeglądarki (identyfikator w `sessionStorage`); trwały ślad – `chat_log`.
 * „Przerwij” kończy czekanie w oknie: odpowiedź nie jest pokazywana, wymiana nie zostaje w wątku rozmowy, a wpis
   `chat_log` dostaje dopisek „przerwane w oknie”. Zapytanie do Ollamy kończy się w tle (Ollama liczy jedno pytanie naraz).
+  Pytanie przerwane, zanim przyszła jego kolej (czekało na poprzednie pytanie tej karty), nie trafia ani do modelu, ani do
+  bazy; w `chat_log` zostaje wpis ze statusem `error` i powodem „przerwane przed wykonaniem” – każde pytanie ma wiersz.
+  Tak samo wpis minimalny (status `error`, „błąd wewnętrzny usługi: …”) zostaje po nieoczekiwanym wyjątku w usłudze.
+* „Nowa rozmowa” nie czeka na liczone pytanie: wątek czyści się, gdy to pytanie się skończy, a następne zaczyna bez historii.
+* W pamięci najwyżej 200 rozmów (kart); nowa wypiera najdawniej używaną, która akurat nic nie liczy.
 * Rozgrzewanie: po starcie usługa zadaje modelowi jedno pytanie z pełnym prefiksem. Do końca okno pokazuje
   „Model się uruchamia (ok. 3–4 min).” (`render.WARMING_UP`) i nie przyjmuje pytań. Po 10 min bez odpowiedzi stan
   „niedostępny” – pytania wolno zadawać, rozgrzewanie ponawia się w tle.
@@ -51,12 +56,16 @@ Kod: `services/chat/src/chat/` – `app.py` (HTTP), `service.py` (sesje, zadania
 
 Najwyżej 4 pytania liczone naraz (wszystkie karty); dwa pytania tej samej karty liczą się po kolei.
 
+**Chmura bez podglądu (review k6 U5, do zamknięcia w k7/k8):** strona pokazuje podgląd treści przed wysłaniem do chmury,
+ale samo API przyjmuje `use_cloud: true` także bez wcześniejszego `/api/cloud/preview`. Przy wyłączonej chmurze
+(domyślnie) to bez znaczenia – usługa odpowiada 409. Zanim chmura zostanie włączona, API ma wymagać potwierdzenia podglądu.
+
 ## Konfiguracja `web` w `config/chat.yaml`
 
 | Klucz | Znaczenie |
 | --- | --- |
 | `plant_name` | nazwa zakładu w nagłówku okna (**do potwierdzenia**) |
-| `port` | port usługi w kontenerze (8080, D10) |
+| `port` | port usługi w kontenerze (8080, D10); test pilnuje, że to ten sam port co w `CMD` Dockerfile i w `chat_url` |
 | `grafana_url` | adres Grafany **z przeglądarki użytkownika** – trafia do `frame-ancestors` i do linków „Otwórz w Grafanie” |
 | `chat_url` | adres czatu z przeglądarki – trafia do `<iframe>` pulpitu „Czat AI” i linku „Czat AI (osobne okno)” |
 | `state_dir` | wolumen usługi: `csv/` (pliki do pobrania), `chat.lock` (jeden proces), licznik limitów chmury (k7) |
@@ -74,8 +83,12 @@ sprawdzenie przy starcie aplikacji; drugi proces na tym samym wolumenie zatrzymu
 
 ## Pliki CSV (D8)
 
-* Raport T10 („Przygotuj raport CSV …”) i pełna tabela odpowiedzi, gdy ma więcej niż 20 wierszy („reszta w CSV”).
+* Raport T10 („Przygotuj raport CSV …”) i pełna tabela odpowiedzi („reszta w CSV”, gdy więcej niż 20 wierszy).
+  Tabela odpowiedzi powstaje z surowych wierszy wyniku (narzędzia albo zapytania SQL), nie z komórek na ekranie: liczby
+  bez jednostek i bez separatora tysięcy, jednostka w nagłówku kolumny („Energia [kWh]”).
 * Format: separator `;`, przecinek dziesiętny, daty `dd.mm.rrrr`, czas lokalny, UTF-8 z BOM (Excel).
+* Tekst zaczynający się od `=`, `+`, `-`, `@`, tabulatora albo CR dostaje na początku apostrof – arkusz pokaże go jako
+  tekst i nie wykona formuły. Liczb to nie dotyczy (`-1,5` zostaje liczbą).
 * Plik leży w `state_dir/csv/` pod losową nazwą (token), ważny 7 dni (`limits.csv_valid_days`); po terminie pobranie zwraca
   „plik wygasł”, a sprzątanie (przy starcie i przy każdym zapisie) usuwa plik.
 
@@ -100,6 +113,15 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
   raz „w osobnym oknie” (link w nagłówku), zalogować się i odświeżyć pulpit – przeglądarka pamięta logowanie do końca sesji.
   Notatka na pulpicie mówi to samo.
 * Jeśli osadzenie nie działa w Grafanie 13.0.2, zostaje sam link w nagłówku (plan k0).
+* **Jeden adres Grafany (review k6 U9):** `frame-ancestors` dopuszcza tylko adres z `web.grafana_url`
+  (`http://jumo-ipc:3000`). Grafana otwarta innym adresem – np. `http://192.168.0.215:3000` w sieci stanowiska albo
+  `http://100.102.169.119:3000` – nie pokaże czatu w ramce (przeglądarka zablokuje ramkę); link „Czat AI (osobne okno)”
+  działa zawsze. Drugi adres można dopisać dopiero, gdy będzie potrzebny (decyzja przy k8).
+* **Dwa zestawy pulpitów do k8 (review k6 U10):** `grafana/dashboards-chat/` to kopia `grafana/dashboards/` z linkami do
+  czatu i pulpitem „Czat AI” (adresy profilu `aip_test`), tworzona przez ten sam generator – test pilnuje, że oba zestawy
+  różnią się tylko tym. W k8: `CHAT_IN_PRODUCTION = True` → generator dopisuje czat do `grafana/dashboards/` (adresy
+  produkcji z `web.grafana_url` / `web.chat_url`) i przestaje tworzyć `grafana/dashboards-chat/` – katalog usuwamy,
+  usługę `grafana-chat` w `docker-compose.test.yml` przełączamy na `grafana/dashboards/`.
 
 ## T11 – szacunek zużycia do końca miesiąca (jak liczymy)
 
@@ -115,6 +137,10 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
 zegar danych `CHAT_FROZEN_NOW`), Grafana z pulpitem „Czat AI”. Adresy z laptopa: czat `http://jumo-ipc:18080`,
 Grafana `http://jumo-ipc:13000`. Hasła testowe skrypt losuje przy każdym uruchomieniu i wypisuje na ekran; po Ctrl+C
 sprząta wszystko (`down -v`).
+
+Porty 18080 i 13000 są otwarte **tylko na adresie Tailscale** IPC (`100.102.169.119` – na ten adres wskazuje `jumo-ipc`),
+nie w sieci stanowiska ani zakładu (`docker-compose.test.yml`: `${AIP_TEST_BIND:-100.102.169.119}:18080:8080`). Inny
+adres: zmienna `AIP_TEST_BIND` przy uruchomieniu skryptu.
 
 Testy: `tests/chat/test_app.py` (bez bazy), `tests/grafana/test_chat_dashboard.py` (bez Grafany),
 `tests/chat/test_app_db.py` (**z bazą** – `tests/run-tests.sh` na aip-test).

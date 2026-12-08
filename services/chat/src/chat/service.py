@@ -7,13 +7,15 @@ app.py tłumaczy tylko HTTP na wywołania tej klasy – logikę da się sprawdzi
 * Zadanie (Job): pytanie liczy się w osobnym wątku, strona co sekundę pyta o stan – licznik sekund i etap („Wybieram
   narzędzie…”, „Liczę…”, render.SQL_WAIT ze ścieżki SQL). „Przerwij” kończy czekanie w oknie: odpowiedzi nie pokazujemy,
   wymiana nie zostaje w wątku, a wpis chat_log dostaje dopisek. Zapytanie do modelu albo bazy kończy się w tle (Ollama ma
-  jedno miejsce – OLLAMA_NUM_PARALLEL=1 – więc i tak trzeba poczekać na jej odpowiedź; baza ma limit 5 s).
+  jedno miejsce – OLLAMA_NUM_PARALLEL=1 – więc i tak trzeba poczekać na jej odpowiedź; baza ma limit 5 s). „Przerwij” pytania
+  czekającego w kolejce sesji: model i narzędzia nie są wołane, wpis chat_log ze statusem error „przerwane przed wykonaniem”.
 * Rozgrzewanie (review k4b pkt 3, pomiar 7.12): przy starcie jedno pytanie z pełnym prefiksem do modelu lokalnego; do końca
   okno nie przyjmuje pytań i pokazuje render.WARMING_UP. Gdy model nie odpowiada przez WARM_DEADLINE_S – stan „niedostępny”,
   pytania wolno zadawać (odpowiedzi bez modelu: polecenia, katalog odpowiedzi; reszta – komunikat błędu modelu), rozgrzewanie
   ponawiane w tle.
-* chat_log: każdy wpis z Outcome.log zapisuje `log_writer` (rola app_chat_log). Błąd zapisu nie psuje odpowiedzi – trafia do
-  logu usługi.
+* chat_log: każdy wpis z Outcome.log zapisuje `log_writer` (rola app_chat_log). Każde pytanie ma wiersz – także przerwane
+  w kolejce i zakończone wyjątkiem (wpis minimalny: status error, powód). Błąd zapisu nie psuje odpowiedzi – trafia do logu
+  usługi.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable
 
-from . import catalog, links, render
+from . import csvtable, links, render
 from .chatlog import ChatLogEntry
 from .csvstore import CsvStore
 from .llm.cloud_choice import AUTO, choices as cloud_choices, panel_rows
@@ -39,6 +41,7 @@ MAX_QUESTION = 500
 MAX_RUNNING_JOBS = 4                 # pytania liczone naraz (wszystkie sesje); więcej → „spróbuj za chwilę”
 JOB_KEEP_S = 600                     # zakończone zadanie trzymamy 10 min (strona odbiera wynik)
 SESSION_IDLE_S = 3600                # sesja bez pytań przez godzinę znika z pamięci (wątek i tak kończy się po 30 min)
+MAX_SESSIONS = 200                   # sesji w pamięci najwyżej tyle; nowa wypiera najdawniej używaną wolną (review k6 U6)
 WARM_RETRY_S = 30.0
 WARM_DEADLINE_S = 600.0              # 10 min bez odpowiedzi modelu → „niedostępny” (zimny start 87–204 s – pomiar i Z6)
 DATA_AGE_CACHE_S = 30.0
@@ -47,6 +50,8 @@ STAGE_CHOOSE = "Wybieram narzędzie…"
 STAGE_COMPUTE = "Liczę…"
 STAGE_QUEUE = "Czekam na zakończenie poprzedniego pytania…"
 CANCELLED_NOTE = "przerwane w oknie – odpowiedź niepokazana"
+CANCELLED_BEFORE = "przerwane przed wykonaniem"            # „Przerwij” w kolejce: bez modelu i narzędzi, wpis chat_log
+INTERNAL_ERROR = "Błąd wewnętrzny usługi czatu – spróbuj ponownie."
 MODEL_STATE_TEXT = {"warming": render.WARMING_UP, "ready": "gotowy", "unavailable": "niedostępny – sprawdź usługę Ollama"}
 
 
@@ -65,6 +70,8 @@ class Session:
     lock: threading.Lock = field(default_factory=threading.Lock)
     choices: dict[str, tuple[str, Choice]] = field(default_factory=dict)   # id przycisku → (pytanie, Choice)
     last_seen: float = 0.0
+    busy: bool = False                # pytanie tej sesji właśnie się liczy (pod ChatService._lock)
+    reset_pending: bool = False       # „Nowa rozmowa” w trakcie pytania – wątek wyczyszczony po jego końcu (review k6 U2)
 
 
 @dataclass
@@ -73,9 +80,11 @@ class Job:
     session: str
     started: float
     stage: str
+    question: str = ""
     done: threading.Event = field(default_factory=threading.Event)
     card: dict | None = None
-    cancelled: bool = False
+    cancelled: bool = False           # „Przerwij” – ustawiane i czytane pod ChatService._lock (review k6 U3)
+    committed: bool = False           # odpowiedź przyjęta do wątku – od tej chwili „Przerwij” nic nie zmienia
     finished: float | None = None
 
 
@@ -241,14 +250,23 @@ class ChatService:
                 del self._jobs[jid]
             s = self._sessions.get(session_id)
             if s is None:
+                if len(self._sessions) >= MAX_SESSIONS:
+                    free = [v for v in self._sessions.values() if not v.busy and not v.lock.locked()]
+                    if not free:
+                        raise ServiceError(503, "Za dużo otwartych rozmów – spróbuj za chwilę.")
+                    del self._sessions[min(free, key=lambda v: v.last_seen).id]
                 s = self._sessions[session_id] = Session(session_id, self.router.new_thread())
             s.last_seen = now
             return s
 
     def new_conversation(self, session_id: str) -> None:
-        """„Nowa rozmowa” (D4): koniec wątku – następne pytanie bez historii."""
+        """„Nowa rozmowa” (D4): koniec wątku – następne pytanie bez historii. Nie czeka na liczone pytanie (review k6 U2):
+        wtedy wątek czyści koniec tego pytania (_finish), a następne pytanie z kolejki zaczyna już bez historii."""
         s = self.session(session_id)
-        with s.lock:
+        with self._lock:
+            if s.busy:
+                s.reset_pending = True
+                return
             s.thread.reset()
             s.choices.clear()
 
@@ -274,7 +292,7 @@ class ChatService:
             return self.router.ask(q, s.thread, self._now(), session_id=s.id, use_cloud=use_cloud, cloud_choice=cloud_choice,
                                    progress=self._set_stage)
 
-        return self._submit(s, STAGE_CHOOSE, work)
+        return self._submit(s, STAGE_CHOOSE, work, q)
 
     def choose(self, session_id: str, choice_id: Any) -> Job:
         """Przycisk dopytania (D4): wywołanie dokończone przez kod (bez modelu) albo nowe pytanie od dopytania modelu."""
@@ -290,7 +308,7 @@ class ChatService:
         def work(job: Job) -> Outcome:
             return self.router.choose(choice, question, s.thread, self._now(), session_id=s.id)
 
-        return self._submit(s, STAGE_COMPUTE, work)
+        return self._submit(s, STAGE_COMPUTE, work, question)
 
     def preview_cloud(self, session_id: str, question: Any, cloud_choice: str = AUTO) -> dict:
         if self.cloud is None:
@@ -326,16 +344,18 @@ class ChatService:
         j = self._jobs.get(job_id) if isinstance(job_id, str) else None
         if j is None or j.session != s.id:
             raise ServiceError(404, "Nie ma takiego pytania.")
-        if not j.done.is_set():
-            j.cancelled = True
-        return {"state": "cancelled" if j.cancelled else "done"}
+        with self._lock:                              # razem z _run: przerwane albo przyjęte – nigdy oba (review k6 U3)
+            if not j.committed and not j.done.is_set():
+                j.cancelled = True
+            return {"state": "cancelled" if j.cancelled else "done"}
 
     # --- wykonanie ------------------------------------------------------------------------------------------------------------
 
-    def _submit(self, s: Session, stage: str, work: Callable[[Job], Outcome]) -> Job:
+    def _submit(self, s: Session, stage: str, work: Callable[[Job], Outcome], question: str) -> Job:
         if not self._running.acquire(blocking=False):
             raise ServiceError(503, "Za dużo pytań naraz – spróbuj za chwilę.")
-        job = Job(secrets.token_urlsafe(12), s.id, self._clock(), stage if not s.lock.locked() else STAGE_QUEUE)
+        job = Job(secrets.token_urlsafe(12), s.id, self._clock(), stage if not s.lock.locked() else STAGE_QUEUE,
+                  question=question)
         with self._lock:
             self._jobs[job.id] = job
         if self._inline:
@@ -345,30 +365,63 @@ class ChatService:
         return job
 
     def _run(self, job: Job, s: Session, stage: str, work: Callable[[Job], Outcome]) -> None:
+        """Jedno pytanie pod blokadą sesji. „Przerwij” (job.cancelled) i przyjęcie odpowiedzi (job.committed) – pod self._lock:
+        * przerwane w kolejce (przed blokadą sesji) → bez modelu i narzędzi, wpis chat_log „przerwane przed wykonaniem”;
+        * przerwane w trakcie → wymiana nie zostaje w wątku (D4), wynik niepokazany, wpisy chat_log z dopiskiem;
+        * wyjątek → karta „Błąd wewnętrzny”, minimalny wpis chat_log ze statusem error (review k6 U4)."""
         try:
             with s.lock:
-                job.stage = stage
-                self._local.job = job
-                saved = (list(s.thread.exchanges), s.thread.last_at)
+                with self._lock:
+                    if job.cancelled:                 # W2: przerwane, zanim przyszła kolej
+                        before = True
+                    else:
+                        before = False
+                        s.busy = True
+                if before:
+                    self._write_log([self._minimal_entry(job, CANCELLED_BEFORE)])
+                    return
                 try:
-                    out = work(job)
-                except Exception:                     # noqa: BLE001 – router zawsze zwraca Outcome; to zabezpieczenie
-                    log.exception("pytanie zakończone wyjątkiem")
-                    job.card = {"status": "error", "text": "Błąd wewnętrzny usługi czatu – spróbuj ponownie.", "notes": []}
-                    return
+                    job.stage = stage
+                    self._local.job = job
+                    saved = (list(s.thread.exchanges), s.thread.last_at)
+                    try:
+                        out = work(job)
+                    except Exception as exc:          # noqa: BLE001 – router zawsze zwraca Outcome; to zabezpieczenie
+                        log.exception("pytanie zakończone wyjątkiem")
+                        s.thread.exchanges[:] = saved[0]
+                        s.thread.last_at = saved[1]
+                        job.card = {"status": "error", "question": job.question, "text": INTERNAL_ERROR, "notes": [],
+                                    "headers": [], "rows": [], "more_rows": 0, "choices": [], "links": [], "csv": None}
+                        self._write_log([self._minimal_entry(job, f"błąd wewnętrzny usługi: {type(exc).__name__}")])
+                        return
+                    finally:
+                        self._local.job = None
+                    with self._lock:
+                        aborted = job.cancelled
+                        job.committed = not aborted
+                    if aborted:                       # „Przerwij” w trakcie
+                        s.thread.exchanges[:] = saved[0]
+                        s.thread.last_at = saved[1]
+                        self._write_log(out.log, cancelled=True)
+                        return
+                    job.card = self.card(out, s)
+                    self._write_log(out.log)
                 finally:
-                    self._local.job = None
-                if job.cancelled:                     # „Przerwij”: wymiana nie zostaje w wątku (D4), wynik niepokazany
-                    s.thread.exchanges[:] = saved[0]
-                    s.thread.last_at = saved[1]
-                    self._write_log(out.log, cancelled=True)
-                    return
-                job.card = self.card(out, s)
-                self._write_log(out.log)
+                    with self._lock:
+                        s.busy = False
+                        if s.reset_pending:           # U2: „Nowa rozmowa” kliknięta w trakcie pytania
+                            s.reset_pending = False
+                            s.thread.reset()
+                            s.choices.clear()
         finally:
             job.finished = self._clock()
             job.done.set()
             self._running.release()
+
+    def _minimal_entry(self, job: Job, error: str) -> ChatLogEntry:
+        """Wpis chat_log bez odpowiedzi (każde pytanie ma wiersz): status error i powód. Dostawca „template” – model nie był
+        pytany (przerwane w kolejce) albo jego wpisy przepadły z wyjątkiem (router zawsze zwraca Outcome – to zabezpieczenie)."""
+        return ChatLogEntry(job.session, job.question, "template", "error", self.router.app_version, error=error)
 
     def _set_stage(self, text: str) -> None:
         job = getattr(self._local, "job", None)
@@ -431,29 +484,11 @@ class ChatService:
             return {"url": f"api/csv/{f.token}", "filename": f.filename, "valid_days": self.csv.valid_days, "kind": "report"}
         if not a.headers or not a.rows:
             return None
-        headers, rows = self._full_table(out, is_sql)
-        from .tools.reports import to_csv
-
+        # W3: z surowych wierszy wyniku (liczby i daty jak w T10), nie z komórek szablonu z jednostkami
+        table = csvtable.sql_table(out.result) if is_sql else csvtable.tool_table(out.result, out.call)
+        if table is None:
+            return None
         day = self._now().strftime("%Y-%m-%d")
         name = f"odpowiedz_{'sql' if is_sql else (out.call or {}).get('tool', 'tabela')}_{day}.csv"
-        f = self.csv.save(to_csv(headers, [[_plain(c) for c in r] for r in rows]), name)
+        f = self.csv.save(csvtable.to_text(*table), name)
         return {"url": f"api/csv/{f.token}", "filename": f.filename, "valid_days": self.csv.valid_days, "kind": "table"}
-
-    def _full_table(self, out: Outcome, is_sql: bool) -> tuple[list[str], list[list[str]]]:
-        """Cała tabela odpowiedzi (D8: tabela do 20 wierszy, reszta w CSV) – ten sam szablon bez limitu wierszy."""
-        a = out.answer
-        if not a.more_rows:
-            return list(a.headers), [list(r) for r in a.rows]
-        if is_sql and hasattr(out.result, "columns"):
-            full = render.sql_answer(out.result.columns, out.result.rows, "", limit=len(out.result.rows))
-            return list(full.headers), [list(r) for r in full.rows]
-        if out.result is not None and out.call is not None and out.call.get("tool") in catalog.TOOL_BY_NAME:
-            big = replace(self.cfg, limits={**self.cfg.limits, "table_rows": 1_000_000})
-            full = render.render(big, out.result, out.call)
-            return list(full.headers), [list(r) for r in full.rows]
-        return list(a.headers), [list(r) for r in a.rows]
-
-
-def _plain(cell: Any) -> str:
-    """Komórka tabeli do CSV: twarda spacja (render.NBSP) → zwykła spacja."""
-    return str(cell).replace(render.NBSP, " ")

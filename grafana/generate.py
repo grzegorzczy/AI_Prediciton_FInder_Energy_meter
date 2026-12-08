@@ -1989,11 +1989,26 @@ CHAT_PROFILE = "aip_test"
 CHAT_UID = "aip-czat"
 
 
+# Ta sama reguła co chat.config._WEB_URL (test: tests/chat/test_app.py): tylko http(s)://host[:port] – adres trafia do
+# <iframe> i do markdown pulpitu, więc nic poza schematem, hostem i portem (review k6 U8).
+WEB_URL = re.compile(r"^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$")
+
+
+def web_url(value, where: str) -> str:
+    if not isinstance(value, str) or not WEB_URL.match(value):
+        raise ValueError(f"{where}: oczekiwany adres http(s)://host[:port] bez ścieżki – {value!r}")
+    port = value.rsplit(":", 1)[-1]
+    if port.isdigit() and not 1 <= int(port) <= 65535:
+        raise ValueError(f"{where}: port poza zakresem 1–65535")
+    return value
+
+
 def chat_urls(profile: str | None = None, path: Path = CHAT_CONFIG) -> tuple[str, str]:
-    """(grafana_url, chat_url) z config/chat.yaml – produkcja albo profil (web.profiles)."""
+    """(grafana_url, chat_url) z config/chat.yaml – produkcja albo profil (web.profiles), sprawdzone regułą WEB_URL."""
     web = (yaml.safe_load(path.read_text(encoding="utf-8")) or {})["web"]
     src = web if profile is None else web["profiles"][profile]
-    return src["grafana_url"], src["chat_url"]
+    where = "web" if profile is None else f"web.profiles.{profile}"
+    return (web_url(src.get("grafana_url"), f"{where}.grafana_url"), web_url(src.get("chat_url"), f"{where}.chat_url"))
 
 
 def chat_header_links(chat_url: str) -> list[dict]:

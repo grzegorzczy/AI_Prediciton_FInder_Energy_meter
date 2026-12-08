@@ -16,6 +16,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,9 @@ from chat.errors import ConfigError
 from chat.llm.base import ProviderError
 from chat.llm.fake import FakeProvider
 from chat.llm.fake_script import UNKNOWN, load_fake
+from chat import service as service_mod
 from chat.service import CANCELLED_NOTE, STAGE_COMPUTE, ChatService
+from chat.tools import reports
 from chat.tools.reports import to_csv
 from dbtools import REPO
 from test_no_egress import egress  # noqa: F401 – fixture: przechwycenie gniazd i DNS
@@ -255,15 +258,24 @@ def test_long_table_has_full_table_csv(build, cfg):
     q = "Ile energii zużył pasteryzator w listopadzie dzień po dniu?"
     call = {"tool": "energy_summary", "args": {"device": "sim_pasteryzator", "group_by": "day",
                                                "period": {"kind": "month", "date": "2026-11"}}}
-    b = build({q: call}, result=lambda c: samples.energy_summary(group_by="day"))
+    def result(c):
+        r = samples.energy_summary(group_by="day")
+        r.rows[0].update(energy_kwh=1234.5, cost_zl=6.25)
+        return r
+
+    b = build({q: call}, result=result)
     card = b.card(q)
     limit = cfg.limits["table_rows"]
     assert len(card["rows"]) == limit and card["more_rows"] == 25 - limit
+    assert "kWh" in " ".join(map(str, card["rows"][0])) or "kWh" in " ".join(card["headers"])   # ekran: szablon z jednostką
     assert card["csv"]["kind"] == "table" and card["csv"]["filename"].startswith("odpowiedz_energy_summary_2026-12-02")
     body = b.client.get("/" + card["csv"]["url"]).content.decode("utf-8")
     lines = body.lstrip("﻿").rstrip("\r\n").split("\r\n")
-    assert len(lines) == 1 + 25 and lines[0].count(";") == len(card["headers"]) - 1
-    assert " " not in body and "," in lines[1]                                    # przecinek dziesiętny, bez twardej spacji
+    # W3: surowe wiersze wyniku – data dd.mm.rrrr, liczba z przecinkiem bez jednostki i bez separatora tysięcy, jednostka w nagłówku
+    assert lines[0] == "Doba;Typ dnia;Energia [kWh];Koszt [zł];Pokrycie (0–1);Pełny okres;Stawki tymczasowe"
+    assert lines[1] == "01.11.2026;workday;1234,5;6,25;1;nie;nie"
+    assert lines[2] == "02.11.2026;workday;12;7;1;tak;nie"
+    assert len(lines) == 1 + 25 and " " not in body and "kWh;" not in body.split("\r\n", 1)[1]
 
 
 def test_answer_without_table_has_no_csv(build):
@@ -282,7 +294,9 @@ def test_sql_card_shows_query_and_has_no_grafana_link(build, monkeypatch):
     good = ("SELECT local_day AS dzien, round(sum(cost_zl)::numeric, 2) AS koszt_zl FROM chat_energy_minute "
             "WHERE device_id = 'sim_pakowaczka' GROUP BY local_day ORDER BY koszt_zl DESC LIMIT 3")
     views = sqlpath.Views("View chat_energy_minute: Energia na minutę\n- local_day date: Doba", frozenset({"chat_energy_minute"}))
-    result = sqlpath.SqlResult(["dzien", "koszt_zl"], [(date(2026, 11, 3), 41.27), (date(2026, 11, 4), 40.5)])
+    result = sqlpath.SqlResult(["dzien", "koszt_zl", "uwaga"],
+                               [(date(2026, 11, 3), Decimal("41.27"), '=HYPERLINK("http://example.invalid","x")'),
+                                (date(2026, 11, 4), -1.5, "@SUM(1)"), (date(2026, 11, 5), Decimal("-0.50"), "+cmd")])
     monkeypatch.setattr(sqlpath, "execute", lambda connect, sql, timeout_s=5.0: result)
     b = build({q: {"tool": "sql", "args": {}}}, sql_script={q: good}, sql=sqlpath.SqlConfig(views, lambda: None))
     card = b.card(q)
@@ -290,6 +304,24 @@ def test_sql_card_shows_query_and_has_no_grafana_link(build, monkeypatch):
     assert not any(n.startswith("Zapytanie: ") for n in card["notes"]) and card["links"] == []
     assert card["csv"]["kind"] == "table" and card["csv"]["filename"].startswith("odpowiedz_sql_")
     assert b.log[-1].path == "sql"
+    lines = b.client.get("/" + card["csv"]["url"]).content.decode("utf-8").lstrip("﻿").split("\r\n")
+    assert lines[:4] == ["dzien;koszt_zl;uwaga", "03.11.2026;41,27;'=HYPERLINK(\"http://example.invalid\",\"x\")",
+                         "04.11.2026;-1,5;'@SUM(1)", "05.11.2026;-0,50;'+cmd"]          # W1: formuła jako tekst, liczby bez zmian
+
+
+@pytest.mark.parametrize("value,expected", [
+    ('=HYPERLINK("http://example.invalid","x")', '\'=HYPERLINK("http://example.invalid","x")'),
+    ("@SUM(1)", "'@SUM(1)"), ("+cmd", "'+cmd"), ("-cmd", "'-cmd"), ("\tx", "'\tx"), ("\rx", "' x"),
+    ("zwykły tekst; z separatorem", "zwykły tekst, z separatorem"),
+    (-1.5, "-1,5"), (-3, "-3"), (Decimal("-1.50"), "-1,50"), (0.25, "0,25"), (1234.5, "1234,5"),
+    (date(2026, 11, 1), "01.11.2026"), ("2026-11-01", "01.11.2026"), (True, "tak"), (None, ""),
+])
+def test_csv_cells_neutralize_formulas_but_keep_numbers(value, expected):
+    assert reports.fmt(value) == expected
+
+
+def test_csv_header_with_formula_is_text():
+    assert reports.to_csv(["=a", "b"], [[-1.5, "@x"]]) == "﻿'=a;b\r\n-1,5;'@x\r\n"
 
 
 # --- „Przerwij” i etapy postępu -----------------------------------------------------------------------------------------------
@@ -318,6 +350,130 @@ def test_cancel_hides_answer_restores_thread_and_marks_chat_log(build):
     while b.job(jid2).json()["state"] == "running" and time.monotonic() < deadline:
         time.sleep(0.02)
     assert b.job(jid2).json()["state"] == "done"
+
+
+def _wait_done(b, jid):
+    assert b.service._jobs[jid].done.wait(10)
+
+
+def test_cancel_of_queued_question_calls_neither_model_nor_tools(build):
+    """W2: „Przerwij” pytania czekającego w kolejce sesji – zero wywołań modelu i narzędzi, wiersz chat_log, wolne miejsce."""
+    gate, entered = threading.Event(), threading.Event()
+    q2 = "Ile energii zużył wczoraj mieszalnik?"
+    call2 = {"tool": "energy_summary", "args": {"device": "sim_mieszalnik", "period": {"kind": "yesterday"}}}
+
+    def slow(call):
+        entered.set()
+        assert gate.wait(10)
+        return samples.energy_summary()
+
+    b = build({Q01: CALL_Q01, q2: call2}, result=slow, run_inline=False)
+    first = b.ask(Q01)
+    assert entered.wait(10)
+    queued = b.ask(q2)
+    assert b.job(queued).json()["stage"] == service_mod.STAGE_QUEUE
+    assert b.client.post(f"/api/jobs/{queued}/cancel", json={"session_id": SID}).json() == {"state": "cancelled"}
+    gate.set()
+    _wait_done(b, first)
+    _wait_done(b, queued)
+    assert b.job(first).json()["state"] == "done" and b.job(queued).json()["state"] == "cancelled"
+    assert [c["question"] for c in b.fake.calls] == [Q01] and len(b.tools.calls) == 1     # q2 nie poszło do modelu ani bazy
+    entry = next(e for e in b.log if e.question == q2)
+    assert entry.status == "error" and entry.error == service_mod.CANCELLED_BEFORE and entry.provider == "template"
+    chatlog.check(entry)
+    assert [e.question for e in b.service.session(SID).thread.exchanges] == [Q01]
+    assert b.service._running._value == service_mod.MAX_RUNNING_JOBS                  # miejsca zwolnione
+
+
+def test_cancel_after_answer_was_accepted_changes_nothing(build):
+    """U3: odpowiedź przyjęta do wątku → „Przerwij” zwraca done, karta zostaje, chat_log bez dopisku."""
+    b = build({Q01: CALL_Q01})
+    jid = b.ask(Q01)
+    assert b.client.post(f"/api/jobs/{jid}/cancel", json={"session_id": SID}).json() == {"state": "done"}
+    assert b.job(jid).json()["state"] == "done" and b.service.session(SID).thread.exchanges
+    assert all(CANCELLED_NOTE not in (e.error or "") for e in b.log)
+
+
+def test_cancel_at_the_last_moment_never_lands_in_thread(build):
+    """U3: „Przerwij” w chwili kończenia pracy (tuż przed przyjęciem odpowiedzi) – wynik nie trafia do wątku, wpis ma dopisek."""
+    holder = {}
+
+    def tool(call):
+        holder["svc"].cancel(SID, holder["jid"]())
+        return samples.energy_summary()
+
+    b = build({Q01: CALL_Q01}, result=tool, run_inline=False)
+    holder["svc"] = b.service
+    started = threading.Event()
+    real_submit = b.service._submit
+
+    def submit(s, stage, work, question):                     # id zadania znany narzędziu przed startem pracy
+        def delayed(job):
+            started.wait(5)
+            return work(job)
+        job = real_submit(s, stage, delayed, question)
+        holder["jid"] = lambda: job.id
+        started.set()
+        return job
+
+    b.service._submit = submit
+    jid = b.ask(Q01)
+    _wait_done(b, jid)
+    assert b.job(jid).json()["state"] == "cancelled" and b.service.session(SID).thread.exchanges == []
+    assert CANCELLED_NOTE in (b.log[-1].error or "")
+
+
+def test_new_conversation_does_not_wait_for_running_question(build):
+    """U2: „Nowa rozmowa” w trakcie pytania wraca od razu; wątek czyści koniec pytania."""
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow(call):
+        entered.set()
+        assert gate.wait(10)
+        return samples.energy_summary()
+
+    b = build({Q01: CALL_Q01}, result=slow, run_inline=False)
+    jid = b.ask(Q01)
+    assert entered.wait(10)
+    t = threading.Thread(target=lambda: b.client.post("/api/new", json={"session_id": SID}))
+    t.start()
+    t.join(3)
+    assert not t.is_alive(), "/api/new czeka na liczone pytanie"
+    gate.set()
+    _wait_done(b, jid)
+    assert b.job(jid).json()["state"] == "done"
+    assert b.service.session(SID).thread.exchanges == [] and not b.service.session(SID).reset_pending
+
+
+def test_internal_error_still_writes_chat_log_row(build, monkeypatch):
+    """U4: wyjątek poza routerem → karta „Błąd wewnętrzny”, minimalny wiersz chat_log ze statusem error."""
+    b = build({Q01: CALL_Q01})
+    monkeypatch.setattr(b.service.router, "ask", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("x")))
+    card = b.card(Q01)
+    assert card["status"] == "error" and card["text"] == service_mod.INTERNAL_ERROR and card["csv"] is None
+    [entry] = b.log
+    assert entry.status == "error" and entry.question == Q01 and "błąd wewnętrzny" in entry.error
+    chatlog.check(entry)
+    assert b.service.session(SID).thread.exchanges == []
+    assert b.service._running._value == service_mod.MAX_RUNNING_JOBS
+
+
+def test_sessions_in_memory_are_capped(build, monkeypatch):
+    """U6: najwyżej MAX_SESSIONS rozmów; nowa wypiera najdawniej używaną wolną."""
+    monkeypatch.setattr(service_mod, "MAX_SESSIONS", 3)
+    b = build({})
+    ticks = iter(range(1000))
+    b.service._clock = lambda: float(next(ticks))
+    for sid in ("sesja-aaaa-1", "sesja-bbbb-2", "sesja-cccc-3"):
+        b.service.session(sid)
+    b.service.session("sesja-aaaa-1")                                                  # używana ostatnio
+    b.service.session("sesja-dddd-4")
+    assert set(b.service._sessions) == {"sesja-aaaa-1", "sesja-cccc-3", "sesja-dddd-4"}
+    for s in b.service._sessions.values():
+        s.busy = True
+    with pytest.raises(service_mod.ServiceError) as exc:
+        b.service.session("sesja-eeee-5")
+    assert exc.value.status == 503
 
 
 def test_too_many_running_jobs_is_refused(build, cfg):
@@ -411,6 +567,29 @@ def test_dockerfile_starts_one_worker_of_chat_app_as_non_root():
     assert cmd[cmd.index("--port") + 1] == "8080" and "EXPOSE 8080" in text
     assert re.search(r"^USER chat$", text, re.MULTILINE) and "/api/health" in text
     assert chat_app.worker_count(cmd, {}) == 1                                         # to samo sprawdzenie co przy starcie
+
+
+def test_web_port_matches_dockerfile_and_chat_url(cfg):
+    """U7: web.port = port w CMD Dockerfile = port w produkcyjnym chat_url = port kontenera w docker-compose.test.yml."""
+    text = (REPO / "services" / "chat" / "Dockerfile").read_text(encoding="utf-8")
+    cmd = json.loads(re.search(r"^CMD (\[.*\])$", text, re.MULTILINE).group(1))
+    port = cfg.web["port"]
+    assert int(cmd[cmd.index("--port") + 1]) == port and f"127.0.0.1:{port}/api/health" in text
+    assert int(cfg.web_urls()[1].rsplit(":", 1)[1]) == port
+    services = yaml.safe_load((REPO / "docker-compose.test.yml").read_text(encoding="utf-8"))["services"]
+    assert all(str(p).rsplit(":", 1)[1] == str(port) for p in services["chat"]["ports"])
+
+
+def test_grafana_generator_uses_the_same_url_rule_as_config():
+    """U8: grafana/generate.py sprawdza adresy tą samą regułą co chat.config (adres trafia do <iframe>)."""
+    import importlib.util
+
+    from chat import config as chat_config
+
+    spec = importlib.util.spec_from_file_location("aip_grafana_generate_k6", REPO / "grafana" / "generate.py")
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    assert generator.WEB_URL.pattern == chat_config._WEB_URL.pattern
 
 
 def test_app_needs_basic_credentials_from_env(build):
