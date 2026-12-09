@@ -14,7 +14,7 @@ docker volume inspect "$SRC" >/dev/null 2>&1 || { echo "brak wolumenu $SRC" >&2;
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "brak obrazu $IMAGE" >&2; exit 3; }
 docker volume create "$DST" >/dev/null
 
-docker run --rm --network none --user 0 -e MODEL="$MODEL" \
+docker run --rm -i --network none --user 0 -e MODEL="$MODEL" \
     -v "$SRC":/src:ro -v "$DST":/dst "$IMAGE" python - <<'PY'
 import hashlib, json, os, shutil, sys
 name, _, tag = os.environ["MODEL"].partition(":")
@@ -52,3 +52,7 @@ b = hashlib.sha256(open(dst, "rb").read()).hexdigest()
 print(f"manifest {os.environ['MODEL']}: źródło {a[:12]}, cel {b[:12]}")
 sys.exit(0 if a == b else 2)
 PY
+# kontrola niezależna od skryptu wyżej (bez -i Python nie dostałby kodu i skończyłby się kodem 0 – 9.12)
+name=${MODEL%%:*}; tag=${MODEL#*:}; [ "$tag" = "$MODEL" ] && tag=latest
+docker run --rm --network none -v "$DST":/dst:ro "$IMAGE" test -s "/dst/models/manifests/registry.ollama.ai/library/$name/$tag"     || { echo "po kopii brak manifestu $MODEL w $DST" >&2; exit 2; }
+echo "ok: $MODEL w $DST"
