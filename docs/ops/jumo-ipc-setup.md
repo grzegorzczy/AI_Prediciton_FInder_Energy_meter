@@ -607,6 +607,57 @@ bez bazy: `docker compose run --rm --no-deps analytics python -m analytics.confi
   awarii bazy) ocena minut pompy podejmie po ich nadejściu; „brak danych z PLC” w czasie awarii bazy zostaje jako zdarzenie
   (w bazie danych wtedy nie było).
 
+## Czat AI i model lokalny (etap 6, od k8)
+
+Usługi `ollama` (kontener `aip-ollama`) i `chat` (`aip-chat`) startują ze stosem. Opis okna i API: `docs/chat.md`.
+
+* **`ollama`:** obraz `ollama/ollama:0.40.21@sha256:8079…` (ten sam co w pomiarach `aip-bench`), bez portów, tylko sieć
+  `aip_llm` (`172.31.51.0/24`, `internal` – bez wyjścia do internetu), `mem_limit` 7 168 MiB (D12), `cpus: 3`,
+  `cpu_shares: 128`, pamięć promptów llama-server `LLAMA_ARG_CACHE_RAM=2048` MiB. Modele w wolumenie `aip_ollama_prod`.
+* **Model** (D14: `gemma3:4b`) kopiowany bez internetu z wolumenu `aip_ollama` (projekt `aip-bench`):
+  `sh docs/ops/copy-ollama-model.sh gemma3:4b` – manifest i bloby z manifestu, kontrola sha256; potem
+  `docker compose exec ollama ollama list` pokazuje to samo ID co `aip-bench`. Wolumen `aip_ollama` (ok. 13 GB) zostaje do
+  decyzji Grzegorza po powrocie.
+* **`chat`:** obraz `aip-chat:local` (`services/chat`), sieci `aip_backend` i `aip_llm`, port **`100.102.169.119:8080`** (tylko
+  Tailscale), wolumen `aip_chat_state` (`/var/lib/chat`: licznik limitów chmury, CSV), `read_only`, 256 MiB. Hasła ról czatu
+  (`APP_CHAT_*`) i konto okna (`CHAT_BASIC_*`) – `.env` (`.env.example`). Po starcie rozgrzewanie modelu ok. 3–4 min:
+  `curl -s http://100.102.169.119:8080/api/health` → `"model": "ready"`.
+* **Zatrzymanie na wyjazd:** `docker compose stop chat ollama` – reszta stosu bez zmian.
+
+### Docker po Tailscale (drop-in systemd – wpisuje Grzegorz, sudo)
+
+Port czatu jest przypięty do adresu Tailscale. Gdy po restarcie IPC Docker wystartuje przed Tailscale, kontener `aip-chat`
+nie wstanie, a restart policy tego nie ponawia (sprawdzone 8.12). Dziś `docker.service` ma
+`After=network-online.target containerd.service`.
+
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+printf '[Unit]\nAfter=tailscaled.service\nWants=tailscaled.service\n' | sudo tee /etc/systemd/system/docker.service.d/10-after-tailscale.conf
+sudo systemctl daemon-reload          # TYLKO przeładowanie – bez restartu Dockera i smartWARE; działa od następnego startu IPC
+systemctl show docker -p After -p Wants | tr ' ' '\n' | grep tailscaled   # kontrola
+```
+
+Ograniczenie: `tailscaled` ma `Type=notify`; nie wiadomo, czy zgłasza gotowość dopiero po przypisaniu adresu `100.102.169.119`
+– sprawdzimy przy najbliższym restarcie IPC (`docker ps` – `aip-chat` `Up`).
+
+### Siatka bez sudo: crontab `@reboot`
+
+`docs/ops/chat-reboot-start.sh` (po 120 s, do 10 prób co 30 s) uruchamia `aip-chat` (`docker start`) **tylko** gdy kontener
+jest w stanie `created` albo `exited` z błędem przypięcia adresu. Czat zatrzymany celowo (`docker compose stop chat`) zostaje
+zatrzymany. Ślad: `~/aip-chat-reboot.log`. Wpis (użytkownik `jumo`, bez sudo):
+
+```bash
+( crontab -l 2>/dev/null; echo '@reboot sh /home/jumo/ai-predykcja/docs/ops/chat-reboot-start.sh' ) | crontab -
+crontab -l | grep chat-reboot-start
+```
+
+Instrukcja ratunkowa (czat nie wstał): `docs/chat.md`, „Czat nie wstał”.
+
+### Cofnięcie migracji 021 (tylko po decyzji Grzegorza)
+
+`db/rollback/021_chat_down.sql` usuwa widoki `chat_*`, `chat_log` (z dziennikiem – nieodwracalnie), wpis 021 w
+`schema_migrations` i role czatu. Polecenie i warunki – w nagłówku pliku. Zwykle niepotrzebne: 021 tylko dodaje obiekty.
+
 ## Źródła pobierania (przygotowanie instalacji offline, etap 7)
 
 Obrazy (tag i digest są w `docker-compose.yml`, `db/Dockerfile`, `tests/Dockerfile`):

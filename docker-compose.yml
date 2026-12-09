@@ -1,4 +1,4 @@
-# Etap 2, k2: Mosquitto, TimescaleDB, migrate. Collector, ingest i Grafana dochodza w k3, k4, k7.
+# Etap 2, k2: Mosquitto, TimescaleDB, migrate. Collector, ingest i Grafana dochodza w k3, k4, k7. Etap 6 (k8): ollama, chat.
 # Obrazy przypiete tagiem i digestem (D9). Hasla tylko z .env (regula 6).
 # UWAGA: nie wklejaj wyniku `docker compose config` do raportow (zawiera hasla); uzywaj `config --quiet`.
 name: ai-predykcja
@@ -113,6 +113,10 @@ services:
       APP_READER_PASSWORD: ${APP_READER_PASSWORD:?ustaw w .env}
       # etap 4: hasło konta usługi analytics (dopisane do .env w E4-k4, K0-D4); wymagane – brak nie może po cichu zdjąć logowania
       APP_ANALYTICS_PASSWORD: ${APP_ANALYTICS_PASSWORD:?ustaw w .env}
+      # etap 6 (D6, k8): konta czatu; wymagane – brak hasła zostawiłby rolę bez logowania i czat by nie wstał (review k2)
+      APP_CHAT_PASSWORD: ${APP_CHAT_PASSWORD:?ustaw w .env}
+      APP_CHAT_SQL_PASSWORD: ${APP_CHAT_SQL_PASSWORD:?ustaw w .env}
+      APP_CHAT_LOG_PASSWORD: ${APP_CHAT_LOG_PASSWORD:?ustaw w .env}
     # migracje i skrypt są w obrazie (db/Dockerfile); nowe migracje: `docker compose up -d --build`
     mem_limit: 64m
     memswap_limit: 64m
@@ -389,7 +393,87 @@ services:
     logging: *default-logging
     networks: [backend]
 
+  ollama:
+    # Etap 6 (E6-k8): model lokalny czatu (D14: gemma3:4b). Obraz jak w aip-bench (Z8). Bez portów; tylko sieć aip_llm
+    # (internal – bez internetu i bez drogi do PLC i bazy). Modele w aip_ollama_prod, kopiowane bez internetu z aip_ollama
+    # (ops/copy-ollama-model.sh – ten sam digest co w Z8).
+    image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
+    container_name: aip-ollama
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/Warsaw}
+      OLLAMA_NUM_PARALLEL: "1"            # k5b: drugi slot bez zysku (wspólny prefiks), osobny prompt SQL = OOM
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_CONTEXT_LENGTH: "8192"
+      OLLAMA_KEEP_ALIVE: "-1"             # model zostaje w pamięci (rozgrzewanie czatu, pamięć prefiksu)
+      # pamięć promptów llama-server [MiB]; domyślne 8192 > mem_limit. Pomiar 8.12: 1536 usuwa wpis SQL, 2048 bez usunięć (Z8)
+      LLAMA_ARG_CACHE_RAM: "2048"
+    volumes:
+      - aip_ollama_prod:/root/.ollama
+    security_opt:
+      - no-new-privileges:true
+    # D12: szczyt gemma3:4b 5 718 MiB x 1,25 = 7 148 -> 7 168 MiB; górna granica z pełną pamięcią promptów ok. 6 784 MiB (k8)
+    mem_limit: 7168m
+    memswap_limit: 7168m
+    cpus: 3                               # W2: model liczy 3 wątkami (llm.num_thread), rdzeń zostaje dla usług danych
+    cpu_shares: 128                       # przy rywalizacji o CPU usługi danych (domyślnie 1024) mają pierwszeństwo
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging: *default-logging
+    networks: [llm]
+
+  chat:
+    # Etap 6 (E6-k8): okno czatu AI (FastAPI, jeden proces – Dockerfile). Bazę czyta rolami czatu (zasada 4: tylko odczyt, 5 s),
+    # jedyny zapis – chat_log (rola app_chat_log). Port tylko na adresie Tailscale IPC (decyzja 8.12: HTTP Basic przez
+    # szyfrowany tunel; nie sieć zakładu). Po restarcie IPC bez Tailscale port się nie przypnie – docs/chat.md, „Czat nie wstał”.
+    # Chmura domyślnie wyłączona (config/chat.yaml cloud.enabled: false); pusty klucz = chmura niedostępna.
+    build:
+      context: ./services/chat
+    image: aip-chat:local
+    container_name: aip-chat
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Europe/Warsaw}
+      DB_HOST: timescaledb
+      DB_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?ustaw w .env}
+      APP_CHAT_PASSWORD: ${APP_CHAT_PASSWORD:?ustaw w .env}
+      APP_CHAT_SQL_PASSWORD: ${APP_CHAT_SQL_PASSWORD:?ustaw w .env}
+      APP_CHAT_LOG_PASSWORD: ${APP_CHAT_LOG_PASSWORD:?ustaw w .env}
+      CHAT_BASIC_USER: ${CHAT_BASIC_USER:?ustaw w .env}
+      CHAT_BASIC_PASSWORD: ${CHAT_BASIC_PASSWORD:?ustaw w .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CHAT_APP_VERSION: e6-k8
+    volumes:
+      - ./config:/config:ro               # chat.yaml, devices.yaml, site.yaml (zasada 3)
+      - aip_chat_state:/var/lib/chat      # licznik limitów chmury, pliki CSV, blokada jednego procesu
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "100.102.169.119:8080:8080"       # tylko Tailscale (jumo-ipc); nie 192.168.0.215
+    mem_limit: 256m                       # k6: 53–54 MiB
+    memswap_limit: 256m
+    logging: *default-logging
+    networks: [backend, llm]
+
 networks:
+  llm:
+    name: aip_llm
+    internal: true                        # Ollama bez wyjścia na zewnątrz (k8)
+    ipam:
+      config:
+        - subnet: 172.31.51.0/24
   backend:
     name: aip_backend
     ipam:
@@ -405,3 +489,7 @@ volumes:
     name: aip_grafana_data
   aip_simulator_data:
     name: aip_simulator_data
+  aip_ollama_prod:
+    name: aip_ollama_prod
+  aip_chat_state:
+    name: aip_chat_state
