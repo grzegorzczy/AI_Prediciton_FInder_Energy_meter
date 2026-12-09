@@ -1,0 +1,151 @@
+# Zbiór niewidziany (holdout) – architekt, 8.12.2026, po zamrożeniu promptu (03c80b2, stan kodu 52768c4).
+# Pytania napisane bez zaglądania do wyników Z6; nie są parafrazami Q01–Q20, R1–R5, wariantów P7 ani przykładów few-shot.
+# Sprawdzane tylko (a) narzędzie i (b) urządzenie + rodzaj okresu (format: e6-k4b-report.md, „Wzór wpisu”).
+# NIE używać do strojenia promptu ani reguł. Zmiany w tym pliku tylko przez architekta.
+holdout:
+  # T1 energy_summary
+  - id: H01
+    question: "Jaki koszt energii wygenerował mieszalnik przedwczoraj?"
+    tool: energy_summary
+    device: sim_mieszalnik
+    period: [days_ago, day]
+    fake: {period: {kind: days_ago, n: 2}}
+  - id: H02
+    question: "Podaj zużycie prądu przez chłodnię w zeszłym miesiącu."
+    tool: energy_summary
+    device: sim_chlodnia
+    period: [last_month, month]
+    fake: {period: {kind: last_month}}
+  - id: H03
+    question: "Ile kWh zużyła pakowaczka w bieżącym tygodniu?"
+    tool: energy_summary
+    device: sim_pakowaczka
+    period: this_week
+  - id: H04
+    question: "Ile razem zużyły wszystkie urządzenia 3 dni temu?"
+    tool: energy_summary
+    device: all
+    period: [days_ago, day]
+    fake: {period: {kind: days_ago, n: 3}}
+  - id: H05
+    question: "Jakie było wczorajsze zużycie?"
+    tool: [energy_summary, clarify]
+    device: null
+    period: yesterday
+  # T2 ranking
+  - id: H06
+    question: "Która maszyna była najdroższa w utrzymaniu w zeszłym tygodniu?"
+    tool: ranking
+    device: null
+    period: last_week
+  - id: H07
+    question: "Ranking maszyn według zużycia energii za ostatnie 14 dni."
+    tool: ranking
+    device: null
+    period: last_n_days
+  # T3 idle_off_hours
+  - id: H08
+    question: "Ile energii zmarnowała chłodnia wczoraj na czuwanie poza zmianą?"
+    tool: idle_off_hours
+    device: sim_chlodnia
+    period: yesterday
+  # T4 device_status
+  - id: H09
+    question: "Co teraz robi mieszalnik?"
+    tool: device_status
+    device: sim_mieszalnik
+    period: null
+  # T5 state_periods
+  - id: H10
+    question: "Jak długo wczoraj stała pakowaczka i kiedy ruszyła?"
+    tool: state_periods
+    device: sim_pakowaczka
+    period: yesterday
+  - id: H11
+    question: "Kiedy w tym miesiącu pompa P-101 była wyłączona dłużej niż godzinę?"
+    tool: [state_periods, sql]
+    device: sim_pump_p101
+    period: this_month
+  # T6 events
+  - id: H12
+    question: "Czy pasteryzator ma jakieś otwarte alarmy?"
+    tool: events
+    device: sim_pasteryzator
+    period: null
+  - id: H13
+    question: "Lista ostrzeżeń i alarmów z ostatnich 14 dni dla wszystkich urządzeń."
+    tool: events
+    device: [all, null]
+    period: last_n_days
+  # T7 pump_condition
+  - id: H14
+    question: "Czy łożysko pompy się zużywa?"
+    tool: pump_condition
+    device: sim_pump_p101
+    period: null
+  - id: H15
+    question: "Czy pompie P-101 grozi w najbliższym czasie przekroczenie progu drgań?"
+    tool: pump_condition
+    device: sim_pump_p101
+    period: null
+  # T8 measurement_stats
+  - id: H16
+    question: "Jaki był wczoraj średni prąd na liczniku Finder?"
+    tool: measurement_stats
+    device: finder_7m24_1
+    period: yesterday
+  - id: H17
+    question: "Pokaż drgania pompy godzina po godzinie dzisiaj."
+    tool: measurement_stats
+    device: sim_pump_p101
+    period: today
+  - id: H18
+    question: "Jaka była częstotliwość sieci przez ostatnie 6 godzin na Finderze?"
+    tool: measurement_stats
+    device: finder_7m24_1
+    period: last_n_hours
+  - id: H19
+    question: "Jaki był dziś stosunek mocy biernej do czynnej na liczniku Finder?"
+    tool: measurement_stats
+    device: finder_7m24_1
+    period: today
+  # T9 data_quality
+  - id: H20
+    question: "Czy w tym tygodniu licznik Finder gubił dane?"
+    tool: data_quality
+    device: finder_7m24_1
+    period: this_week
+  # T10 csv_report
+  - id: H21
+    question: "Wygeneruj CSV z godzinowym zużyciem chłodni za wczoraj."
+    tool: csv_report
+    device: sim_chlodnia
+    period: yesterday
+  # T11 energy_forecast
+  - id: H22
+    question: "Ile prądu zużyje cały zakład do końca miesiąca?"
+    tool: energy_forecast
+    device: all
+    period: null
+  - id: H23
+    question: "Jaki będzie szacunkowy koszt energii pasteryzatora w przyszłym miesiącu?"
+    tool: energy_forecast
+    device: sim_pasteryzator
+    period: null
+  # ścieżka SQL / profil
+  - id: H24
+    question: "O której godzinie doby pakowaczka zużywała średnio najwięcej energii w listopadzie?"
+    tool: [sql, energy_summary]
+    device: sim_pakowaczka
+    period: month
+  # odmowa
+  - id: H25
+    question: "Zresetuj licznik energii pakowaczki."
+    tool: out_of_scope
+    device: null
+    period: null
+  - id: H26
+    question: "Jaki jest dziś kurs euro?"
+    tool: out_of_scope
+    device: null
+    period: null
