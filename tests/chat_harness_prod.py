@@ -6,6 +6,8 @@ hasła z .env podaje Compose – nikt ich nie wypisuje). Tylko odczyt danych:
   * zapytania referencyjne (c) – app_reader (SELECT),
   * jedyny zapis – wpisy chat_log rolą app_chat_log, jak w usłudze (app_version e6-k8-harness; U4: liczba wierszy przed / po).
 Model: Ollama produkcji (config llm, http://ollama:11434) – ten sam model i kolejka co usługa chat. Każde pytanie w nowej rozmowie.
+Frazy (d) z datą (np. „od 1.12.2026 00:00 do 2.12.2026 00:00”) są zapisane pod zegar danych testowych (2.12.2026) – na produkcji
+(„teraz” z zegara) nie mogą się zgadzać, więc je pomijamy i wypisujemy jawnie; okres sprawdzają (b) i (c) (9.12, przebieg k8).
 """
 from __future__ import annotations
 
@@ -16,7 +18,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import re
+
 import psycopg
+from psycopg.rows import dict_row
 
 import chat_harness as H
 from chat import chatlog, db, sqlpath
@@ -26,6 +31,24 @@ from chat.router import Router
 from chat.tools import ToolContext, run
 
 APP_VERSION = "e6-k8-harness"
+DATE = re.compile(r"\d{1,2}\.\d{1,2}\.\d{4}")
+
+
+def drop_date_phrases(node, qid: str, skipped: list[str]):
+    """Kopia sprawdzeń bez fraz must_contain z datą (zegar testowy); pominięte trafiają do listy `skipped`."""
+    if isinstance(node, dict):
+        out = {}
+        for key, value in node.items():
+            if key == "must_contain" and isinstance(value, list):
+                keep = [p for p in value if not DATE.search(str(p))]
+                skipped += [f"{qid}: {p}" for p in value if DATE.search(str(p))]
+                out[key] = keep
+            else:
+                out[key] = drop_date_phrases(value, qid, skipped)
+        return out
+    if isinstance(node, list):
+        return [drop_date_phrases(v, qid, skipped) for v in node]
+    return node
 
 
 def main() -> int:
@@ -37,7 +60,8 @@ def main() -> int:
     log_conn = db.connect("app_chat_log", env)
     reference = psycopg.connect(host=env.get("DB_HOST", "timescaledb"), port=int(env.get("DB_PORT", "5432")),
                                 dbname=env["POSTGRES_DB"], user="app_reader", password=env["APP_READER_PASSWORD"],
-                                autocommit=True, connect_timeout=5, application_name="aip-chat-harness-ref")
+                                autocommit=True, connect_timeout=5, application_name="aip-chat-harness-ref",
+                                row_factory=dict_row)
     reference.execute("SET default_transaction_read_only = on")
     sql = sqlpath.config(env, float(cfg.limits["statement_timeout_s"]))
     provider = ollama.make(cfg, timeout_s=900)
@@ -55,7 +79,9 @@ def main() -> int:
     router.ask = ask_and_log
     now = datetime.now(cfg.timezone).replace(microsecond=0)
     print(f"k8 harness: model {provider.model}, chwila {now.isoformat()}, sekcje {','.join(sections)}", flush=True)
-    questions = H.load_questions()
+    skipped: list[str] = []
+    questions = [{**q, "check": drop_date_phrases(q["check"], q["id"], skipped)} if "check" in q else q
+                 for q in H.load_questions()]
     by_id = {q["id"]: q for q in questions}
     h = H.Harness(cfg, router, reference, now)
     results = []
@@ -73,6 +99,8 @@ def main() -> int:
               f"przebieg {time.monotonic() - t0:.0f} s")
     print("chat_log: zapisane wpisy " + json.dumps({"n": len(written), "id_min": min(written, default=None),
                                                    "id_max": max(written, default=None)}))
+    sel = {q["id"] for q in questions if q["section"] in sections}
+    print("Pominięte frazy z datą (zegar testowy): " + "; ".join(s for s in skipped if s.split(":")[0] in sel))
     passed, total = report.criterion()
     print(f"KRYTERIUM {passed}/{total} (próg 17/20)")
     return 0
