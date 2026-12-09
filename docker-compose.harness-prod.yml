@@ -1,0 +1,36 @@
+# E6-k8 (4.8): oficjalny przebieg 20 pytań na produkcji. Nakładka na docker-compose.yml – tylko przez tests/run-harness-prod.sh.
+# Jednorazowy kontener z obrazu czatu, w sieciach produkcji (baza, Ollama); tylko odczyt danych + wpisy chat_log jak usługa.
+# Hasła z .env (Compose) – nie wypisujemy ich nigdzie. Profil `harness`: `docker compose up` go nie uruchamia.
+services:
+  chat-harness:
+    profiles: [harness]
+    image: aip-chat:local
+    environment:
+      TZ: ${TZ:-Europe/Warsaw}
+      DB_HOST: timescaledb
+      DB_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?ustaw w .env}
+      APP_CHAT_PASSWORD: ${APP_CHAT_PASSWORD:?ustaw w .env}
+      APP_CHAT_SQL_PASSWORD: ${APP_CHAT_SQL_PASSWORD:?ustaw w .env}
+      APP_CHAT_LOG_PASSWORD: ${APP_CHAT_LOG_PASSWORD:?ustaw w .env}
+      APP_READER_PASSWORD: ${APP_READER_PASSWORD:?ustaw w .env}
+      CHAT_HARNESS_SECTIONS: ${CHAT_HARNESS_SECTIONS:-questions}
+      PYTHONPATH: /app/src:/tests
+    entrypoint: ["python", "/tests/chat_harness_prod.py"]
+    volumes:
+      - ./config:/config:ro
+      - ./tests:/tests:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks: [backend, llm]
