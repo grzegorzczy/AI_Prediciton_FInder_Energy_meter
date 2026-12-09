@@ -850,7 +850,8 @@ def test_link_map_matches_dashboards_in_repo():
         names = [v["name"] for v in dashes[uid]["templating"]["list"]]
         if meta.var:
             assert meta.var in names, (uid, meta.var, names)
-    assert set(links.DASHBOARDS) == set(dashes)
+    # Od k8 (commit B, 9.12) pulpit „Czat AI” (aip-czat) leży w tym samym katalogu – czat nie linkuje do samego siebie.
+    assert set(links.DASHBOARDS) == set(dashes) - {"aip-czat"}
 
 
 # --- scenariusz atrapy dla aip-test ---------------------------------------------------------------------------------------------
