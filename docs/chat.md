@@ -151,11 +151,13 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
 
 1. Z laptopa w sieci Tailscale: `ssh jumo@jumo-ipc`, potem `docker ps -a --filter name=aip-chat`.
 2. `Up … (healthy)` – czat działa; problem jest po stronie przeglądarki albo Tailscale (`tailscale status` na laptopie).
-3. `Created` albo `Exited (128)` – start nie powiódł się, zwykle przez port (adres Tailscale jeszcze nie istniał).
-   Sprawdź `ip -4 addr | grep 100.102.169.119` (adres jest) i uruchom:
+3. `Created` albo `Exited (…)` – sprawdź przyczynę: `docker inspect -f '{{.State.Error}}' aip-chat`. Tekst z
+   „cannot assign requested address” = start nie powiódł się przez port (adres Tailscale jeszcze nie istniał; kod wyjścia
+   w `docker ps` bywa stary, np. 137 – sprawdzone 9.12). Sprawdź `ip -4 addr | grep 100.102.169.119` (adres jest) i uruchom:
    `cd ~/ai-predykcja && docker compose up -d --no-deps chat`
    Po ok. 3–4 min (rozgrzewanie modelu) `curl -s http://100.102.169.119:8080/api/health` pokazuje `"model": "ready"`.
-4. `Exited (0)` – czat został zatrzymany celowo (`docker compose stop chat`, np. na czas wyjazdu) – nie uruchamiaj bez decyzji.
+4. `Exited` z pustym `State.Error` – czat został zatrzymany celowo (`docker compose stop chat`, np. na czas wyjazdu) – nie
+   uruchamiaj bez decyzji.
 5. Ślad siatki z crontaba: `~/aip-chat-reboot.log`.
 
 Model lokalny (`aip-ollama`) startuje niezależnie od Tailscale (bez portów). Zatrzymanie czatu i modelu na wyjazd:
