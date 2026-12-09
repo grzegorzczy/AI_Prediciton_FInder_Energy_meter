@@ -112,12 +112,12 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
 
 * Pulpit „Czat AI” (`uid aip-czat`): notatka i panel tekstowy HTML z `<iframe src="<chat_url>/">`; w nagłówku każdego
   pulpitu linki „Czat AI” (pulpit z ramką) i „Czat AI (osobne okno)”. Generator: `grafana/generate.py`.
-* Panel HTML z `<iframe>` wymaga w Grafanie `GF_PANELS_DISABLE_SANITIZE_HTML=true`. Do k8 ustawione tylko w usłudze
-  `grafana-chat` w `docker-compose.test.yml` (aip-test).
-* **Do k8 produkcja bez zmian:** produkcyjna Grafana czyta `grafana/dashboards/` i sama wczytuje zmiany po `git pull`,
-  dlatego zestaw z czatem generator zapisuje do `grafana/dashboards-chat/` (adresy profilu `aip_test`).
-  W k8: `CHAT_IN_PRODUCTION = True` w `grafana/generate.py`, `python grafana/generate.py`, flaga
-  `GF_PANELS_DISABLE_SANITIZE_HTML` w produkcyjnym `docker-compose.yml`, restart Grafany w osobnym oknie (U3).
+* Panel HTML z `<iframe>` wymaga w Grafanie `GF_PANELS_DISABLE_SANITIZE_HTML=true` – od k8 (9.12) w produkcyjnej usłudze
+  `grafana` i w `grafana-chat` (aip-test). Pulpity projektu są z repo (generator); tworzyć i edytować pulpity może tylko
+  konto administratora (bez rejestracji i bez dostępu anonimowego), więc HTML w panelach wstawia tylko ono.
+* **Od k8 jeden zestaw pulpitów:** `CHAT_IN_PRODUCTION = True` w `grafana/generate.py` – pulpit „Czat AI” i linki w
+  `grafana/dashboards/` (adresy produkcji z `web.grafana_url` / `web.chat_url`); katalog `grafana/dashboards-chat/` usunięty
+  (review k6 U10). Grafana na aip-test czyta ten sam zestaw, więc jej ramka wskazuje czat produkcji.
 * Logowanie w ramce: przeglądarka może nie pokazać okna logowania HTTP Basic w ramce z innego portu. Wtedy: otworzyć czat
   raz „w osobnym oknie” (link w nagłówku), zalogować się i odświeżyć pulpit – przeglądarka pamięta logowanie do końca sesji.
   Notatka na pulpicie mówi to samo.
@@ -126,11 +126,6 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
   (`http://jumo-ipc:3000`). Grafana otwarta innym adresem – np. `http://192.168.0.215:3000` w sieci stanowiska albo
   `http://100.102.169.119:3000` – nie pokaże czatu w ramce (przeglądarka zablokuje ramkę); link „Czat AI (osobne okno)”
   działa zawsze. Drugi adres można dopisać dopiero, gdy będzie potrzebny (decyzja przy k8).
-* **Dwa zestawy pulpitów do k8 (review k6 U10):** `grafana/dashboards-chat/` to kopia `grafana/dashboards/` z linkami do
-  czatu i pulpitem „Czat AI” (adresy profilu `aip_test`), tworzona przez ten sam generator – test pilnuje, że oba zestawy
-  różnią się tylko tym. W k8: `CHAT_IN_PRODUCTION = True` → generator dopisuje czat do `grafana/dashboards/` (adresy
-  produkcji z `web.grafana_url` / `web.chat_url`) i przestaje tworzyć `grafana/dashboards-chat/` – katalog usuwamy,
-  usługę `grafana-chat` w `docker-compose.test.yml` przełączamy na `grafana/dashboards/`.
 
 ## Nasłuch tylko na adresie Tailscale – także w produkcji (review k5b/k6, 8.12)
 

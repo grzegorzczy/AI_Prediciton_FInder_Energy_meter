@@ -1979,10 +1979,10 @@ DASHBOARDS = {"przeglad": overview, "na-zywo": live, "jakosc": quality, "energia
 # --- Czat AI (E6 k6: D10, O2, U4) -------------------------------------------------------------------------------------------
 # Pulpit „Czat AI” = panel tekstowy z <iframe> strony czatu (wymaga GF_PANELS_DISABLE_SANITIZE_HTML=true w Grafanie) i link
 # w nagłówku każdego pulpitu. Adres czatu – z config/chat.yaml (web.chat_url / web.profiles.*), adres z przeglądarki
-# użytkownika, nigdy nazwa usługi Dockera (U4). Produkcyjna Grafana bez zmian do k8 (plan k0): grafana/dashboards/ czyta
-# produkcja (wczytuje zmiany sama po git pull), więc do czasu k8 zestaw z czatem trafia tylko do grafana/dashboards-chat/
-# (Grafana na aip-test, profil aip_test). k8: CHAT_IN_PRODUCTION = True → pulpit i linki także w grafana/dashboards/.
-CHAT_IN_PRODUCTION = False
+# użytkownika, nigdy nazwa usługi Dockera (U4). Do k8 zestaw z czatem trafiał tylko do grafana/dashboards-chat/ (Grafana na
+# aip-test); od k8 (9.12) CHAT_IN_PRODUCTION = True – pulpit i linki w grafana/dashboards/ (adresy produkcji z web.*), jeden
+# zestaw dla produkcji i aip-test, katalog dashboards-chat usunięty (review k6 U10).
+CHAT_IN_PRODUCTION = True
 CHAT_CONFIG = REPO / "config" / "chat.yaml"
 OUT_CHAT = ROOT / "dashboards-chat"
 CHAT_PROFILE = "aip_test"

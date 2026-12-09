@@ -123,8 +123,8 @@ services:
     memswap_limit: 256m
 
   grafana-chat:
-    # Jak usługa grafana wyżej (ta sama wersja i provisioning) + GF_PANELS_DISABLE_SANITIZE_HTML=true (O2: tylko aip-test do k8)
-    # i zestaw pulpitów z „Czat AI” (grafana/dashboards-chat/, generator – profil aip_test).
+    # Jak usługa grafana wyżej (ta sama wersja i provisioning) + GF_PANELS_DISABLE_SANITIZE_HTML=true (O2; od k8 także produkcja)
+    # i pulpity z repo (od k8 jeden zestaw z „Czat AI” w grafana/dashboards/; ramka wskazuje adres czatu produkcji).
     profiles: [chat]
     image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
     depends_on:
@@ -135,7 +135,7 @@ services:
       GF_PANELS_DISABLE_SANITIZE_HTML: "true"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./grafana/dashboards-chat:/etc/grafana/dashboards:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
     tmpfs:
       - /var/lib/grafana:mode=1777
     ports:                                            # tylko adres Tailscale IPC (jumo-ipc), nie sieć zakładu (review k6 U1)

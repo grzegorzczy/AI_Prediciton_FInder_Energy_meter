@@ -26,8 +26,9 @@ def test_nine_dashboards_with_stable_uids_and_device_variables():
             assert names == [], names
         else:
             assert names[0] == {"flota": "stale_s", "pompa": "pump", "koszty": "meters"}.get(name, "device"), name
-        assert len(dash["links"]) == 9, name                       # E5-k6: link do „Alarmy” na każdym pulpicie
-        assert dash["links"][-1]["url"] == "/d/aip-alarmy", name
+        # E5-k6: link do „Alarmy” na każdym pulpicie; E6-k8: po nim dwa linki czatu (test_chat_dashboard.py)
+        assert len(dash["links"]) == 11, name
+        assert dash["links"][-3]["url"] == "/d/aip-alarmy", name
         assert dash["timezone"] == "Europe/Warsaw"
         assert dash["annotations"]["list"], "brak adnotacji okien testów i przerw"
 

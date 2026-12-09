@@ -370,6 +370,8 @@ services:
       GF_DATE_FORMATS_DEFAULT_TIMEZONE: Europe/Warsaw
       GF_USERS_DEFAULT_LANGUAGE: pl-PL
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/przeglad.json
+      # E6-k8 (O2): panel HTML z <iframe> pulpitu „Czat AI” (generator); HTML w panelach może wstawić tylko konto administratora
+      GF_PANELS_DISABLE_SANITIZE_HTML: "true"
       GOMEMLIMIT: 400MiB         # miękki limit pamięci środowiska Go: GC pracuje intensywniej zamiast czekać na OOM-killera (k8)
       AIP_DB_NAME: ${POSTGRES_DB:?ustaw w .env}
       AIP_DB_READER_PASSWORD: ${APP_READER_PASSWORD:?ustaw w .env}

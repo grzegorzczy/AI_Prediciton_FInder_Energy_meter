@@ -116,6 +116,26 @@
       "title": "Alarmy",
       "type": "link",
       "url": "/d/aip-alarmy"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": false,
+      "targetBlank": false,
+      "title": "Czat AI",
+      "type": "link",
+      "url": "/d/aip-czat"
+    },
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": false,
+      "targetBlank": true,
+      "title": "Czat AI (osobne okno)",
+      "type": "link",
+      "url": "http://jumo-ipc:8080/"
     }
   ],
   "panels": [

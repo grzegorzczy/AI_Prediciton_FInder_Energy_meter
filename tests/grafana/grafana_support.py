@@ -86,8 +86,13 @@ def flatten_rows(dash: dict) -> dict:
     return {**dash, "panels": out}
 
 
+CHAT_STEM = "czat"            # E6-k8: pulpit „Czat AI” (sama ramka, bez zapytań) – testy w test_chat_dashboard.py
+
+
 def dashboards() -> dict[str, dict]:
-    return {p.stem: flatten_rows(json.loads(p.read_text(encoding="utf-8"))) for p in sorted(DASH_DIR.glob("*.json"))}
+    """Pulpity danych (bez pulpitu „Czat AI”)."""
+    return {p.stem: flatten_rows(json.loads(p.read_text(encoding="utf-8"))) for p in sorted(DASH_DIR.glob("*.json"))
+            if p.stem != CHAT_STEM}
 
 
 def targets(dash: dict):
