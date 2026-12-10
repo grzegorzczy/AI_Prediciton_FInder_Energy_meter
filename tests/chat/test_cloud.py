@@ -522,3 +522,86 @@ def test_chatlog_checks_match_migration_021(change, fragment):
     base = chatlog.ChatLogEntry("s1", "q", "ollama", "ok", "t", path="tool")
     with pytest.raises(ValueError, match=fragment):
         chatlog.check(replace(base, **change))
+
+
+# --- log kontenera: błąd chmury = model, status, czas (lista „E6 k8 – po powrocie” (4)) ---------------------------------------
+
+QUESTION = "Ile energii zużyła chłodnia wczoraj? TAJNE-PYTANIE"
+LOG_LINE = re.compile(r"chmura: błąd model=gemini-test status=(.+) czas=\d+\.\d s")
+
+
+def _cloud_logs(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "chat.cloud"]
+
+
+def _assert_clean(caplog, payload_texts=()):
+    text = caplog.text
+    assert KEY not in text and "TAJNE-PYTANIE" not in text and "echo" not in text and "SECRET-ANSWER" not in text
+    for t in payload_texts:
+        assert t not in text
+
+
+@pytest.mark.parametrize("status, body, expected", [
+    (503, b'{"error": {"message": "echo SECRET-ANSWER"}}', "HTTP 503"),
+    (500, b'{"error": {"message": "echo SECRET-ANSWER"}}', "HTTP 500"),
+    (403, b'{"error": {"message": "echo SECRET-ANSWER"}}', "HTTP 403"),
+    (429, json.dumps({"error": {"message": "echo SECRET-ANSWER", "details": [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+         "violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}).encode(), "HTTP 429 (dobowy)"),
+    (200, b'{"candidates": [{"content": {"parts": [{"text": "SECRET-ANSWER nie-json"}]}}]}', "odpowiedź nieczytelna"),
+    (200, b'{"promptFeedback": {"blockReason": "SAFETY"}}', "odmowa odpowiedzi"),
+])
+def test_cloud_error_log_has_only_model_status_and_time(fake_gemini, caplog, status, body, expected):
+    fake_gemini.replies.append((status, {}, body))
+    caplog.set_level("DEBUG")
+    with pytest.raises(ProviderError) as info:
+        make(fake_gemini).choose_tool(QUESTION, [Exchange("Poprzednie TAJNE-PYTANIE", CALL)], NOW)
+    lines = _cloud_logs(caplog)
+    assert len(lines) == 1 and LOG_LINE.fullmatch(lines[0]).group(1) == expected
+    assert info.value.model == "gemini-test" and info.value.cloud_payload is not None
+    _assert_clean(caplog, [json.dumps(info.value.cloud_payload, ensure_ascii=False)[:40], "sim_chlodnia"])
+
+
+def test_timeout_and_connection_failure_logs(caplog):
+    import urllib.error
+
+    caplog.set_level("DEBUG")
+
+    def timeout(request, t):
+        raise TimeoutError("timed out")
+
+    def refused(request, t):
+        raise urllib.error.URLError(ConnectionRefusedError("SECRET-ANSWER"))
+
+    for opener, expected in ((timeout, "brak odpowiedzi w czasie"), (refused, "brak połączenia")):
+        p = GeminiProvider(cloud_cfg(), SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": KEY},
+                           base_url="http://127.0.0.1:9/v1beta", timeout_s=5, opener=opener)
+        with pytest.raises(ProviderError):
+            p.choose_tool(QUESTION, [], NOW)
+        assert LOG_LINE.fullmatch(_cloud_logs(caplog)[-1]).group(1) == expected
+    _assert_clean(caplog)
+
+
+def test_no_sql_in_answer_is_logged_without_content(fake_gemini, caplog):
+    fake_gemini.replies.append((200, {}, gemini_body({"not_sql": "SECRET-ANSWER"})))
+    caplog.set_level("DEBUG")
+    with pytest.raises(ProviderError):
+        make(fake_gemini).write_sql(QUESTION, "widoki", NOW)
+    assert LOG_LINE.fullmatch(_cloud_logs(caplog)[0]).group(1) == "brak SQL w odpowiedzi"
+    _assert_clean(caplog)
+
+
+def test_successful_call_and_nothing_sent_are_not_logged(fake_gemini, caplog):
+    caplog.set_level("DEBUG")
+    make(fake_gemini).choose_tool(QUESTION, [], NOW)
+    with pytest.raises(QuotaExceeded):
+        make(fake_gemini, before_send=lambda: (_ for _ in ()).throw(QuotaExceeded("licznik"))).choose_tool(QUESTION, [], NOW)
+    assert _cloud_logs(caplog) == []
+    _assert_clean(caplog)
+
+
+def test_log_status_never_uses_the_exception_text():
+    from chat.llm.cloud import log_status
+
+    assert log_status(ProviderError("SECRET-ANSWER z zewnątrz")) == "błąd (ProviderError)"
+    assert log_status(ValueError(KEY)) == "błąd (ValueError)"

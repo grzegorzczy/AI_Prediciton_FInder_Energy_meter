@@ -82,6 +82,11 @@ jest w podglądzie (skróty dla całej listy), każda próba ma wiersz w `chat_l
 karta z listą prób i powodów. Nie da się połączyć (sieć) albo inny błąd (401/403, 500, 504 i inne) – bez następnego
 modelu (500/504 – do decyzji). Wybrany konkretny model nigdy nie przełącza.
 
+**Log kontenera przy błędzie chmury (lista „po powrocie” (4)):** jedna linia na każde żądanie, które wyszło i skończyło się
+błędem – `chmura: błąd model=… status=… czas=… s` (status: kod HTTP, „brak odpowiedzi w czasie”, „brak połączenia”,
+„odpowiedź nieczytelna” itd. – stałe słowa z `cloud.LOG_STATUS`). Bez treści pytania i odpowiedzi, klucza i `cloud_payload`
+(ta jest w `chat_log`). Błąd zapisu `chat_log` – tylko typ wyjątku i SQLSTATE (komunikat CHECK bazy cytuje cały wiersz).
+
 ## Konfiguracja `web` w `config/chat.yaml`
 
 | Klucz | Znaczenie |

@@ -1107,3 +1107,21 @@ def test_service_flow_makes_no_connection(build, egress):  # noqa: F811
     assert svc.job(SID, svc.choose(SID, choice).id)["state"] == "done"
     svc.new_conversation(SID)
     assert egress == []
+
+
+def test_chat_log_write_failure_logs_no_row_content(build, caplog):
+    """Log kontenera (po powrocie (4)): błąd zapisu chat_log bez komunikatu bazy – CHECK cytuje cały wiersz (pytanie, treść)."""
+    class CheckViolation(Exception):
+        sqlstate = "23514"
+
+    b = build({Q01: CALL_Q01})
+
+    def failing(entry):
+        raise CheckViolation(f"Failing row contains ({entry.question}, {entry.cloud_payload})")
+
+    b.service._log_writer = failing
+    caplog.set_level("DEBUG")
+    assert b.card(Q01)["status"] == "ok"
+    lines = [r.getMessage() for r in caplog.records if "chat_log" in r.getMessage()]
+    assert lines and all(line == "chat_log: zapis nieudany (CheckViolation, SQLSTATE 23514)" for line in lines)
+    assert Q01 not in caplog.text and "Failing row" not in caplog.text

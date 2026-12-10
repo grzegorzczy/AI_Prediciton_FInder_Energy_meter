@@ -18,14 +18,19 @@ Granice (testy: tests/chat/test_cloud.py, test_no_egress.py):
     Jeden obiekt = jeden model z cloud.models, jedno żądanie na wywołanie, bez ponawiania. Wybór modelu, przejście na następny
     w trybie „Automatycznie” i licznik limitów – cloud_choice.py (decyzja 7.12). Nigdy nie przełączamy na model lokalny.
     Każdy błąd przenosi `cloud_payload` – próba wysłania też trafia do chat_log.
+  * Log kontenera (lista „E6 k8 – po powrocie” (4)): każdy błąd żądania, które wyszło – jedna linia: model, status
+    (np. „HTTP 503”, „brak odpowiedzi w czasie”) i czas od wysłania. Nigdy treść pytania, odpowiedzi, klucz ani cloud_payload
+    – ta jest w chat_log (zasada 5). Statusy to stałe słowa z LOG_STATUS, nie komunikaty wyjątków.
 """
 from __future__ import annotations
 
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,6 +54,38 @@ SQL_INSTRUCTION = ("You write exactly one PostgreSQL SELECT statement for a ques
                    'Answer only with JSON {"sql": "<statement>"}.')
 
 Opener = Callable[[urllib.request.Request, float], Any]
+log = logging.getLogger("chat.cloud")
+
+# komunikat błędu (stały tekst z tego modułu) → status do logu; HTTP – z kodu (CloudBusy, QuotaExceeded, _http_error)
+LOG_STATUS = {
+    "Brak połączenia": "brak połączenia",
+    "Odpowiedź modelu w chmurze została przerwana": "odpowiedź przerwana",
+    "Odpowiedź modelu w chmurze jest zbyt duża": "odpowiedź za duża",
+    "Model w chmurze zwrócił odpowiedź, której": "odpowiedź nieczytelna",
+    "Model w chmurze odmówił": "odmowa odpowiedzi",
+    "Model w chmurze zwrócił odpowiedź w niewłaściwej": "odpowiedź w złej postaci",
+    "Model w chmurze nie zwrócił zapytania SQL": "brak SQL w odpowiedzi",
+}
+
+
+def log_status(exc: BaseException) -> str:
+    """Krótki status błędu do logu kontenera – bez treści, klucza i komunikatu z zewnątrz."""
+    if isinstance(exc, CloudBusy):
+        return "HTTP 503" if exc.reason == "503" else "brak odpowiedzi w czasie"
+    if isinstance(exc, QuotaExceeded):
+        return f"HTTP 429 ({ {'day': 'dobowy', 'minute': 'minutowy'}.get(exc.kind, 'nierozpoznany') })"
+    code = getattr(exc, "http_status", None)
+    if isinstance(code, int):
+        return f"HTTP {code}"
+    text = str(exc) if isinstance(exc, ProviderError) else ""
+    for prefix, status in LOG_STATUS.items():
+        if text.startswith(prefix):
+            return status
+    return f"błąd ({type(exc).__name__})"
+
+
+def log_failure(model: str, exc: BaseException, started: float, clock: Callable[[], float] = time.monotonic) -> None:
+    log.warning("chmura: błąd model=%s status=%s czas=%.1f s", model, log_status(exc), clock() - started)
 
 
 def check_base_url(url: str) -> str:
@@ -198,16 +235,23 @@ class GeminiProvider(LLMProvider):
         payload = self.preview_choose_tool(question, history, now)
         if self._check_payload is not None:
             self._check_payload(payload)                                 # U5: tylko treść z podglądu, inaczej nic nie wychodzi
+        started = time.monotonic()
         data, usage = self._post(payload)
         if not isinstance(data, dict):
-            raise ProviderError("Model w chmurze zwrócił odpowiedź w niewłaściwej postaci.", cloud_payload=payload)
+            exc = ProviderError("Model w chmurze zwrócił odpowiedź w niewłaściwej postaci.", cloud_payload=payload,
+                                model=self.model)
+            log_failure(self.model, exc, started)
+            raise exc
         return LLMReply(data, PROVIDER, self.model, payload, *usage)
 
     def write_sql(self, question: str, schema_text: str, now: datetime, *, correction: str | None = None) -> LLMReply:
         payload = self.preview_write_sql(question, schema_text, now, correction)
+        started = time.monotonic()
         data, usage = self._post(payload)
         if not isinstance(data, dict) or not isinstance(data.get("sql"), str):
-            raise ProviderError("Model w chmurze nie zwrócił zapytania SQL.", cloud_payload=payload)
+            exc = ProviderError("Model w chmurze nie zwrócił zapytania SQL.", cloud_payload=payload, model=self.model)
+            log_failure(self.model, exc, started)
+            raise exc
         return LLMReply(data["sql"], PROVIDER, self.model, payload, *usage)
 
     # --- HTTP: jedno żądanie, bez ponawiania ----------------------------------------------------------------------------------
@@ -220,13 +264,19 @@ class GeminiProvider(LLMProvider):
                                                   "x-goog-api-key": self._key})
         if self._before_send is not None:
             self._before_send()                                          # licznik limitów: rezerwacja albo QuotaExceeded
+        sent_at = time.monotonic()
         try:
             return self._exchange(request, payload)
-        except ProviderError:
+        except ProviderError as exc:
+            if exc.model is None:
+                exc.model = self.model                                   # chat_log: który model dostał treść
+            log_failure(self.model, exc, sent_at)                        # log kontenera: model, status, czas – bez treści
             raise
         except Exception:                                                # noqa: BLE001 – zasada 5: żądanie mogło wyjść,
-            raise ProviderError("Odpowiedź modelu w chmurze została przerwana albo jest nieczytelna. Pytanie nie zostało "
-                                "przetworzone.", cloud_payload=payload, model=self.model) from None   # więc niesie treść
+            err = ProviderError("Odpowiedź modelu w chmurze została przerwana albo jest nieczytelna. Pytanie nie zostało "
+                                "przetworzone.", cloud_payload=payload, model=self.model)   # więc niesie treść
+            log_failure(self.model, err, sent_at)
+            raise err from None
 
     def _exchange(self, request: urllib.request.Request, payload: dict) -> tuple[Any, tuple[int | None, int | None]]:
         try:
@@ -250,7 +300,7 @@ class GeminiProvider(LLMProvider):
             raise ProviderError("Brak połączenia z modelem w chmurze (Gemini). Pytanie nie zostało przetworzone.",
                                 cloud_payload=payload, model=self.model) from None
         if len(raw) > MAX_RESPONSE_BYTES:
-            raise ProviderError("Odpowiedź modelu w chmurze jest zbyt duża.", cloud_payload=payload)
+            raise ProviderError("Odpowiedź modelu w chmurze jest zbyt duża.", cloud_payload=payload, model=self.model)
         return _parse(raw, payload)
 
 
@@ -280,6 +330,12 @@ def quota_kind(body: bytes) -> tuple[str | None, float | None]:
 
 
 def _http_error(code: int, headers: Any, payload: dict, body: bytes = b"", model: str | None = None) -> ProviderError:
+    err = _http_error_text(code, headers, payload, body, model)
+    err.http_status = code                                               # log kontenera: sam kod (log_status)
+    return err
+
+
+def _http_error_text(code: int, headers: Any, payload: dict, body: bytes, model: str | None) -> ProviderError:
     if code == 429:
         kind, retry = quota_kind(body)
         header = (headers.get("Retry-After") if headers is not None else None) or ""

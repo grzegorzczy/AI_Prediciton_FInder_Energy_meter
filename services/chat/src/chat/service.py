@@ -619,7 +619,8 @@ class ChatService:
             try:
                 self._log_writer(e)
             except Exception as exc:                  # noqa: BLE001 – odpowiedź pokazujemy mimo błędu dziennika
-                log.error("chat_log: zapis nieudany (%s: %s)", type(exc).__name__, exc)
+                # bez komunikatu wyjątku: błąd CHECK bazy cytuje cały wiersz (pytanie, cloud_payload) – log kontenera bez treści
+                log.error("chat_log: zapis nieudany (%s, SQLSTATE %s)", type(exc).__name__, getattr(exc, "sqlstate", None))
 
     # --- karta odpowiedzi -----------------------------------------------------------------------------------------------------
 
