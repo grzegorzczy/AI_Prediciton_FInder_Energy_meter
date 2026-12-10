@@ -74,13 +74,14 @@ gdy pytanie trafi do ścieżki SQL, do chmury idzie jeszcze opis widoków `chat_
 a każde wysłanie ma wiersz w `chat_log`.
 
 **„Automatycznie” – następny model (lista „E6 k8 – po powrocie” (3)):** to samo pytanie idzie do następnego modelu z listy
-po HTTP 429 (model pomijany do odnowienia limitu), po HTTP 503 i po braku odpowiedzi w limicie czasu klienta (30 s na
-operację gniazda, `cloud.py`, `DEFAULT_TIMEOUT_S`). Po 503 i braku odpowiedzi próba jest policzona w liczniku (żądanie
+po HTTP 429 (model pomijany do odnowienia limitu), po HTTP 5xx, po braku odpowiedzi w limicie czasu klienta (30 s na
+operację gniazda, `cloud.py`, `DEFAULT_TIMEOUT_S`) i po połączeniu zerwanym po wysłaniu (decyzja 10.12, `decisions.md`).
+Po 5xx, braku odpowiedzi i zerwaniu próba jest policzona w liczniku (żądanie
 wyszło), ale model nie jest blokowany – pomijają go tylko dalsze kroki tego samego pytania (pisanie SQL), następne pytanie
 znów zaczyna od pierwszego. „Przerwij” zatrzymuje przejście na następny model. Treść wyboru narzędzia dla każdego modelu
 jest w podglądzie (skróty dla całej listy), każda próba ma wiersz w `chat_log` z modelem. Gdy żaden model nie odpowie –
-karta z listą prób i powodów. Nie da się połączyć (sieć) albo inny błąd (401/403, 500, 504 i inne) – bez następnego
-modelu (500/504 – do decyzji). Wybrany konkretny model nigdy nie przełącza.
+karta z listą prób i powodów. Nie da się połączyć przed wysłaniem (sieć) albo błąd żądania lub klucza (400, 401, 403, 404,
+inne 4xx, 3xx) – bez następnego modelu. Wybrany konkretny model nigdy nie przełącza.
 
 **Log kontenera przy błędzie chmury (lista „po powrocie” (4)):** jedna linia na każde żądanie, które wyszło i skończyło się
 błędem – `chmura: błąd model=… status=… czas=… s` (status: kod HTTP, „brak odpowiedzi w czasie”, „brak połączenia”,

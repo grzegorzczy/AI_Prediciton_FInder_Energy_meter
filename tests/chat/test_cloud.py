@@ -322,13 +322,18 @@ def test_429_is_logged_with_payload(fake_gemini):
     chatlog.check(entry)
 
 
-@pytest.mark.parametrize("status, fragment", [(400, "odrzucił"), (403, "Klucz API"), (500, "niedostępna"),
-                                              (503, "przeciążony")])
-def test_other_http_errors(fake_gemini, status, fragment):
+@pytest.mark.parametrize("status, fragment, busy", [(400, "odrzucił", False), (401, "Klucz API", False),
+                                                    (403, "Klucz API", False), (404, "odrzucił", False),
+                                                    (500, "błąd serwera (HTTP 500)", True), (503, "przeciążony", True),
+                                                    (504, "błąd serwera (HTTP 504)", True)])
+def test_other_http_errors(fake_gemini, status, fragment, busy):
+    from chat.llm.base import CloudBusy
+
     fake_gemini.replies.append((status, {}, json.dumps({"error": {"message": f"echo {KEY}"}}).encode()))
     with pytest.raises(ProviderError) as info:
         make(fake_gemini).choose_tool("Ile wczoraj?", [], NOW)
     assert fragment in str(info.value) and KEY not in str(info.value)
+    assert isinstance(info.value, CloudBusy) is busy and info.value.model == "gemini-test"   # decyzja 10.12: 5xx → następny
     assert not isinstance(info.value, QuotaExceeded) and len(fake_gemini.requests) == 1
 
 
@@ -605,3 +610,18 @@ def test_log_status_never_uses_the_exception_text():
 
     assert log_status(ProviderError("SECRET-ANSWER z zewnątrz")) == "błąd (ProviderError)"
     assert log_status(ValueError(KEY)) == "błąd (ValueError)"
+
+
+def test_dropped_connection_log_status(caplog):
+    import http.client
+
+    def dropped(request, t):
+        raise http.client.RemoteDisconnected("SECRET-ANSWER")
+
+    caplog.set_level("DEBUG")
+    p = GeminiProvider(cloud_cfg(), SCHEMA, model="gemini-test", env={"GEMINI_API_KEY": KEY},
+                       base_url="http://127.0.0.1:9/v1beta", timeout_s=5, opener=dropped)
+    with pytest.raises(ProviderError, match="zerwane po wysłaniu"):
+        p.choose_tool(QUESTION, [], NOW)
+    assert LOG_LINE.fullmatch(_cloud_logs(caplog)[-1]).group(1) == "połączenie zerwane po wysłaniu"
+    _assert_clean(caplog)

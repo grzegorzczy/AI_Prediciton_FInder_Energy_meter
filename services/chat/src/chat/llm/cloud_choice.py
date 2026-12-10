@@ -3,15 +3,15 @@
 * „Automatycznie” (domyślny): zawsze pierwszy DOSTĘPNY model wg kolejności cloud.models. Model po HTTP 429 jest pomijany
   (dobowy – do północy czasu pacyficznego, minutowy – 60 s; licznik: quota.py), a to samo pytanie idzie do następnego
   dostępnego modelu. Po odnowieniu limitu pierwszy model znów jest dostępny, więc wybór sam na niego wraca (bez stanu
-  „ostatnio używany”). Po HTTP 503 albo braku odpowiedzi w limicie czasu (CloudBusy, lista „E6 k8 – po powrocie” (3)) to samo
-  pytanie też idzie do następnego modelu. Próba jest policzona w liczniku (żądanie wyszło), ale model nie jest blokowany:
+  „ostatnio używany”). Po HTTP 5xx, braku odpowiedzi w limicie czasu i zerwaniu połączenia po wysłaniu (CloudBusy, lista
+  „E6 k8 – po powrocie” (3), decyzja 10.12) to samo pytanie też idzie do następnego modelu. Próba jest policzona w liczniku (żądanie wyszło), ale model nie jest blokowany:
   pomijają go tylko dalsze kroki TEGO pytania (np. pisanie SQL po wyborze narzędzia), następne pytanie znów zaczyna od
   pierwszego. „Przerwij” zatrzymuje przejście na następny model. Gdy żaden model nie odpowie – komunikat z listą prób.
 * Konkretny model: bez przełączania. Gdy model jest niedostępny (nasz licznik) albo zwróci 429 – komunikat po polsku
   z propozycją innego dostępnego modelu; wybiera użytkownik.
 
 Granice: przy cloud.enabled: false obiektu nie da się utworzyć (CloudDisabled) i nic nie powstaje. Błąd chmury nigdy nie
-przełącza na model lokalny (select.py, D9). Inne błędy niż 429, 503 i brak odpowiedzi w czasie (brak połączenia, inne 5xx,
+przełącza na model lokalny (select.py, D9). Inne błędy niż 429 i CloudBusy (brak połączenia przed wysłaniem, 4xx, 3xx,
 klucz, zła odpowiedź) kończą pytanie bez próby następnego modelu. Podgląd treści (U5) obejmuje w trybie „Automatycznie”
 wszystkie modele listy, więc przejście na następny model wysyła treść, którą użytkownik już widział. Każda próba, która
 wyszła z komputera, trafia do chat_log (LLMReply/ProviderError.earlier_attempts).
@@ -64,7 +64,7 @@ class CloudChoice(LLMProvider):
                                            f"„{AUTO_LABEL}”.") from None
         self.quota, self._make, self.choice, self._tz = quota, make, choice, tz
         self._should_stop = should_stop
-        self._busy: dict[str, str] = {}      # model → powód (503 / timeout) w tym pytaniu – obiekt żyje jedno pytanie
+        self._busy: dict[str, str] = {}      # model → powód (5xx / timeout / dropped) w tym pytaniu – obiekt żyje jedno pytanie
 
     @property
     def model(self) -> str | None:
@@ -117,7 +117,7 @@ class CloudChoice(LLMProvider):
                 exc.earlier_attempts = tuple(failed)
                 raise exc
             if model_id is None:
-                if any(r in ("503", "timeout") for _, r in reasons):   # 503 / brak odpowiedzi – to nie „limity darmowe”
+                if any(r not in ("429", "counter") for _, r in reasons):   # CloudBusy – to nie „limity darmowe”
                     exc = ProviderError(self._none_answered_text(reasons), cloud_payload=None)
                 else:
                     exc = QuotaExceeded(self._none_available_text(), cloud_payload=None)
@@ -133,7 +133,7 @@ class CloudChoice(LLMProvider):
                 self.quota.record_429(model_id, exc.kind, exc.retry_after_s)
                 failed.append(FailedAttempt(model_id, str(exc), exc.cloud_payload))
                 reasons.append((model_id, "429"))
-            except CloudBusy as exc:                            # 503 / brak odpowiedzi → następny model, bez blokady w liczniku
+            except CloudBusy as exc:                            # 5xx / brak odpowiedzi / zerwanie → następny, bez blokady
                 failed.append(FailedAttempt(model_id, str(exc), exc.cloud_payload))
                 reasons.append((model_id, exc.reason))
                 self._busy[model_id] = exc.reason
@@ -162,8 +162,12 @@ class CloudChoice(LLMProvider):
 
     def _none_answered_text(self, reasons: list[tuple[str, str]]) -> str:
         what = {"429": "limit zapytań (HTTP 429)", "503": "przeciążony (HTTP 503)", "timeout": "brak odpowiedzi w czasie",
-                "counter": "limit wg licznika aplikacji"}
-        tried = "; ".join(f"{self.quota.limit(m).name} – {what.get(r, r)}" for m, r in reasons)
+                "dropped": "połączenie zerwane po wysłaniu", "counter": "limit wg licznika aplikacji"}
+
+        def reason(r: str) -> str:
+            return what.get(r) or (f"błąd serwera (HTTP {r})" if r.isdigit() else r)
+
+        tried = "; ".join(f"{self.quota.limit(m).name} – {reason(r)}" for m, r in reasons)
         return (f"Żaden model w chmurze nie odpowiedział ({tried}). Pytanie nie zostało przetworzone. Spróbuj za chwilę "
                 "albo wyłącz przełącznik chmury i zapytaj model lokalny.")
 

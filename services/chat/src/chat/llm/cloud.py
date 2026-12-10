@@ -13,7 +13,8 @@ Granice (testy: tests/chat/test_cloud.py, test_no_egress.py):
   * Adres: tylko https://generativelanguage.googleapis.com; dla testów także http na adresie IP pętli zwrotnej (atrapa).
     W config/chat.yaml nie ma pola adresu – produkcja zawsze idzie do Google AI Studio.
   * HTTP 429 (darmowy limit) → QuotaExceeded z rodzajem limitu (dobowy / minutowy / nierozpoznany – z treści błędu Google).
-    HTTP 503 i brak odpowiedzi w limicie czasu po wysłaniu żądania → CloudBusy (tryb „Automatycznie” pyta następny model).
+    HTTP 5xx, brak odpowiedzi w limicie czasu i połączenie zerwane po wysłaniu → CloudBusy (tryb „Automatycznie” pyta
+    następny model; decyzja 10.12). 4xx (400, 401, 403, 404…) i 3xx → ProviderError bez następnego modelu.
     Nie da się połączyć (URLError, także z przekroczonym czasem łączenia) → „Brak połączenia”, bez następnego modelu.
     Jeden obiekt = jeden model z cloud.models, jedno żądanie na wywołanie, bez ponawiania. Wybór modelu, przejście na następny
     w trybie „Automatycznie” i licznik limitów – cloud_choice.py (decyzja 7.12). Nigdy nie przełączamy na model lokalny.
@@ -71,7 +72,8 @@ LOG_STATUS = {
 def log_status(exc: BaseException) -> str:
     """Krótki status błędu do logu kontenera – bez treści, klucza i komunikatu z zewnątrz."""
     if isinstance(exc, CloudBusy):
-        return "HTTP 503" if exc.reason == "503" else "brak odpowiedzi w czasie"
+        return {"timeout": "brak odpowiedzi w czasie", "dropped": "połączenie zerwane po wysłaniu"}.get(
+            exc.reason, f"HTTP {exc.reason}")
     if isinstance(exc, QuotaExceeded):
         return f"HTTP 429 ({ {'day': 'dobowy', 'minute': 'minutowy'}.get(exc.kind, 'nierozpoznany') })"
     code = getattr(exc, "http_status", None)
@@ -296,9 +298,19 @@ class GeminiProvider(LLMProvider):
             seconds = f"{self._timeout:g}".replace(".", ",")
             raise CloudBusy(f"Model {self.model} w chmurze nie odpowiedział w {seconds} s. Pytanie nie zostało "
                             "przetworzone.", cloud_payload=payload, model=self.model, reason="timeout") from None
-        except (urllib.error.URLError, OSError):
-            raise ProviderError("Brak połączenia z modelem w chmurze (Gemini). Pytanie nie zostało przetworzone.",
-                                cloud_payload=payload, model=self.model) from None
+        except Exception as exc:                                         # noqa: BLE001 – rozróżnienie niżej, reszta dalej
+            # urllib owija w URLError wszystko do wysłania żądania włącznie; zerwanie (RemoteDisconnected, reset, niepełna
+            # odpowiedź) przy czekaniu na odpowiedź albo jej czytaniu = żądanie wyszło (decyzja 10.12: następny model).
+            # Wyjątki http.client rozpoznajemy po module klasy – bez importu http (strażnik połączeń w test_app.py).
+            if not isinstance(exc, urllib.error.URLError) and (
+                    isinstance(exc, ConnectionError) or type(exc).__module__ == "http.client"):
+                raise CloudBusy(f"Połączenie z modelem {self.model} w chmurze zostało zerwane po wysłaniu pytania. Pytanie "
+                                "nie zostało przetworzone.", cloud_payload=payload, model=self.model,
+                                reason="dropped") from None
+            if isinstance(exc, OSError):                                 # URLError i inne błędy sieci przed wysłaniem
+                raise ProviderError("Brak połączenia z modelem w chmurze (Gemini). Pytanie nie zostało przetworzone.",
+                                    cloud_payload=payload, model=self.model) from None
+            raise
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ProviderError("Odpowiedź modelu w chmurze jest zbyt duża.", cloud_payload=payload, model=self.model)
         return _parse(raw, payload)
@@ -353,8 +365,9 @@ def _http_error_text(code: int, headers: Any, payload: dict, body: bytes, model:
     if code == 503:
         return CloudBusy(f"Model {model} w chmurze jest chwilowo przeciążony (HTTP {code}).", cloud_payload=payload,
                          model=model, reason="503")
-    if code >= 500:                     # 500, 504 i inne: bez następnego modelu (decyzja do review – lista w raporcie nocnym)
-        return ProviderError(f"Usługa chmurowa jest chwilowo niedostępna (HTTP {code}).", cloud_payload=payload, model=model)
+    if code >= 500:                     # 500, 504 i inne 5xx: błąd serwera Google → następny model (decyzja 10.12)
+        return CloudBusy(f"Model {model} w chmurze zwrócił błąd serwera (HTTP {code}).", cloud_payload=payload, model=model,
+                         reason=str(code))
     return ProviderError(f"Model w chmurze odrzucił zapytanie (HTTP {code}).", cloud_payload=payload, model=model)
 
 

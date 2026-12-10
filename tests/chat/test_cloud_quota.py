@@ -236,10 +236,10 @@ def test_auto_all_models_unavailable(fake, book, clock):
 
 
 def test_auto_other_errors_end_the_question_without_next_model(fake, book, clock):
-    fake.replies += [DAY_429, (500, {}, b"{}")]
+    fake.replies += [DAY_429, (400, {}, b"{}")]
     with pytest.raises(Exception) as info:
         ask(chooser(fake, book), clock)
-    assert not isinstance(info.value, QuotaExceeded) and "niedostępna" in str(info.value)
+    assert not isinstance(info.value, QuotaExceeded) and "odrzucił" in str(info.value)
     assert models_called(fake) == ["gemini-a", "gemini-b"]
     assert [a.model for a in info.value.earlier_attempts] == ["gemini-a"]                     # próba A też do chat_log
 
@@ -425,11 +425,25 @@ def test_repo_config_auto_starts_with_first_listed_model(cfg, fake, tmp_path, cl
 # --- poprawki po reviewer k7 (7.12) -------------------------------------------------------------------------------------------
 
 def test_broken_response_after_sending_still_carries_payload(fake, book, clock):
-    """Pkt 1: zerwana odpowiedź (IncompleteRead nie jest OSError) – żądanie wyszło, więc błąd niesie cloud_payload, a próba
-    po wcześniejszym 429 – earlier_attempts."""
+    """Pkt 1: zerwana odpowiedź (IncompleteRead nie jest OSError) – żądanie wyszło, więc próba niesie cloud_payload. Od decyzji
+    10.12 (review nocy) to „połączenie zerwane po wysłaniu” → następny model; obie wcześniejsze próby w earlier_attempts."""
     def opener(request, timeout):
         if request.full_url.endswith("gemini-b:generateContent"):
             raise http.client.IncompleteRead(b"")
+        return urllib.request.build_opener().open(request, timeout=timeout)
+
+    fake.replies += [DAY_429]
+    reply = ask(chooser(fake, book, opener=opener), clock)
+    assert reply.model == "gemini-c" and [a.model for a in reply.earlier_attempts] == ["gemini-a", "gemini-b"]
+    assert "zerwane po wysłaniu" in reply.earlier_attempts[1].error and reply.earlier_attempts[1].cloud_payload is not None
+    assert book.status("gemini-b").used_today == 1                            # wyszło – policzone
+
+
+def test_unexpected_error_after_sending_ends_the_question_with_payload(fake, book, clock):
+    """Inny wyjątek przy odpowiedzi (nie sieć, nie HTTP) – „przerwana albo nieczytelna”, bez następnego modelu, z treścią."""
+    def opener(request, timeout):
+        if request.full_url.endswith("gemini-b:generateContent"):
+            raise ValueError("coś innego")
         return urllib.request.build_opener().open(request, timeout=timeout)
 
     fake.replies += [DAY_429]
@@ -438,7 +452,6 @@ def test_broken_response_after_sending_still_carries_payload(fake, book, clock):
     exc = info.value
     assert type(exc).__name__ == "ProviderError" and "przerwana" in str(exc)
     assert exc.cloud_payload is not None and [a.model for a in exc.earlier_attempts] == ["gemini-a"]
-    assert book.status("gemini-b").used_today == 1                            # wyszło – policzone
 
 
 def test_malformed_429_body_is_unknown_kind(fake, book, clock):
@@ -651,13 +664,106 @@ def test_real_socket_timeout_is_classified_as_no_answer(book, clock):
 
 # --- poprawki z przeglądu nocnego (W1–W4, C3) -----------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("code", [500, 504])
-def test_auto_500_and_504_do_not_try_next_model_and_name_the_model(fake, book, clock, code):
+@pytest.mark.parametrize("code", [500, 502, 504])
+def test_auto_5xx_goes_to_next_model(fake, book, clock, code):
+    """Decyzja 10.12 (review nocy): każdy błąd serwera Google → to samo pytanie do następnego modelu, osobny wiersz próby."""
+    fake.replies += [(code, {}, b"{}")]
+    reply = ask(chooser(fake, book), clock)
+    assert reply.model == "gemini-b" and models_called(fake) == ["gemini-a", "gemini-b"]
+    (attempt,) = reply.earlier_attempts
+    assert attempt.model == "gemini-a" and f"HTTP {code}" in attempt.error
+    assert attempt.cloud_payload == json.loads(fake.requests[0]["body"])
+    assert book.status("gemini-a").state == AVAILABLE
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404])
+def test_auto_request_or_key_errors_do_not_try_next_model_and_name_the_model(fake, book, clock, code):
     fake.replies += [(code, {}, b"{}")]
     with pytest.raises(Exception) as info:
         ask(chooser(fake, book), clock)
     assert f"HTTP {code}" in str(info.value) and info.value.model == "gemini-a"           # W3: wiersz chat_log z modelem
     assert models_called(fake) == ["gemini-a"] and info.value.cloud_payload is not None
+
+
+def dropped_for(*models, exc=None):
+    """Opener: żądanie wychodzi do atrapy, a połączenie zrywa się przed odpowiedzią (jak http.client przy RemoteDisconnected)."""
+    import http.client
+
+    def opener(request, timeout):
+        resp = urllib.request.build_opener().open(request, timeout=timeout)
+        if any(request.full_url.endswith(f"{m}:generateContent") for m in models):
+            resp.close()
+            raise exc or http.client.RemoteDisconnected("Remote end closed connection without response")
+        return resp
+    return opener
+
+
+@pytest.mark.parametrize("kind", ["remote_disconnected", "reset", "incomplete"])
+def test_auto_dropped_connection_after_send_goes_to_next_model(fake, book, clock, kind):
+    import http.client
+
+    exc = {"remote_disconnected": None, "reset": ConnectionResetError(104, "Connection reset by peer"),
+           "incomplete": http.client.IncompleteRead(b"{")}[kind]
+    reply = ask(chooser(fake, book, opener=dropped_for("gemini-a", exc=exc)), clock)
+    assert reply.model == "gemini-b" and models_called(fake) == ["gemini-a", "gemini-b"]
+    (attempt,) = reply.earlier_attempts
+    assert "zerwane po wysłaniu" in attempt.error and attempt.cloud_payload is not None
+
+
+def test_manual_5xx_and_dropped_do_not_switch(fake, book, clock):
+    fake.replies += [(500, {}, b"{}")]
+    with pytest.raises(Exception, match="HTTP 500"):
+        ask(chooser(fake, book, choice="gemini-b"), clock)
+    with pytest.raises(Exception, match="zerwane po wysłaniu"):
+        ask(chooser(fake, book, choice="gemini-b", opener=dropped_for("gemini-b")), clock)
+    assert models_called(fake) == ["gemini-b", "gemini-b"]
+
+
+def test_auto_none_answered_lists_server_errors_and_dropped(fake, book, clock):
+    fake.replies += [(500, {}, b"{}"), (504, {}, b"{}")]
+    with pytest.raises(Exception) as info:
+        ask(chooser(fake, book, opener=dropped_for("gemini-c")), clock)
+    msg = str(info.value)
+    assert not isinstance(info.value, QuotaExceeded)
+    assert ("Gemini A – błąd serwera (HTTP 500); Gemini B – błąd serwera (HTTP 504); Gemini C – połączenie zerwane po "
+            "wysłaniu") in msg
+    assert [a.model for a in info.value.earlier_attempts] == ["gemini-a", "gemini-b", "gemini-c"]
+    assert all(a.cloud_payload is not None for a in info.value.earlier_attempts)
+
+
+def test_real_socket_closed_after_request_is_a_dropped_connection(book, clock):
+    """Prawdziwy urllib: serwer czyta żądanie i zamyka połączenie bez odpowiedzi → CloudBusy(dropped), nie „Brak połączenia”."""
+    import socket
+
+    from chat.llm.base import CloudBusy
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def serve():
+        conn, _ = srv.accept()
+        conn.settimeout(5)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            data += conn.recv(65536)
+        head, _, body = data.partition(b"\r\n\r\n")
+        length = int([h.split(b":")[1] for h in head.split(b"\r\n") if h.lower().startswith(b"content-length")][0])
+        while len(body) < length:
+            body += conn.recv(65536)
+        conn.close()                                                  # żądanie odebrane w całości – bez odpowiedzi
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    try:
+        p = GeminiProvider(CLOUD, SCHEMA, model="gemini-a", env={"GEMINI_API_KEY": KEY},
+                           base_url=f"http://127.0.0.1:{srv.getsockname()[1]}/v1beta", timeout_s=5)
+        with pytest.raises(CloudBusy) as info:
+            p.choose_tool("Ile wczoraj?", [], clock().astimezone(PL))
+        assert info.value.reason == "dropped" and info.value.cloud_payload is not None
+    finally:
+        t.join(5)
+        srv.close()
 
 
 def test_connection_failure_names_the_model(book, clock):

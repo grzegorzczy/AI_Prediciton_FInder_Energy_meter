@@ -545,11 +545,24 @@ def test_u5_cloud_send_only_with_preview_matching_the_payload(cfg, tmp_path):
     assert len(k.stub.bodies) == 1
 
 
-def test_auto_after_503_and_timeout_sends_the_previewed_payload_of_the_next_model(cfg, tmp_path):
-    """Lista „po powrocie” (3) przez okno: po 503 pierwszego i braku odpowiedzi drugiego modelu pytanie idzie do trzeciego.
+@pytest.mark.parametrize("first, second, texts", [
+    ("503", "timeout", ("HTTP 503", "nie odpowiedział")),
+    ("500", "dropped", ("HTTP 500", "zerwane po wysłaniu")),                     # decyzja 10.12 (review nocy)
+    ("504", "503", ("HTTP 504", "HTTP 503")),
+])
+def test_auto_after_server_errors_sends_the_previewed_payload_of_the_next_model(cfg, tmp_path, first, second, texts):
+    """Lista „po powrocie” (3) przez okno: po błędzie serwera pierwszego i drugiego modelu pytanie idzie do trzeciego.
     Każda wysłana treść = treść z podglądu dla tego modelu (U5), każda próba ma własny wiersz chat_log (zasada 5)."""
+    import http.client
     import io
     import urllib.error
+
+    def fail(kind, request):
+        if kind == "timeout":
+            raise TimeoutError("timed out")
+        if kind == "dropped":
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+        raise urllib.error.HTTPError(request.full_url, int(kind), "Server Error", {}, io.BytesIO(b""))
 
     k = cloud_window(cfg, tmp_path, {Q01: CALL_Q01})
     assert len(k.models) >= 3
@@ -559,12 +572,9 @@ def test_auto_after_503_and_timeout_sends_the_previewed_payload_of_the_next_mode
     def opener(request, timeout):
         model = request.full_url.split("/models/")[1].split(":")[0]
         seen.append(model)
-        if model == k.models[0]:
+        if model in k.models[:2]:
             real.bodies.append(json.loads(request.data))
-            raise urllib.error.HTTPError(request.full_url, 503, "Service Unavailable", {}, io.BytesIO(b""))
-        if model == k.models[1]:
-            real.bodies.append(json.loads(request.data))
-            raise TimeoutError("timed out")
+            fail(first if model == k.models[0] else second, request)
         return real(request, timeout)
 
     from chat.llm.cloud import GeminiProvider
@@ -583,7 +593,7 @@ def test_auto_after_503_and_timeout_sends_the_previewed_payload_of_the_next_mode
     assert [payload_digest(b) for b in real.bodies] == [shown[m] for m in k.models[:3]]   # każda treść – z podglądu
     rows = [e for e in k.log if e.cloud_payload is not None]
     assert [(e.model, e.status) for e in rows] == [(k.models[0], "error"), (k.models[1], "error"), (k.models[2], "ok")]
-    assert "HTTP 503" in rows[0].error and "nie odpowiedział" in rows[1].error
+    assert texts[0] in rows[0].error and texts[1] in rows[1].error
     for e in k.log:
         chatlog.check(e)
     for m in k.models[:2]:                                                       # policzone, ale nie zablokowane (to nie 429)
