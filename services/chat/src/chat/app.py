@@ -350,7 +350,7 @@ def build_service(env: Mapping[str, str]) -> tuple[ChatService, str, str, Path]:
     service = ChatService(cfg, router, grafana_url=grafana_url, csv_store=CsvStore(state / "csv", cfg.limits["csv_valid_days"]),
                           log_writer=lambda e: log_db.run(lambda conn: write_log(conn, e)), cloud=cloud,
                           data_age=lambda now: tools_db.run(lambda conn: data_age_query(conn, now)), warm_up=warm,
-                          now=now_fn)
+                          now=now_fn, warm_up_sql=warm is not None)
     return service, grafana_url, chat_url, state / "chat.lock"
 
 

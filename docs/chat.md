@@ -30,6 +30,8 @@ Kod: `services/chat/src/chat/` – `app.py` (HTTP), `service.py` (sesje, zadania
 * Rozgrzewanie: po starcie usługa zadaje modelowi jedno pytanie z pełnym prefiksem. Do końca okno pokazuje
   „Model się uruchamia (ok. 3–4 min).” (`render.WARMING_UP`) i nie przyjmuje pytań. Po 10 min bez odpowiedzi stan
   „niedostępny” – pytania wolno zadawać, rozgrzewanie ponawia się w tle.
+  Po „gotowy” – w tle, bez blokowania okna – jedno pytanie ścieżką SQL (prompt SQL), wynik odrzucony, bez bazy i `chat_log`;
+  w logu usługi „prompt SQL rozgrzany po N s”. Pytanie zadane w tym czasie czeka z etapem „Kończę poprzednie liczenie…”.
 
 ## Logowanie i nagłówki
 

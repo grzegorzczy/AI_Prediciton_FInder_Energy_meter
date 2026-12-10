@@ -692,6 +692,91 @@ def test_warming_refuses_questions_with_the_render_text(build):
         assert live.post("/api/ask", json={"session_id": SID, "question": Q01}).status_code == 202
 
 
+def _sql_warm_service(cfg, tmp_path, *, sql, sql_script, warm_up=lambda: None, **kw):
+    fake = FakeProvider({}, sql_script)
+    r = router.Router(cfg, fake, Tools(None), sql=sql)
+    log: list = []
+    svc = ChatService(cfg, r, grafana_url=GRAFANA, csv_store=CsvStore(tmp_path / "csv", cfg.limits["csv_valid_days"]),
+                      log_writer=log.append, now=lambda: NOW, warm_up=warm_up, warm_up_sql=True, **kw)
+    return svc, fake, log
+
+
+SQL_VIEWS = sqlpath.Views("View chat_energy_minute: Energia na minutę\n- local_day date: Doba", frozenset({"chat_energy_minute"}))
+
+
+def test_sql_prompt_warm_up_runs_after_ready_and_is_discarded(cfg, tmp_path):
+    """Lista „po powrocie” (2): po rozgrzaniu routera – w tle – jedno write_sql z pełnym promptem SQL (ta sama stała część co
+    prawdziwe pytanie: sqlpath.sql_part); stan „gotowy” (i /api/health) już po routerze, nie czeka na SQL; wynik odrzucony –
+    bez bazy i bez chat_log."""
+    gate, started = threading.Event(), threading.Event()
+
+    def sql_answer(question, schema, now):
+        started.set()
+        assert gate.wait(5)
+        return "SELECT 1"
+
+    svc, fake, log = _sql_warm_service(cfg, tmp_path, sql=sqlpath.SqlConfig(SQL_VIEWS, lambda: None), sql_script=sql_answer)
+    client = TestClient(chat_app.create_app(svc, auth=(USER, PASSWORD), grafana_url=GRAFANA), headers=basic())
+    with client as live:                                                               # lifespan: start rozgrzewania
+        assert started.wait(5)
+        assert svc.warm.state == "ready" and svc.warm.sql_state == "waiting"          # SQL jeszcze liczy – okno już gotowe
+        assert TestClient(live.app).get("/api/health").json() == {"status": "ok", "model": "ready"}
+        assert live.get("/api/status").json()["model"]["state"] == "ready"
+        gate.set()
+        svc.warm._thread.join(5)
+    assert svc.warm.sql_state == "done"
+    (call,) = [c for c in fake.calls if c["kind"] == "write_sql"]
+    assert call["question"] == service_mod.SQL_WARM_QUESTION and call["correction"] is None
+    assert call["schema_text"] == sqlpath.sql_part(SQL_VIEWS.text) and call["now"] == NOW
+    assert log == [] and not any(c["kind"] == "choose_tool" for c in fake.calls)    # router rozgrzewa warm_up, nie atrapa
+
+
+def test_sql_warm_up_waits_for_view_description_then_runs(cfg, tmp_path):
+    """Opis widoków chat_* przychodzi z bazy w tle (start_sql_path) – rozgrzewanie SQL czeka na niego."""
+    svc, fake, _ = _sql_warm_service(cfg, tmp_path, sql=None, sql_script={service_mod.SQL_WARM_QUESTION: "SELECT 1"},
+                                     sql_warm_poll_s=0.01)
+    svc.start()
+    try:
+        deadline = time.monotonic() + 5
+        while svc.warm.state != "ready" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        assert svc.warm.sql_state == "waiting" and not [c for c in fake.calls if c["kind"] == "write_sql"]
+        svc.router.sql = sqlpath.SqlConfig(SQL_VIEWS, lambda: None)
+        svc.warm._thread.join(5)
+    finally:
+        svc.stop()
+    assert svc.warm.sql_state == "done" and len([c for c in fake.calls if c["kind"] == "write_sql"]) == 1
+
+
+def test_sql_warm_up_skipped_without_views_and_failure_only_logged(cfg, tmp_path, caplog):
+    # brak opisu widoków przez cały czas oczekiwania → pominięte, model nie wołany
+    svc, fake, _ = _sql_warm_service(cfg, tmp_path, sql=None, sql_script={}, sql_warm_wait_s=0.05, sql_warm_poll_s=0.01)
+    svc.start()
+    svc.warm._thread.join(5)
+    assert svc.warm.state == "ready" and svc.warm.sql_state == "skipped" and fake.calls == []
+    # błąd modelu przy SQL → tylko log; okno dalej „gotowe”
+    svc2, _, log = _sql_warm_service(cfg, tmp_path, sql=sqlpath.SqlConfig(SQL_VIEWS, lambda: None),
+                                     sql_script={service_mod.SQL_WARM_QUESTION: ProviderError("Ollama nie odpowiada")})
+    with caplog.at_level("WARNING", logger="chat.service"):
+        svc2.start()
+        svc2.warm._thread.join(5)
+    assert svc2.warm.state == "ready" and svc2.warm.sql_state == "failed" and log == []
+    assert "rozgrzewanie promptu SQL nieudane" in caplog.text
+    # bez warm_up (atrapa na aip-test) – nic się nie rozgrzewa
+    svc3, fake3, _ = _sql_warm_service(cfg, tmp_path, sql=sqlpath.SqlConfig(SQL_VIEWS, lambda: None), sql_script={},
+                                       warm_up=None)
+    svc3.start()
+    assert svc3.warm.state == "ready" and svc3.warm.sql_state == "none" and svc3.warm._thread is None and fake3.calls == []
+
+
+def test_build_service_warms_sql_only_with_the_real_model():
+    """app.build_service: rozgrzewanie (router i SQL) tylko dla Ollamy – atrapa na aip-test bez rozgrzewania."""
+    src = (SRC / "app.py").read_text(encoding="utf-8")
+    assert "warm_up=warm," in src and "warm_up_sql=warm is not None" in src
+    assert 'if local.name == "ollama":' in src
+
+
 def test_status_header_plant_model_cloud_data_age_and_suggestions(build, cfg):
     b = build({}, data_age=lambda now: now - timedelta(seconds=30))
     st = b.client.get("/api/status").json()
