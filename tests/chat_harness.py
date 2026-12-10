@@ -312,11 +312,15 @@ class Harness:
             m = chk["measure"]
             exp = sorted(rows, key=lambda e: (e[m] is None, -(e[m] or 0)))
             got = [row["device"] for row in r.rows]
-            if got != [e["device_id"] for e in exp[:len(got)]] or not got:
+            by_dev = {e["device_id"]: e[m] for e in rows}
+            # kolejność wg wartości; przy remisie (równe wartości) kolejność urządzeń dowolna – po powrocie (6), k8 Q05
+            if not got or any(d not in by_dev for d in got) or len(set(got)) != len(got) or not all(
+                    _tie_equal(by_dev[d], e[m]) for d, e in zip(got, exp)):
                 res.problems.append(f"kolejność {got} ≠ referencja {[e['device_id'] for e in exp]}")
                 ok = False
-            for row, e in zip(r.rows, exp):
-                ok &= self._same(f"{row['device']}.{m}", row["value"], e[m], res)
+            for row in r.rows:
+                if row["device"] in by_dev:
+                    ok &= self._same(f"{row['device']}.{m}", row["value"], by_dev[row["device"]], res)
         elif mode == "status":
             got = {row["device"]: row for row in r.rows}
             for dev in chk["devices"]:
@@ -451,7 +455,13 @@ class Harness:
         text = final.answer.full_text()
         checks = [c for c in _as_list(q.get("check") or {}) if c]
         for chk in checks:
-            for phrase in chk.get("must_contain", ()):
+            try:
+                phrases = expand_phrases(chk.get("must_contain", ()), final.result)
+            except PhraseError as exc:
+                res.problems.append(str(exc))
+                ok = False
+                continue
+            for phrase in phrases:
                 if phrase not in text:
                     res.problems.append(f"brak frazy „{phrase}”")
                     ok = False
@@ -503,6 +513,73 @@ def _key(v):
     if _is_number(v):
         return float(v)
     return v
+
+
+class PhraseError(Exception):
+    """Frazy (d) nie da się wyliczyć z wyniku (brak wartości pod ścieżką) – chybienie (d) z jasnym powodem."""
+
+
+# Frazy (d) liczone z wyniku (lista „E6 k8 – po powrocie” (6)): zamiast tekstu pisanego pod dane testowe (zegar 2.12.2026,
+# bieg jałowy, poziom pompy) – szablon albo warunek. Wynik narzędzia jest wcześniej porównany z referencją (c: pairs), więc
+# fraza z wyniku = fraza z referencji. Szablon: „{@ścieżka|format}” (format: dt, level, num1; bez formatu – str).
+# Warunek: {if: "@ścieżka", op: null | not_null | positive, then: [frazy], else: [frazy]}.
+_PLACEHOLDER = re.compile(r"\{@([^{}|]+)(?:\|(\w+))?\}")
+
+
+def _format_value(value: Any, fmt: str | None) -> str:
+    from chat import render
+    if fmt == "dt":
+        return render.dt_text(value)
+    if fmt == "level":
+        return render.LEVEL_PL.get(value, str(value))
+    if fmt == "num1":
+        return render.num(value, 1)
+    if fmt is None:
+        return str(value)
+    raise PhraseError(f"nieznany format frazy „{fmt}”")
+
+
+def _value_at(result, path: str) -> Any:
+    try:
+        return resolve(result, path)
+    except (KeyError, IndexError, TypeError, AttributeError, StopIteration):
+        return None
+
+
+def expand_phrases(items, result) -> list[str]:
+    """must_contain → lista fraz do znalezienia w odpowiedzi (stałe, szablony z wyniku, warunki)."""
+    out: list[str] = []
+    for item in items or ():
+        if isinstance(item, dict):
+            value = _value_at(result, str(item["if"]).lstrip("@"))
+            op = item.get("op", "not_null")
+            op = "null" if op is None else op                        # YAML: „op: null” bez cudzysłowu to None
+            if op == "null":
+                hit = value is None
+            elif op == "not_null":
+                hit = value is not None
+            elif op == "positive":
+                hit = value is not None and float(value) > 0
+            else:
+                raise PhraseError(f"nieznany warunek frazy „{op}”")
+            out += expand_phrases(item.get("then" if hit else "else") or (), result)
+            continue
+        phrase = str(item)
+
+        def fill(m: re.Match) -> str:
+            value = _value_at(result, m.group(1))
+            if value is None:
+                raise PhraseError(f"fraza „{phrase}”: brak wartości {m.group(1)} w wyniku")
+            return _format_value(value, m.group(2))
+
+        out.append(_PLACEHOLDER.sub(fill, phrase))
+    return out
+
+
+def _tie_equal(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(float(a) - float(b)) <= max(abs(float(b)) * REL_TOL, 1e-9)
 
 
 def resolve(result, path: str) -> Any:
