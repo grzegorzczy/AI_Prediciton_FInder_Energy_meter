@@ -6,7 +6,9 @@ Uruchomienie (Dockerfile): python -m chat.app --host 0.0.0.0 --port 8080 --worke
     przy starcie aplikacji (argumenty procesu, WEB_CONCURRENCY) i blokada pliku chat.lock w wolumenie usługi (drugi proces
     na tym samym wolumenie nie wystartuje).
   * Logowanie: HTTP Basic, jedno konto z .env (CHAT_BASIC_USER, CHAT_BASIC_PASSWORD – zasada 6); bez nich usługa nie startuje.
-    Bez logowania tylko /api/health (healthcheck kontenera; zwraca sam stan modelu).
+    Bez logowania tylko /api/health (healthcheck kontenera; zwraca sam stan modelu). Odpowiedź 401 dla przeglądarki (GET,
+    Accept: text/html) to krótka strona „Zaloguj się w osobnym oknie” z linkiem do web.chat_url – w ramce Grafany okno
+    logowania się nie pokazuje, a surowy JSON nic nie mówił (lista „E6 k8 – po powrocie” (1)). Wywołania API dostają JSON.
   * Nagłówki (U4): Content-Security-Policy z `frame-ancestors <web.grafana_url>` – stronę wolno osadzić tylko w tej Grafanie;
     poza tym tylko własny host (`'self'`) – żadnych zewnętrznych skryptów, stylów ani połączeń.
   * Model: OllamaProvider (config llm) albo atrapa (CHAT_LLM=fake + CHAT_FAKE_SCRIPT – tylko aip-test, A3). Chmura – tylko przy
@@ -19,6 +21,8 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
+import html
 import logging
 import os
 import secrets
@@ -28,7 +32,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -127,6 +131,29 @@ def auth_ok(header: str | None, user: str, password: str) -> bool:
     return ok_user and ok_pass
 
 
+LOGIN_STYLE = ("body{margin:0;padding:24px;background:#111217;color:#ccccdc;font:14px/1.5 sans-serif}"
+               "h1{font-size:18px;margin:0 0 8px}p{margin:0 0 12px}"
+               "a{display:inline-block;padding:8px 14px;border-radius:2px;background:#3d71d9;color:#fff;text-decoration:none}")
+LOGIN_STYLE_HASH = "'sha256-" + base64.b64encode(hashlib.sha256(LOGIN_STYLE.encode("utf-8")).digest()).decode("ascii") + "'"
+
+
+def wants_page(request: Request) -> bool:
+    """Przeglądarka otwiera stronę (GET z Accept: text/html) – wtedy 401 jako strona, nie JSON."""
+    return request.method == "GET" and "text/html" in (request.headers.get("accept") or "")
+
+
+def login_page(chat_url: str) -> str:
+    """Strona 401: link do czatu w osobnym oknie (target _blank – w ramce Grafany przeglądarka nie pokaże okna logowania).
+    Bez skryptów; jedyny styl to LOGIN_STYLE (dopuszczony w CSP skrótem). Adres tylko z configu (web.chat_url, U4)."""
+    url = html.escape(chat_url.rstrip("/") + "/", quote=True)
+    return ("<!DOCTYPE html><html lang=\"pl\"><head><meta charset=\"utf-8\"><title>Czat AI – logowanie</title>"
+            f"<style>{LOGIN_STYLE}</style></head><body><h1>Czat AI – wymagane logowanie</h1>"
+            "<p>W tym oknie nie da się zalogować. Otwórz czat w osobnym oknie przeglądarki i zaloguj się tam; "
+            "potem odśwież ten pulpit.</p>"
+            f"<p><a href=\"{url}\" target=\"_blank\" rel=\"noopener noreferrer\">Zaloguj się w osobnym oknie</a></p>"
+            "</body></html>")
+
+
 # --- żądania -----------------------------------------------------------------------------------------------------------------
 
 class AskBody(BaseModel):
@@ -153,18 +180,22 @@ class PreviewBody(BaseModel):
 
 
 def create_app(service: ChatService | None = None, *, auth: tuple[str, str] | None = None, grafana_url: str | None = None,
-               lock_path: str | os.PathLike | None = None, env: Mapping[str, str] | None = None) -> FastAPI:
+               lock_path: str | os.PathLike | None = None, env: Mapping[str, str] | None = None,
+               chat_url: str | None = None) -> FastAPI:
     """Aplikacja. Bez argumentów – usługa z configu i środowiska (produkcja, aip-test); testy podają usługę i konto."""
     env = os.environ if env is None else env
     if service is None:
-        service, grafana_url, lock_path = build_service(env)
+        service, grafana_url, chat_url, lock_path = build_service(env)
     if auth is None:
         user, password = env.get("CHAT_BASIC_USER") or "", env.get("CHAT_BASIC_PASSWORD") or ""
         if not user or not password:
             raise RuntimeError("CHAT_BASIC_USER i CHAT_BASIC_PASSWORD muszą być ustawione w .env (HTTP Basic, D10).")
         auth = (user, password)
     grafana_url = grafana_url or service.grafana_url
+    chat_url = chat_url or service.cfg.web["chat_url"]
     policy = csp(grafana_url)
+    login_policy = policy.replace("style-src 'self'", f"style-src 'self' {LOGIN_STYLE_HASH}")
+    login_html = login_page(chat_url)
     lock = ProcessLock(lock_path) if lock_path else None
 
     @asynccontextmanager
@@ -185,12 +216,17 @@ def create_app(service: ChatService | None = None, *, auth: tuple[str, str] | No
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        page_policy = policy
         if request.url.path not in PUBLIC_PATHS and not auth_ok(request.headers.get("authorization"), *auth):
-            response: Response = JSONResponse({"detail": "Wymagane logowanie."}, status_code=401,
-                                              headers={"WWW-Authenticate": REALM})
+            if wants_page(request):
+                response: Response = HTMLResponse(login_html, status_code=401, headers={"WWW-Authenticate": REALM})
+                page_policy = login_policy
+            else:
+                response = JSONResponse({"detail": "Wymagane logowanie."}, status_code=401,
+                                        headers={"WWW-Authenticate": REALM})
         else:
             response = await call_next(request)
-        response.headers["Content-Security-Policy"] = policy
+        response.headers["Content-Security-Policy"] = page_policy
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store"
@@ -258,7 +294,7 @@ def create_app(service: ChatService | None = None, *, auth: tuple[str, str] | No
 
 # --- usługa z configu i środowiska (produkcja / aip-test) --------------------------------------------------------------------
 
-def build_service(env: Mapping[str, str]) -> tuple[ChatService, str, Path]:
+def build_service(env: Mapping[str, str]) -> tuple[ChatService, str, str, Path]:
     """Usługa: config (/config/*.yaml), model (Ollama albo atrapa), narzędzia rolą app_chat, ścieżka SQL rolą app_chat_sql,
     chat_log rolą app_chat_log, chmura (tylko cloud.enabled), CSV i blokada w web.state_dir."""
     from . import prompt
@@ -271,7 +307,7 @@ def build_service(env: Mapping[str, str]) -> tuple[ChatService, str, Path]:
     cdir = Path(env.get("CHAT_CONFIG_DIR", "/config"))
     strict = env.get("CHAT_CONFIG_STRICT", "1") != "0"
     cfg = load_config(cdir / "chat.yaml", cdir / "devices.yaml", cdir / "site.yaml", require_complete=strict)
-    grafana_url, _chat_url = cfg.web_urls(env.get("CHAT_WEB_PROFILE") or None)
+    grafana_url, chat_url = cfg.web_urls(env.get("CHAT_WEB_PROFILE") or None)
     state = Path(cfg.web["state_dir"])
     local = _local_provider(cfg, env)
     tools_db = LockedConnection("app_chat", env)
@@ -315,7 +351,7 @@ def build_service(env: Mapping[str, str]) -> tuple[ChatService, str, Path]:
                           log_writer=lambda e: log_db.run(lambda conn: write_log(conn, e)), cloud=cloud,
                           data_age=lambda now: tools_db.run(lambda conn: data_age_query(conn, now)), warm_up=warm,
                           now=now_fn)
-    return service, grafana_url, state / "chat.lock"
+    return service, grafana_url, chat_url, state / "chat.lock"
 
 
 def _local_provider(cfg, env: Mapping[str, str]):

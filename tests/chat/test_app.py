@@ -118,6 +118,46 @@ def test_basic_auth_required_everywhere_except_health(build):
     assert page.status_code == 200 and page.headers["content-type"].startswith("text/html") and "Czat AI" in page.text
 
 
+def test_unauthorized_browser_page_links_to_chat_in_a_new_window(build, cfg):
+    """Lista „po powrocie” (1): w ramce Grafany okno logowania się nie pokazuje – zamiast surowego JSON krótka strona
+    z linkiem do web.chat_url w osobnym oknie. Wywołania API (fetch z app.js, POST) dalej dostają JSON."""
+    import base64
+    import hashlib
+    import re
+
+    b = build({})
+    anon = TestClient(b.client.app)
+    page = anon.get("/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+    assert page.status_code == 401 and page.headers["WWW-Authenticate"].startswith("Basic realm=")
+    assert page.headers["content-type"].startswith("text/html")
+    text = page.text
+    assert "Zaloguj się w osobnym oknie" in text and '{"detail"' not in text
+    href = cfg.web["chat_url"].rstrip("/") + "/"
+    assert f'href="{href}" target="_blank" rel="noopener noreferrer"' in text
+    assert "<script" not in text.lower() and "javascript:" not in text.lower()
+    assert re.findall(r'href="([^"]+)"', text) == [href]                          # jedyny link – adres z configu
+    policy = dict(d.strip().split(" ", 1) for d in page.headers["Content-Security-Policy"].split(";"))
+    assert policy["frame-ancestors"] == GRAFANA and policy["default-src"] == "'self'" and policy["script-src"] == "'self'"
+    style = re.search(r"<style>(.*?)</style>", text, re.S).group(1)
+    digest = base64.b64encode(hashlib.sha256(style.encode("utf-8")).digest()).decode("ascii")
+    assert policy["style-src"] == f"'self' 'sha256-{digest}'"                     # tylko ten jeden styl, bez 'unsafe-inline'
+    assert page.headers["Cache-Control"] == "no-store" and page.headers["X-Content-Type-Options"] == "nosniff"
+    # zła para logowania z przeglądarki – ta sama strona
+    assert "Zaloguj się w osobnym oknie" in anon.get("/", headers={"Accept": "text/html", **basic(password="zle")}).text
+    # API: JSON jak dotąd (fetch wysyła Accept */* albo application/json; POST nigdy nie dostaje strony)
+    for r in (anon.get("/api/status"), anon.get("/api/status", headers={"Accept": "application/json"}),
+              anon.post("/api/ask", json={"session_id": SID, "question": Q01}, headers={"Accept": "text/html"})):
+        assert r.status_code == 401 and r.json() == {"detail": "Wymagane logowanie."}
+        assert "sha256" not in r.headers["Content-Security-Policy"]
+    # adres czatu z profilu (aip-test) – link prowadzi tam, nie do produkcji
+    other = TestClient(chat_app.create_app(b.service, auth=(USER, PASSWORD), grafana_url=GRAFANA,
+                                           chat_url="http://jumo-ipc:18080"))
+    assert 'href="http://jumo-ipc:18080/"' in other.get("/", headers={"Accept": "text/html"}).text
+    # zalogowany – zwykła strona czatu
+    ok = b.client.get("/", headers={"Accept": "text/html"})
+    assert ok.status_code == 200 and "Zaloguj się w osobnym oknie" not in ok.text
+
+
 def test_csp_allows_framing_only_by_grafana_and_nothing_external(build):
     b = build({})
     for r in (b.client.get("/"), b.client.get("/api/status"), TestClient(b.client.app).get("/"),

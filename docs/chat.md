@@ -34,7 +34,9 @@ Kod: `services/chat/src/chat/` – `app.py` (HTTP), `service.py` (sesje, zadania
 ## Logowanie i nagłówki
 
 * HTTP Basic, jedno konto: `CHAT_BASIC_USER` i `CHAT_BASIC_PASSWORD` w `.env` (zasada 6). Bez nich usługa nie startuje.
-  Bez logowania odpowiada tylko `/api/health` (healthcheck kontenera, sam stan modelu).
+  Bez logowania odpowiada tylko `/api/health` (healthcheck kontenera, sam stan modelu). Przeglądarka bez logowania (GET,
+  `Accept: text/html`) dostaje 401 jako krótką stronę „Zaloguj się w osobnym oknie” z linkiem do `web.chat_url`; wywołania
+  API – JSON `{"detail": "Wymagane logowanie."}`.
 * `Content-Security-Policy`: wszystko tylko z własnego hosta (`'self'`), bez skryptów i stylów w treści strony,
   `frame-ancestors <web.grafana_url>` – stronę wolno osadzić w ramce wyłącznie w tej Grafanie (U4).
 * Strona nie ma żadnych odwołań zewnętrznych (test: brak `http(s)://` w `static/`); działa bez internetu.
@@ -118,8 +120,8 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
 * **Od k8 jeden zestaw pulpitów:** `CHAT_IN_PRODUCTION = True` w `grafana/generate.py` – pulpit „Czat AI” i linki w
   `grafana/dashboards/` (adresy produkcji z `web.grafana_url` / `web.chat_url`); katalog `grafana/dashboards-chat/` usunięty
   (review k6 U10). Grafana na aip-test czyta ten sam zestaw, więc jej ramka wskazuje czat produkcji.
-* Logowanie w ramce: przeglądarka może nie pokazać okna logowania HTTP Basic w ramce z innego portu. Wtedy: otworzyć czat
-  raz „w osobnym oknie” (link w nagłówku), zalogować się i odświeżyć pulpit – przeglądarka pamięta logowanie do końca sesji.
+* Logowanie w ramce: przeglądarka może nie pokazać okna logowania HTTP Basic w ramce z innego portu. Wtedy ramka pokazuje
+  stronę z przyciskiem „Zaloguj się w osobnym oknie” – zalogować się tam i odświeżyć pulpit – przeglądarka pamięta logowanie do końca sesji.
   Notatka na pulpicie mówi to samo.
 * Jeśli osadzenie nie działa w Grafanie 13.0.2, zostaje sam link w nagłówku (plan k0).
 * **Jeden adres Grafany (review k6 U9):** `frame-ancestors` dopuszcza tylko adres z `web.grafana_url`
