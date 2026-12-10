@@ -60,25 +60,61 @@ docker run --rm --network none --read-only --tmpfs /tmp -v ~/ai-predykcja:/repo:
 | 14 | Chmura (tylko za zgodą, `cloud.enabled: true` na czas testu): podgląd → wysłanie → panel limitów; potem `false` i kontrola | podgląd pokazuje treść przed wysłaniem; wpis z `sent_to_cloud`; po teście `/api/status` → chmura wyłączona | 9.12: podgląd i licznik OK (3/20), chmura wyłączona 17:01; odpowiedź Gemini – **wpis 29 (Grzegorz) albo czw 10.12** (≤ 2 wywołania, `gemini-3.5-flash-lite`) |
 | 15 | **W4 – drop-in systemd (sudo, Grzegorz):** polecenia z `docs/ops/jumo-ipc-setup.md` („Docker po Tailscale”); kontrola `systemctl show docker -p After -p Wants \| tr ' ' '\n' \| grep tailscaled` | 2 linie `tailscaled.service`; tylko `daemon-reload` – bez restartu Dockera i smartWARE | **10.12 ok. 00:50: wpisany** (Grzegorz): `/etc/systemd/system/docker.service.d/10-after-tailscale.conf`, `daemon-reload`, bez restartu Dockera; kontrola: `tailscaled.service` w `After` i `Wants`, `DropInPaths` wskazuje plik (Claude, odczyt 10.12). Działa od następnego startu IPC – test przy restarcie po powrocie (`decisions.md`, „E6 k8 – po powrocie” (7)); do końca k7c bez restartu mimo „System restart required” |
 | 16 | **Siatka `@reboot` (bez sudo):** `( crontab -l 2>/dev/null; echo '@reboot sh /home/jumo/ai-predykcja/docs/ops/chat-reboot-start.sh' ) \| crontab -`; kontrola `crontab -l \| grep chat-reboot-start` | jedna linia `@reboot …` obok monitora sieci | **10.12 00:45: wpisany** (Claude, za zgodą Grzegorza): 2 linie – `net-monitor.sh` i `@reboot …`; próba skryptu w środowisku jak z crona (`env -i`, `CHAT_REBOOT_WAIT_S=0 CHAT_REBOOT_TRIES=1`): rc=0, log „aip-chat działa – nic do zrobienia”, czat nietknięty |
-| 17 | **Z3 – pt 11.12 przed wyjazdem:** patrz niżej | `aip-chat`, `aip-ollama` zatrzymane; reszta działa; skrypt `@reboot` ich nie uruchomi | pt 11.12 |
+| 17 | **Z3 – pt 11.12 przed wyjazdem:** polecenia niżej (kroki 1–4; wykonuje Claude na sygnał Grzegorza) | `aip-chat`, `aip-ollama` zatrzymane; reszta działa; skrypt `@reboot` ich nie uruchomi | pt 11.12 |
 
-## Pt 11.12 przed wyjazdem – zatrzymanie czatu i modelu (Z3)
+## Pt 11.12 przed wyjazdem – zatrzymanie czatu i modelu (Z3, pkt 17)
+
+Wszystko na IPC (`ssh -o ConnectTimeout=15 jumo@jumo-ipc`), bez sudo, w tej kolejności. Wykonuje Claude na sygnał Grzegorza;
+wyniki do `~/z3/`. Krok 1 tylko czyta – jeśli coś odbiega od oczekiwanego, zatrzymujemy się przed krokiem 2.
+
+**1. Stan przed (tylko odczyt):**
+
+```bash
+cd ~/ai-predykcja && mkdir -p ~/z3
+docker compose ps --format '{{.Name}} {{.Status}}'                                  # 9 × Up (healthy)
+docker inspect -f '{{.Name}} {{.State.StartedAt}} rc={{.RestartCount}}' \
+  aip-timescaledb aip-mosquitto aip-collector aip-ingest aip-simulator aip-analytics aip-grafana > ~/z3/przed.txt
+docker ps --format '{{.Names}}' | grep -v '^aip-' | sort > ~/z3/smartware-przed.txt
+free -m | awk '/Mem:/{print "MemAvailable MiB:", $7}' | tee ~/z3/mem-przed.txt
+crontab -l | grep -c chat-reboot-start                                             # 1
+```
+
+**2. Zatrzymanie (jedyny krok, który coś zmienia):**
 
 ```bash
 cd ~/ai-predykcja
 docker compose stop chat ollama
+```
+
+**3. Kontrola:**
+
+```bash
 docker inspect -f '{{.Name}} {{.State.Status}} błąd="{{.State.Error}}" restart={{.HostConfig.RestartPolicy.Name}}' aip-chat aip-ollama
-docker compose ps --format '{{.Name}} {{.Status}}'                          # pozostałe 7: Up (healthy)
-CHAT_REBOOT_WAIT_S=0 CHAT_REBOOT_TRIES=1 sh docs/ops/chat-reboot-start.sh; tail -1 ~/aip-chat-reboot.log
-docker inspect -f '{{.State.Status}}' aip-chat                              # nadal exited
-free -m | awk '/Mem:/{print "MemAvailable MiB:", $7}'
+docker compose ps --format '{{.Name}} {{.Status}}'                                  # 7 × Up (healthy)
+docker inspect -f '{{.Name}} {{.State.StartedAt}} rc={{.RestartCount}}' \
+  aip-timescaledb aip-mosquitto aip-collector aip-ingest aip-simulator aip-analytics aip-grafana > ~/z3/po.txt
+diff ~/z3/przed.txt ~/z3/po.txt && echo "reszta produkcji: bez restartów"
+docker ps --format '{{.Names}}' | grep -v '^aip-' | sort | diff ~/z3/smartware-przed.txt - && echo "smartWARE: bez zmian"
+curl -s -o /dev/null -m 5 -w 'czat HTTP %{http_code}\n' http://100.102.169.119:8080/api/health   # 000 = nikt nie słucha
+free -m | awk '/Mem:/{print "MemAvailable MiB:", $7}' | tee ~/z3/mem-po.txt
+```
+
+**4. Skrypt `@reboot` na sucho** (środowisko jak z crona, bez czekania, jedna próba):
+
+```bash
+env -i HOME=/home/jumo PATH=/usr/bin:/bin CHAT_REBOOT_WAIT_S=0 CHAT_REBOOT_TRIES=1 \
+  sh /home/jumo/ai-predykcja/docs/ops/chat-reboot-start.sh; echo "rc=$?"
+tail -1 ~/aip-chat-reboot.log
+docker inspect -f '{{.Name}} {{.State.Status}}' aip-chat aip-ollama              # nadal exited
 ```
 
 Oczekiwane:
-- oba kontenery `exited`, `błąd=""`, `restart=unless-stopped`;
-- ostatnia linia logu: „aip-chat zatrzymany bez błędu adresu (celowo?) – zostaje zatrzymany”;
-- `aip-chat` nadal `exited`;
-- `MemAvailable` większe o ok. 5 GiB.
+- `aip-chat`, `aip-ollama`: `exited`, `błąd=""`, `restart=unless-stopped`;
+- pozostałe 7 `Up (healthy)`; `diff` pusty („reszta produkcji: bez restartów”), smartWARE bez zmian;
+- `czat HTTP 000`;
+- `MemAvailable` po > przed (różnicę zapisujemy, nie zakładamy z góry);
+- skrypt: `rc=0`, ostatnia linia logu „próba 1: aip-chat zatrzymany bez błędu adresu (celowo?) – zostaje zatrzymany”;
+- po skrypcie oba kontenery nadal `exited`.
 
 Dlaczego nie wstaną po restarcie IPC: polityka `unless-stopped` nie uruchamia kontenerów zatrzymanych ręcznie, także po starcie
 Dockera. Skrypt `@reboot` startuje czat tylko w stanie `created` albo `exited` z błędem przypięcia adresu, a Ollamy nie dotyka.
