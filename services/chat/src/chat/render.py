@@ -16,16 +16,11 @@ from decimal import Decimal
 from typing import Any
 
 from . import catalog
+from .labels import CATEGORY_PL, DAY_TYPE_PL, LEVEL_PL, SEVERITY_PL, STATE_PL, ZONE_PL  # noqa: F401 – labels.py
 
 NBSP = " "
 FORBIDDEN = ("awaria nastąpi", "przewidywanie awarii", "przewidujemy awarię", "przewidywana awaria", "prognoza awarii",
              "awarię przewidujemy")
-STATE_PL = {"run": "praca", "idle": "bieg jałowy", "off": "postój", "no_data": "brak danych"}
-ZONE_PL = {"peak": "szczyt", "offpeak": "poza szczytem"}
-DAY_TYPE_PL = {"workday": "dzień roboczy", "saturday": "sobota", "sunday_holiday": "niedziela lub święto"}
-SEVERITY_PL = {"info": "informacja", "warning": "ostrzeżenie", "alarm": "alarm", "critical": "alarm krytyczny"}
-CATEGORY_PL = {"machine": "maszyna", "data": "dane"}
-LEVEL_PL = {"none": "bez otwartych zdarzeń", **SEVERITY_PL}
 TREND_REASON_PL = {"slope": "drgania nie rosną", "too_few_days": "za mało dób pracy", "weak_fit": "słabe dopasowanie"}
 MEASURE_PL = {"energy": "zużycie energii", "cost": "koszt energii", "idle_minutes": "minuty biegu jałowego (strata)",
               "idle_cost": "koszt biegu jałowego (strata)", "off_hours_energy": "energia poza godzinami pracy"}

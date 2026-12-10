@@ -3,11 +3,13 @@
 Komórki szablonu mają jednostki, twarde spacje tysięcy i dopiski („11,0 kWh”, „1.11.2026 (niepełna)”) – arkusz nie policzy
 z nich sumy. Tu, jak w raporcie T10: wartości przez tools.reports.fmt (dd.mm.rrrr, przecinek dziesiętny, bez separatora
 tysięcy, tekst bez formuł arkusza), jednostka w nagłówku kolumny. Kolumny ze słownikami i listami (szczegóły) pomijamy.
+Wartości słownikowe (stan, typ dnia, poziom, kategoria, rodzaj, źródło, klucz grupy) po polsku – labels.value_text.
 """
 from __future__ import annotations
 
 from typing import Any
 
+from .labels import value_text
 from .tools.reports import to_csv
 
 HEADERS = {
@@ -56,7 +58,8 @@ def tool_table(result: Any, call: dict | None) -> tuple[list[str], list[list]] |
             if k not in cols and not isinstance(v, (dict, list, tuple, set)):
                 cols.append(k)
     cols = [c for c in cols if not any(isinstance(r.get(c), (dict, list, tuple, set)) for r in rows)]
-    return [_header(c, result, call) for c in cols], [[r.get(c) for c in cols] for r in rows]
+    group_by = ((call or {}).get("args") or {}).get("group_by")
+    return [_header(c, result, call) for c in cols], [[value_text(c, r.get(c), group_by) for c in cols] for r in rows]
 
 
 def sql_table(result: Any) -> tuple[list[str], list[list]] | None:

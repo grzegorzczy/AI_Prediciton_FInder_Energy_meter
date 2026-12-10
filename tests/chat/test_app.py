@@ -313,8 +313,8 @@ def test_long_table_has_full_table_csv(build, cfg):
     lines = body.lstrip("﻿").rstrip("\r\n").split("\r\n")
     # W3: surowe wiersze wyniku – data dd.mm.rrrr, liczba z przecinkiem bez jednostki i bez separatora tysięcy, jednostka w nagłówku
     assert lines[0] == "Doba;Typ dnia;Energia [kWh];Koszt [zł];Pokrycie (0–1);Pełny okres;Stawki tymczasowe"
-    assert lines[1] == "01.11.2026;workday;1234,5;6,25;1;nie;nie"
-    assert lines[2] == "02.11.2026;workday;12;7;1;tak;nie"
+    assert lines[1] == "01.11.2026;dzień roboczy;1234,5;6,25;1;nie;nie"           # słownik po polsku (po powrocie)
+    assert lines[2] == "02.11.2026;dzień roboczy;12;7;1;tak;nie"
     assert len(lines) == 1 + 25 and " " not in body and "kWh;" not in body.split("\r\n", 1)[1]
 
 
@@ -574,7 +574,7 @@ def test_auto_after_503_and_timeout_sends_the_previewed_payload_of_the_next_mode
         c.cloud, prompt_mod.router_prefix(c), model=mid, env={c.cloud["api_key_env"]: "test-key"},
         base_url="http://127.0.0.1:9/v1beta", opener=opener, before_send=before, check_payload=check)
     p = k.client.post("/api/cloud/preview", json={"session_id": SID, "question": Q01}).json()
-    shown = k.side.preview(Q01, (), NOW, "auto")["hashes"]
+    shown = k.service._sessions[SID].previews[p["preview_id"]].hashes               # skróty zapisane przy podglądzie
     r = k.client.post("/api/ask", json={"session_id": SID, "question": Q01, "use_cloud": True, "preview_id": p["preview_id"]})
     assert r.status_code == 202
     card = k.client.get(f"/api/jobs/{r.json()['job_id']}", params={"session_id": SID}).json()["card"]
@@ -586,7 +586,8 @@ def test_auto_after_503_and_timeout_sends_the_previewed_payload_of_the_next_mode
     assert "HTTP 503" in rows[0].error and "nie odpowiedział" in rows[1].error
     for e in k.log:
         chatlog.check(e)
-    assert k.book.status(k.models[0]).state == "available" and k.book.status(k.models[1]).state == "available"
+    for m in k.models[:2]:                                                       # policzone, ale nie zablokowane (to nie 429)
+        assert k.book.status(m).state == "available" and k.book.status(m).used_today == 1
 
 
 def test_u5_manual_model_preview_binds_that_model(cfg, tmp_path):

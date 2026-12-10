@@ -14,7 +14,7 @@ import pytest
 from dbtools import REPO
 from tooldata import NOW, PUMP, TZ
 
-from chat import catalog
+from chat import catalog, labels
 from chat.errors import PeriodTooLong
 from chat.tools import ToolContext, ToolError, run
 from chat.tools import base as tbase
@@ -594,8 +594,12 @@ def test_t10_energy_daily_all_november(env):                                    
 def test_t10_other_reports(env):
     ev = call(env, "csv_report", report="events", device=PUMP, period={"kind": "last_n_days", "n": 30})
     assert len(_parse_csv(ev.meta["csv"])) == 1 + 3
+    for row in _parse_csv(ev.meta["csv"])[1:]:                                       # słowniki po polsku (po powrocie)
+        assert row[3] in ("maszyna", "dane") and row[5] in ("informacja", "ostrzeżenie", "alarm", "alarm krytyczny")
+        assert row[4] in labels.EVENT_KIND_PL.values()
     st = call(env, "csv_report", report="state_periods", device="sim_pasteryzator", period={"kind": "yesterday"})
     assert _parse_csv(st.meta["csv"])[1][1].startswith("01.12.2026 00:00")
+    assert {row[0] for row in _parse_csv(st.meta["csv"])[1:]} <= set(labels.STATE_PL.values())
     mh = call(env, "csv_report", report="measurement_hourly", device="finder_7m24_1", metric="voltage",
               period={"kind": "yesterday"})
     assert len(_parse_csv(mh.meta["csv"])) == 1 + 24
