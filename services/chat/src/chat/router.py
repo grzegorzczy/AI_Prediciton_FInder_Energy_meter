@@ -538,12 +538,12 @@ def _send(entry: ChatLogEntry, turn_id: str, n: int, provider: str, model: str |
 
 
 def _turn(rows: list[ChatLogEntry], turn_id: str, n: int) -> list[ChatLogEntry]:
-    """Wcześniejsze próby trybu „Automatycznie” (429) w kroku SQL – ten sam turn_id i numer próby."""
+    """Wcześniejsze próby trybu „Automatycznie” (429, 503, brak odpowiedzi) w kroku SQL – ten sam turn_id i numer próby."""
     return [replace(e, tool_args={"turn_id": turn_id, "attempt": n}) for e in rows]
 
 
 def _same_turn(rows: list[ChatLogEntry], log: list[ChatLogEntry]) -> list[ChatLogEntry]:
-    """Wiersze kroku routera (próby 429) dostają turn_id ścieżki SQL, jeśli pytanie nią poszło."""
+    """Wiersze kroku routera (próby 429, 503, brak odpowiedzi) dostają turn_id ścieżki SQL, jeśli pytanie nią poszło."""
     tid = next((e.tool_args["turn_id"] for e in log if isinstance(e.tool_args, dict) and e.tool_args.get("turn_id")), None)
     if tid is None:
         return rows

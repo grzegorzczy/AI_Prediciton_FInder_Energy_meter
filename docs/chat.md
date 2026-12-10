@@ -74,11 +74,13 @@ gdy pytanie trafi do ścieżki SQL, do chmury idzie jeszcze opis widoków `chat_
 a każde wysłanie ma wiersz w `chat_log`.
 
 **„Automatycznie” – następny model (lista „E6 k8 – po powrocie” (3)):** to samo pytanie idzie do następnego modelu z listy
-po HTTP 429 (model pomijany do odnowienia limitu), po HTTP 503 i po braku odpowiedzi w limicie czasu klienta (30 s,
-`cloud.py`, `DEFAULT_TIMEOUT_S`) – w dwóch ostatnich przypadkach tylko w tym pytaniu, licznik bez zmian. Treść każdego
-modelu jest w podglądzie (skróty dla całej listy), każda próba ma wiersz w `chat_log`. Gdy żaden model nie odpowie – karta
-z listą prób i powodów. Nie da się połączyć (sieć) albo inny błąd (401/403, inne 5xx) – bez następnego modelu. Wybrany
-konkretny model nigdy nie przełącza.
+po HTTP 429 (model pomijany do odnowienia limitu), po HTTP 503 i po braku odpowiedzi w limicie czasu klienta (30 s na
+operację gniazda, `cloud.py`, `DEFAULT_TIMEOUT_S`). Po 503 i braku odpowiedzi próba jest policzona w liczniku (żądanie
+wyszło), ale model nie jest blokowany – pomijają go tylko dalsze kroki tego samego pytania (pisanie SQL), następne pytanie
+znów zaczyna od pierwszego. „Przerwij” zatrzymuje przejście na następny model. Treść wyboru narzędzia dla każdego modelu
+jest w podglądzie (skróty dla całej listy), każda próba ma wiersz w `chat_log` z modelem. Gdy żaden model nie odpowie –
+karta z listą prób i powodów. Nie da się połączyć (sieć) albo inny błąd (401/403, 500, 504 i inne) – bez następnego
+modelu (500/504 – do decyzji). Wybrany konkretny model nigdy nie przełącza.
 
 ## Konfiguracja `web` w `config/chat.yaml`
 

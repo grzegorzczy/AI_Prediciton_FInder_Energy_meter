@@ -34,8 +34,8 @@ class ProviderError(Exception):
         super().__init__(message)
         self.cloud_payload = cloud_payload
         self.model = model
-        # tryb „Automatycznie” (decyzja 7.12): wcześniejsze próby tego samego kroku zakończone 429 – każda poszła do chmury,
-        # więc każda trafia do chat_log osobnym wpisem (zasada 5); chatlog.attempt_entries
+        # tryb „Automatycznie” (decyzja 7.12): wcześniejsze próby tego samego kroku (429, 503, brak odpowiedzi) – każda
+        # poszła do chmury, więc każda trafia do chat_log osobnym wpisem (zasada 5); chatlog.attempt_entries
         self.earlier_attempts: tuple["FailedAttempt", ...] = ()
 
 
@@ -86,7 +86,7 @@ class Exchange:
 
 @dataclass(frozen=True)
 class FailedAttempt:
-    """Próba wysłania do modelu w chmurze zakończona błędem (np. 429), po której tryb „Automatycznie” spróbował następnego
+    """Próba wysłania do modelu w chmurze zakończona błędem (429, 503, brak odpowiedzi), po której tryb „Automatycznie” spróbował następnego
     modelu. Do chat_log jako osobny wpis ze statusem error (zasada 5: każde użycie chmury)."""
     model: str
     error: str

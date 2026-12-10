@@ -323,7 +323,7 @@ def test_429_is_logged_with_payload(fake_gemini):
 
 
 @pytest.mark.parametrize("status, fragment", [(400, "odrzucił"), (403, "Klucz API"), (500, "niedostępna"),
-                                              (503, "niedostępna")])
+                                              (503, "przeciążony")])
 def test_other_http_errors(fake_gemini, status, fragment):
     fake_gemini.replies.append((status, {}, json.dumps({"error": {"message": f"echo {KEY}"}}).encode()))
     with pytest.raises(ProviderError) as info:

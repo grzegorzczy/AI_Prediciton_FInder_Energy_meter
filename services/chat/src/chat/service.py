@@ -210,6 +210,7 @@ class CloudSide:
         from .llm.cloud_choice import CloudChoice
 
         self.cfg, self.book, self._make, self._choice_cls = cfg, book, make, CloudChoice
+        self.should_stop: Callable[[], bool] | None = None   # ChatService._job_cancelled – „Przerwij” bieżącego pytania
         self._expect = threading.local()              # skróty z podglądu dla pytania liczonego w tym wątku (U5)
 
     @contextmanager
@@ -235,7 +236,7 @@ class CloudSide:
 
             return self._make(model, before, check)
 
-        return self._choice_cls(self.cfg.cloud, self.book, make, choice, self.cfg.timezone)
+        return self._choice_cls(self.cfg.cloud, self.book, make, choice, self.cfg.timezone, should_stop=self.should_stop)
 
     def choices(self) -> list[dict]:
         return [{"id": cid, "label": label} for cid, label in cloud_choices(self.cfg.cloud)]
@@ -274,6 +275,8 @@ class ChatService:
         self.grafana_url = grafana_url
         self.csv = csv_store
         self.cloud = cloud
+        if cloud is not None:
+            cloud.should_stop = self._job_cancelled    # „Przerwij” zatrzymuje przejście na następny model (review nocny W1)
         self._log_writer = log_writer
         self._data_age = data_age
         self._now = now or (lambda: datetime.now(cfg.timezone))

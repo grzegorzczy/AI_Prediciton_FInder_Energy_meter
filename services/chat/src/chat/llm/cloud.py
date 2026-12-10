@@ -248,7 +248,7 @@ class GeminiProvider(LLMProvider):
                             "przetworzone.", cloud_payload=payload, model=self.model, reason="timeout") from None
         except (urllib.error.URLError, OSError):
             raise ProviderError("Brak połączenia z modelem w chmurze (Gemini). Pytanie nie zostało przetworzone.",
-                                cloud_payload=payload) from None
+                                cloud_payload=payload, model=self.model) from None
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ProviderError("Odpowiedź modelu w chmurze jest zbyt duża.", cloud_payload=payload)
         return _parse(raw, payload)
@@ -290,16 +290,16 @@ def _http_error(code: int, headers: Any, payload: dict, body: bytes = b"", model
                              cloud_payload=payload, model=model, kind=kind, retry_after_s=retry)
     if code in (401, 403):
         return ProviderError(f"Klucz API modelu w chmurze został odrzucony (HTTP {code}) – sprawdź klucz w .env.",
-                             cloud_payload=payload)
+                             cloud_payload=payload, model=model)
     if 300 <= code < 400:
         return ProviderError(f"Usługa chmurowa zwróciła przekierowanie (HTTP {code}) – nie wysyłam pod inny adres.",
-                             cloud_payload=payload)
+                             cloud_payload=payload, model=model)
     if code == 503:
-        return CloudBusy(f"Usługa chmurowa jest chwilowo niedostępna (HTTP {code}).", cloud_payload=payload, model=model,
-                         reason="503")
-    if code >= 500:
-        return ProviderError(f"Usługa chmurowa jest chwilowo niedostępna (HTTP {code}).", cloud_payload=payload)
-    return ProviderError(f"Model w chmurze odrzucił zapytanie (HTTP {code}).", cloud_payload=payload)
+        return CloudBusy(f"Model {model} w chmurze jest chwilowo przeciążony (HTTP {code}).", cloud_payload=payload,
+                         model=model, reason="503")
+    if code >= 500:                     # 500, 504 i inne: bez następnego modelu (decyzja do review – lista w raporcie nocnym)
+        return ProviderError(f"Usługa chmurowa jest chwilowo niedostępna (HTTP {code}).", cloud_payload=payload, model=model)
+    return ProviderError(f"Model w chmurze odrzucił zapytanie (HTTP {code}).", cloud_payload=payload, model=model)
 
 
 def _int_or_none(v: Any) -> int | None:
