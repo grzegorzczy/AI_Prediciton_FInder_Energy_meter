@@ -13,6 +13,8 @@ Granice (testy: tests/chat/test_cloud.py, test_no_egress.py):
   * Adres: tylko https://generativelanguage.googleapis.com; dla testów także http na adresie IP pętli zwrotnej (atrapa).
     W config/chat.yaml nie ma pola adresu – produkcja zawsze idzie do Google AI Studio.
   * HTTP 429 (darmowy limit) → QuotaExceeded z rodzajem limitu (dobowy / minutowy / nierozpoznany – z treści błędu Google).
+    HTTP 503 i brak odpowiedzi w limicie czasu po wysłaniu żądania → CloudBusy (tryb „Automatycznie” pyta następny model).
+    Nie da się połączyć (URLError, także z przekroczonym czasem łączenia) → „Brak połączenia”, bez następnego modelu.
     Jeden obiekt = jeden model z cloud.models, jedno żądanie na wywołanie, bez ponawiania. Wybór modelu, przejście na następny
     w trybie „Automatycznie” i licznik limitów – cloud_choice.py (decyzja 7.12). Nigdy nie przełączamy na model lokalny.
     Każdy błąd przenosi `cloud_payload` – próba wysłania też trafia do chat_log.
@@ -31,8 +33,8 @@ from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from .. import catalog
-from .base import (CloudDisabled, Exchange, LLMProvider, LLMReply, ProviderError, ProviderNotAvailable, QuotaExceeded,
-                   history_calls, now_text)
+from .base import (CloudBusy, CloudDisabled, Exchange, LLMProvider, LLMReply, ProviderError, ProviderNotAvailable,
+                   QuotaExceeded, history_calls, now_text)
 
 PROVIDER = "gemini"
 GOOGLE_AI_STUDIO = "https://generativelanguage.googleapis.com/v1beta"
@@ -238,7 +240,13 @@ class GeminiProvider(LLMProvider):
             finally:
                 exc.close()
             raise _http_error(exc.code, exc.headers, payload, body, self.model) from None
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except TimeoutError:
+            # urllib owija błędy łączenia i wysyłania w URLError; goły TimeoutError = żądanie wyszło, a odpowiedzi nie było
+            # w limicie czasu (oczekiwanie na nagłówki albo czytanie odpowiedzi) – k8: 30 s przy przeciążonym modelu
+            seconds = f"{self._timeout:g}".replace(".", ",")
+            raise CloudBusy(f"Model {self.model} w chmurze nie odpowiedział w {seconds} s. Pytanie nie zostało "
+                            "przetworzone.", cloud_payload=payload, model=self.model, reason="timeout") from None
+        except (urllib.error.URLError, OSError):
             raise ProviderError("Brak połączenia z modelem w chmurze (Gemini). Pytanie nie zostało przetworzone.",
                                 cloud_payload=payload) from None
         if len(raw) > MAX_RESPONSE_BYTES:
@@ -286,6 +294,9 @@ def _http_error(code: int, headers: Any, payload: dict, body: bytes = b"", model
     if 300 <= code < 400:
         return ProviderError(f"Usługa chmurowa zwróciła przekierowanie (HTTP {code}) – nie wysyłam pod inny adres.",
                              cloud_payload=payload)
+    if code == 503:
+        return CloudBusy(f"Usługa chmurowa jest chwilowo niedostępna (HTTP {code}).", cloud_payload=payload, model=model,
+                         reason="503")
     if code >= 500:
         return ProviderError(f"Usługa chmurowa jest chwilowo niedostępna (HTTP {code}).", cloud_payload=payload)
     return ProviderError(f"Model w chmurze odrzucił zapytanie (HTTP {code}).", cloud_payload=payload)

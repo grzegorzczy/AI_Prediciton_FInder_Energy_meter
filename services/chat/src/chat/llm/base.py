@@ -55,6 +55,17 @@ class QuotaExceeded(ProviderError):
         self.retry_after_s = retry_after_s
 
 
+class CloudBusy(ProviderError):
+    """Model w chmurze chwilowo nie odpowiada: HTTP 503 (przeciążenie po stronie Google) albo brak odpowiedzi w limicie czasu
+    klienta po wysłaniu żądania (`reason`: "503" / "timeout"). Żądanie wyszło – cloud_payload ustawiony. Tryb „Automatycznie”
+    wysyła wtedy to samo pytanie do następnego modelu z listy (lista „E6 k8 – po powrocie” (3)); limitu modelu to nie zmienia
+    (to nie 429). Brak połączenia (nie da się połączyć) to zwykły ProviderError – następny model trafiłby w tę samą sieć."""
+
+    def __init__(self, message: str, *, cloud_payload: dict | None = None, model: str | None = None, reason: str = "503"):
+        super().__init__(message, cloud_payload=cloud_payload, model=model)
+        self.reason = reason
+
+
 class ProviderNotAvailable(ProviderError):
     """Dostawcy nie da się użyć: chmura wyłączona w config/chat.yaml albo brak klucza w środowisku. Nic nie zostało wysłane."""
 

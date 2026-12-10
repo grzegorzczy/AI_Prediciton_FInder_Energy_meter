@@ -545,6 +545,50 @@ def test_u5_cloud_send_only_with_preview_matching_the_payload(cfg, tmp_path):
     assert len(k.stub.bodies) == 1
 
 
+def test_auto_after_503_and_timeout_sends_the_previewed_payload_of_the_next_model(cfg, tmp_path):
+    """Lista „po powrocie” (3) przez okno: po 503 pierwszego i braku odpowiedzi drugiego modelu pytanie idzie do trzeciego.
+    Każda wysłana treść = treść z podglądu dla tego modelu (U5), każda próba ma własny wiersz chat_log (zasada 5)."""
+    import io
+    import urllib.error
+
+    k = cloud_window(cfg, tmp_path, {Q01: CALL_Q01})
+    assert len(k.models) >= 3
+    real = k.stub
+    seen: list[str] = []
+
+    def opener(request, timeout):
+        model = request.full_url.split("/models/")[1].split(":")[0]
+        seen.append(model)
+        if model == k.models[0]:
+            real.bodies.append(json.loads(request.data))
+            raise urllib.error.HTTPError(request.full_url, 503, "Service Unavailable", {}, io.BytesIO(b""))
+        if model == k.models[1]:
+            real.bodies.append(json.loads(request.data))
+            raise TimeoutError("timed out")
+        return real(request, timeout)
+
+    from chat.llm.cloud import GeminiProvider
+    from chat import prompt as prompt_mod
+    c = k.service.cfg
+    k.side._make = lambda mid, before, check: GeminiProvider(
+        c.cloud, prompt_mod.router_prefix(c), model=mid, env={c.cloud["api_key_env"]: "test-key"},
+        base_url="http://127.0.0.1:9/v1beta", opener=opener, before_send=before, check_payload=check)
+    p = k.client.post("/api/cloud/preview", json={"session_id": SID, "question": Q01}).json()
+    shown = k.side.preview(Q01, (), NOW, "auto")["hashes"]
+    r = k.client.post("/api/ask", json={"session_id": SID, "question": Q01, "use_cloud": True, "preview_id": p["preview_id"]})
+    assert r.status_code == 202
+    card = k.client.get(f"/api/jobs/{r.json()['job_id']}", params={"session_id": SID}).json()["card"]
+    assert card["status"] == "ok" and seen == k.models[:3]
+    from chat.llm.cloud import payload_digest
+    assert [payload_digest(b) for b in real.bodies] == [shown[m] for m in k.models[:3]]   # każda treść – z podglądu
+    rows = [e for e in k.log if e.cloud_payload is not None]
+    assert [(e.model, e.status) for e in rows] == [(k.models[0], "error"), (k.models[1], "error"), (k.models[2], "ok")]
+    assert "HTTP 503" in rows[0].error and "nie odpowiedział" in rows[1].error
+    for e in k.log:
+        chatlog.check(e)
+    assert k.book.status(k.models[0]).state == "available" and k.book.status(k.models[1]).state == "available"
+
+
 def test_u5_manual_model_preview_binds_that_model(cfg, tmp_path):
     k = cloud_window(cfg, tmp_path, {Q01: CALL_Q01})
     p = k.client.post("/api/cloud/preview", json={"session_id": SID, "question": Q01, "cloud_choice": k.models[1]}).json()

@@ -527,3 +527,123 @@ def test_attempt_entries_do_not_inherit_the_final_answer():
     assert (e.model, e.status, e.tool_or_sql, e.tool_args, e.period_from, e.period_to, e.latency_ms) == \
         ("gemini-a", "error", None, None, None, None, None)
     chatlog.check(e)
+
+
+# --- „Automatycznie” po 503 i po braku odpowiedzi (lista „E6 k8 – po powrocie” (3)) ---------------------------------------------
+
+BUSY_503 = (503, {}, b'{"error": {"code": 503, "status": "UNAVAILABLE", "message": "The model is overloaded."}}')
+
+
+def timeout_for(*models):
+    """Opener: dla wskazanych modeli żądanie wychodzi do atrapy (licznik, ciało), a odpowiedź nie przychodzi w czasie – goły
+    TimeoutError jak z http.client.getresponse (urllib owija w URLError tylko łączenie i wysyłanie)."""
+    def opener(request, timeout):
+        resp = urllib.request.build_opener().open(request, timeout=timeout)
+        if any(request.full_url.endswith(f"{m}:generateContent") for m in models):
+            resp.close()
+            raise TimeoutError("timed out")
+        return resp
+    return opener
+
+
+def test_auto_503_goes_to_next_model_without_marking_the_first(fake, book, clock):
+    fake.replies += [BUSY_503]
+    reply = ask(chooser(fake, book), clock)
+    assert reply.model == "gemini-b" and models_called(fake) == ["gemini-a", "gemini-b"]
+    (attempt,) = reply.earlier_attempts
+    assert attempt.model == "gemini-a" and "HTTP 503" in attempt.error
+    assert attempt.cloud_payload == json.loads(fake.requests[0]["body"])          # próba A wyszła – do chat_log (zasada 5)
+    a = book.status("gemini-a")
+    assert a.state == AVAILABLE and a.used_today == 1                             # policzona, ale nie zablokowana (to nie 429)
+    assert ask(chooser(fake, book), clock).model == "gemini-a"                     # następne pytanie znów od pierwszego
+
+
+def test_auto_timeout_goes_to_next_model(fake, book, clock):
+    reply = ask(chooser(fake, book, opener=timeout_for("gemini-a")), clock)
+    assert reply.model == "gemini-b" and models_called(fake) == ["gemini-a", "gemini-b"]
+    (attempt,) = reply.earlier_attempts
+    assert attempt.model == "gemini-a" and "nie odpowiedział w 5 s" in attempt.error and attempt.cloud_payload is not None
+    assert book.status("gemini-a").state == AVAILABLE and book.status("gemini-a").used_today == 1
+
+
+def test_auto_429_then_503_then_answer(fake, book, clock):
+    fake.replies += [DAY_429, BUSY_503]
+    reply = ask(chooser(fake, book), clock)
+    assert reply.model == "gemini-c" and [a.model for a in reply.earlier_attempts] == ["gemini-a", "gemini-b"]
+    assert book.status("gemini-a").state == EXHAUSTED_GOOGLE and book.status("gemini-b").state == AVAILABLE
+
+
+def test_auto_none_answered_lists_reasons_and_logs_every_attempt(fake, book, clock):
+    fake.replies += [BUSY_503, DAY_429]
+    with pytest.raises(Exception) as info:
+        ask(chooser(fake, book, opener=timeout_for("gemini-c")), clock)
+    exc = info.value
+    assert not isinstance(exc, QuotaExceeded) and exc.cloud_payload is None
+    msg = str(exc)
+    assert msg.startswith("Żaden model w chmurze nie odpowiedział (")
+    assert ("Gemini A – przeciążony (HTTP 503); Gemini B – limit zapytań (HTTP 429); Gemini C – brak odpowiedzi w czasie"
+            in msg) and "model lokalny" in msg and KEY not in msg
+    assert [a.model for a in exc.earlier_attempts] == ["gemini-a", "gemini-b", "gemini-c"]
+    base = chatlog.ChatLogEntry("s1", "Ile energii zużyła chłodnia wczoraj?", "gemini", "ok", "test", path="tool")
+    entries = chatlog.attempt_entries(base, exc.earlier_attempts) + [base.with_provider_error(exc, "gemini", None)]
+    for e in entries:
+        chatlog.check(e)
+    assert [(e.model, e.status, e.sent_to_cloud) for e in entries[:3]] == [
+        ("gemini-a", "error", True), ("gemini-b", "error", True), ("gemini-c", "error", True)]
+    assert [e.cloud_payload for e in entries[:3]] == [json.loads(r["body"]) for r in fake.requests]
+    assert entries[3].status == "error" and not entries[3].sent_to_cloud      # wiersz odpowiedzi – nic osobno nie wysłał
+
+
+def test_auto_only_429s_keeps_the_quota_message(fake, book, clock):
+    fake.replies += [DAY_429, DAY_429, DAY_429]
+    with pytest.raises(QuotaExceeded, match="Żaden model w chmurze nie jest teraz dostępny"):
+        ask(chooser(fake, book), clock)
+
+
+def test_auto_connection_failure_does_not_try_next_model(fake, book, clock):
+    """Nie da się połączyć (także przekroczony czas łączenia – URLError) → „Brak połączenia”, bez następnego modelu."""
+    import urllib.error
+
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    with pytest.raises(Exception, match="Brak połączenia") as info:
+        ask(chooser(fake, book, opener=opener), clock)
+    assert len(calls) == 1 and info.value.earlier_attempts == ()
+
+
+def test_manual_503_and_timeout_do_not_switch(fake, book, clock):
+    fake.replies += [BUSY_503]
+    with pytest.raises(Exception, match="HTTP 503"):
+        ask(chooser(fake, book, choice="gemini-b"), clock)
+    with pytest.raises(Exception, match="nie odpowiedział w 5 s"):
+        ask(chooser(fake, book, choice="gemini-b", opener=timeout_for("gemini-b")), clock)
+    assert models_called(fake) == ["gemini-b", "gemini-b"]
+
+
+def test_real_socket_timeout_is_classified_as_no_answer(book, clock):
+    """Prawdziwy urllib: serwer przyjmuje żądanie i milczy → CloudBusy(timeout) z ładunkiem, nie „Brak połączenia”."""
+    import socket
+
+    from chat.llm.base import CloudBusy
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    held = []
+    t = threading.Thread(target=lambda: held.append(srv.accept()), daemon=True)
+    t.start()
+    try:
+        p = GeminiProvider(CLOUD, SCHEMA, model="gemini-a", env={"GEMINI_API_KEY": KEY},
+                           base_url=f"http://127.0.0.1:{srv.getsockname()[1]}/v1beta", timeout_s=0.3)
+        with pytest.raises(CloudBusy) as info:
+            p.choose_tool("Ile wczoraj?", [], clock().astimezone(PL))
+        assert info.value.reason == "timeout" and info.value.cloud_payload is not None
+        assert "Model gemini-a w chmurze nie odpowiedział w 0,3 s." in str(info.value)
+    finally:
+        for conn, _ in held:
+            conn.close()
+        srv.close()
