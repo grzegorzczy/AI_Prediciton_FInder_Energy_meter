@@ -1,5 +1,6 @@
-# Sekrety
+# Sekrety (.env.* = także kopie typu .env.bak-RRRRMMDD, .env.save – review 11.12)
 .env
+.env.*
 *.env
 !.env.example
 
