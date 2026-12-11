@@ -153,3 +153,37 @@ def test_t1_current_year_note_says_today_is_not_included(cfg):
     assert not any("pełnej doby" in n for n in card(cfg, r).notes)
     r.meta["full_days_only"] = True                                         # E6 po powrocie: „w tym roku” z danych dobowych
     assert "Okres dłuższy niż 92 dni liczony z danych dobowych – do ostatniej pełnej doby, bez dzisiejszej." in card(cfg, r).notes
+
+
+# --- E6 krok 1a: T7 przy przekroczonym progu i w czasie uczenia modelu po wymianie łożyska ---------------------------------------
+
+def test_pump_threshold_exceeded_gives_no_days(cfg):
+    r = samples.pump("ok")
+    r.summary["level"] = "critical"
+    r.summary["threshold_exceeded"] = {"since": "2026-12-02T06:40:00+01:00", "value_worst": 4.62, "threshold": 4.5, "unit": "mm/s"}
+    a = card(cfg, r)
+    assert f"Próg 4,5{NBSP}mm/s jest przekroczony od 2.12.2026 06:40" in a.text and f"4,62{NBSP}mm/s" in a.text
+    assert "Szacowana liczba dni" not in a.text and "awari" not in a.full_text().lower()
+
+
+def test_pump_trend_at_zero_days_is_not_a_forecast(cfg):
+    r = samples.pump("ok")
+    r.summary["trend"] = {**r.summary["trend"], "days_to_target": 0.0, "days_lower": 0.0, "days_upper": 1.0}
+    a = card(cfg, r)
+    assert "przy progu" in a.text and "Szacowana liczba dni" not in a.text and ": 0,0" not in a.text
+
+
+def test_pump_model_learning_after_bearing_replacement(cfg):
+    learning = {"train_from": "2026-12-02", "last_day": "2026-12-15", "scoring_from": "2026-12-16"}
+    r = samples.pump("target_reached", history=True)
+    r.summary.update(level="none", open_machine_events=[], anomaly=None, model_learning=learning)
+    r.summary["trend"] = {**r.summary["trend"], "before_replacement": True}
+    r.rows = [{**r.rows[0], "before_replacement": True}]
+    a = card(cfg, r)
+    assert "Trwa uczenie modelu odchylenia od stanu zdrowego po wymianie łożyska – do 15.12.2026" in a.text
+    assert "ocena odchylenia od 16.12.2026" in a.text and "liczony od nowa od 2.12.2026" in a.text
+    assert "przekroczony" not in a.text and a.rows[0][2] == "poprzednie łożysko" and a.rows[0][3] == "—"
+    r.summary["trend"] = {**samples.TRENDS["too_few_days"], "before_replacement": False}
+    assert "za mało dób pracy nowego łożyska" in card(cfg, r).text
+    r.summary["trend"] = {**samples.TRENDS["ok"], "before_replacement": False}
+    assert "Szacowana liczba dni (kalendarzowych) do przekroczenia progu" in card(cfg, r).text

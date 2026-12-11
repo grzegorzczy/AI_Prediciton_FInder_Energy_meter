@@ -414,6 +414,10 @@ def forecast_sentence(trend: dict | None, unit: str = "mm/s") -> str:
     if trend["status"] == "target_reached":
         return (f"Próg {target} został już przekroczony (mediana doby {date_text(day)}) – szacowanej liczby dni nie podaję; "
                 "zob. pulpit „Alarmy”.")
+    if trend["status"] == "ok" and trend.get("days_to_target") is not None and float(trend["days_to_target"]) < 0.05:
+        # liczba dni ≤ 0 nie jest prognozą (review 11.12) – trend doszedł do progu, zdarzenia rozstrzygają o poziomie
+        return (f"Według trendu drgania są przy progu {target} (stan na {date_text(day)}) – szacowanej liczby dni nie podaję; "
+                "zob. pulpit „Alarmy”.")
     if trend["status"] != "ok" or trend.get("days_to_target") is None:
         reason = TREND_REASON_PL.get(trend.get("reason"), "brak trendu wzrostowego")
         return f"Brak trendu ({reason}, doba {date_text(day)}) – szacowanej liczby dni do przekroczenia progu {target} nie podaję."
@@ -427,24 +431,62 @@ def forecast_sentence(trend: dict | None, unit: str = "mm/s") -> str:
             f"({bounds}), czyli ok. {at.day}.{at.month:02d} (stan na {date_text(day)}).")
 
 
+def threshold_exceeded_sentence(x: dict) -> str:
+    """Krok 1a (a): otwarty Alarm krytyczny z drgań – próg przekroczony, od kiedy i z jaką wartością; liczby dni nie ma
+    (ostatni wiersz trendu jest z końca poprzedniej doby i mógłby dać „0,4 dnia” przy przekroczonym progu)."""
+    unit = x.get("unit") or "mm/s"
+    worst = "" if x.get("value_worst") is None else f"; najwyższa mediana 15 min pracy {unit_value(x['value_worst'], unit)}"
+    return (f"Próg {num(x['threshold'], 1)}{NBSP}{unit} jest przekroczony od {dt_text(x['since'])} (alarm krytyczny{worst}) – "
+            "szacowanej liczby dni do przekroczenia progu nie podaję.")
+
+
+def learning_sentence(x: dict) -> str:
+    """Krok 1a (b): okno nauki modelu po wymianie łożyska (zdarzenie model_unavailable, reason window_open)."""
+    return (f"Trwa uczenie modelu odchylenia od stanu zdrowego po wymianie łożyska – do "
+            f"{date_text(date.fromisoformat(x['last_day']))}; ocena odchylenia od "
+            f"{date_text(date.fromisoformat(x['scoring_from']))}.")
+
+
+def forecast_after_replacement(trend: dict | None, learning: dict) -> str:
+    """Trend po wymianie łożyska: wiersz sprzed wymiany (stare łożysko) nie jest prognozą dla nowego."""
+    first = date_text(date.fromisoformat(learning["train_from"]))
+    if not trend or trend.get("before_replacement"):
+        return (f"Trend drgań jest liczony od nowa od {first} – szacowanej liczby dni do przekroczenia progu jeszcze nie podaję "
+                "(ostatnie obliczenie dotyczy poprzedniego łożyska).")
+    if trend["status"] == "no_trend" and trend.get("reason") == "too_few_days":
+        return (f"Trend drgań jest liczony od nowa od {first} (za mało dób pracy nowego łożyska, doba "
+                f"{date_text(date.fromisoformat(trend['local_day']))}) – szacowanej liczby dni do przekroczenia progu jeszcze nie podaję.")
+    return forecast_sentence(trend)
+
+
 def _pump_condition(cfg, r, a: Answer, limit: int) -> None:
     s = r.summary
     name = r.meta.get("name") or _name(cfg, r.args["device"])
+    learning, exceeded = s.get("model_learning"), s.get("threshold_exceeded")
     a.text = (f"{name}: poziom oceny – {LEVEL_PL.get(s['level'], s['level'])}. Drgania (ostatnia godzina pracy) "
               f"{unit_value(s.get('vibration_mm_s'), 'mm/s')}, temperatura łożyska {unit_value(s.get('bearing_temperature_c'), '°C')}"
-              f"{'' if s.get('running_now') else ' (pompa teraz nie pracuje)'}. " + forecast_sentence(s.get("trend")))
+              f"{'' if s.get('running_now') else ' (pompa teraz nie pracuje)'}. ")
+    if exceeded:
+        a.text += threshold_exceeded_sentence(exceeded)
+    elif learning:
+        a.text += learning_sentence(learning) + " " + forecast_after_replacement(s.get("trend"), learning)
+    else:
+        a.text += forecast_sentence(s.get("trend"))
     an = s.get("anomaly")
     if an:
         a.notes.append(f"Odchylenie od stanu zdrowego (wykrywanie anomalii): {an['outside_minutes']} z {an['scored_minutes']} "
                        f"ostatnich ocenionych minut poza progiem.")
     for e in s.get("open_machine_events", []):
-        a.notes.append(f"Otwarte zdarzenie od {dt_text(e['opened_at'])}: {SEVERITY_PL.get(e['severity'], e['severity'])} – "
-                       f"{e['message'] or e['kind']}.")
+        since = e.get("since") or e["opened_at"]
+        level_since = "" if since == e["opened_at"] else f" (obecny poziom od {dt_text(since)})"
+        a.notes.append(f"Otwarte zdarzenie od {dt_text(e['opened_at'])}{level_since}: "
+                       f"{SEVERITY_PL.get(e['severity'], e['severity'])} – {e['message'] or e['kind']}.")
     if r.rows:
         _table(a, ["Doba", "Mediana drgań", "Szacowana liczba dni", "Przedział"],
                [[date_text(date.fromisoformat(x["local_day"])), unit_value(x["day_median"], "mm/s"),
+                 "poprzednie łożysko" if x.get("before_replacement") else
                  num(x["days_to_target"], 1) if x["days_to_target"] is not None else TREND_REASON_PL.get(x["reason"], "—"),
-                 "—" if x["days_lower"] is None else (f"od {num(x['days_lower'], 1)}" + (
+                 "—" if x["days_lower"] is None or x.get("before_replacement") else (f"od {num(x['days_lower'], 1)}" + (
                      "" if x["upper_open"] or x["days_upper"] is None else f" do {num(x['days_upper'], 1)}"))]
                 for x in r.rows], limit)
 
