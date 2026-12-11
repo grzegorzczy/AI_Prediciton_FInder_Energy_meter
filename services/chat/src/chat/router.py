@@ -204,8 +204,9 @@ class Router:
             prompt_tokens = _add(prompt_tokens, reply.prompt_tokens)
             output_tokens = _add(output_tokens, reply.output_tokens)
             reply = replace(reply, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
-            if self._ranking_one_device(reply.value) is not None:
-                # review k4 pkt 4: ranking jednego urządzenia to pytanie spoza narzędzi – ścieżka SQL, bez cichej zamiany
+            if self._routed_to_sql(q, reply.value) is not None:
+                # review k4 pkt 4: ranking jednego urządzenia to pytanie spoza narzędzi – ścieżka SQL, bez cichej zamiany;
+                # E6 po powrocie: tak samo ranking dni / godzin jednego urządzenia (Q18), cokolwiek wybrał model
                 return reply, catalog.validate({"tool": "sql", "args": {}}), None
             try:
                 return reply, catalog.validate(reply.value, self.refs), None
@@ -245,6 +246,25 @@ class Router:
         dev = value["args"].get("device")
         return dev if isinstance(dev, str) and dev != "all" and dev in self.refs else None
 
+    def _time_ranking_one_device(self, q: str, value) -> str | None:
+        """Ranking dni / godzin (intents.time_ranking) dla dokładnie jednego urządzenia nazwanego w pytaniu, gdy model wybrał
+        narzędzie (nie SQL, dopytanie ani odmowę) → id urządzenia, inaczej None. Kilka urządzeń albo „wszystkie” – bez zmiany."""
+        if not isinstance(value, dict) or value.get("tool") not in catalog.TOOL_BY_NAME \
+                or value.get("tool") in catalog.CONTROL_TOOLS:
+            return None
+        if intents.time_ranking(q) is None or self.cfg.aliases.mentions_all(q):
+            return None
+        named = [d for d in self.cfg.aliases.devices(q) if d in self.refs]
+        return named[0] if len(named) == 1 else None
+
+    def _routed_to_sql(self, q: str, value) -> tuple[str, str] | None:
+        """(powód, urządzenie), gdy kod kieruje wybór modelu na ścieżkę SQL; powód trafia do chat_log (tool_args.routed_from)."""
+        dev = self._ranking_one_device(value)
+        if dev is not None:
+            return "ranking", dev
+        dev = self._time_ranking_one_device(q, value)
+        return ("time_ranking", dev) if dev is not None else None
+
     # --- ścieżka SQL (D5, k5) -------------------------------------------------------------------------------------------------
 
     def _sql(self, provider: LLMProvider, q, call, thread, now, entry, reply, t0, progress=None) -> Outcome:
@@ -255,7 +275,7 @@ class Router:
         tool_args {turn_id, attempt}; wiersz odpowiedzi ma ten sam turn_id i treść wysłaną przez router."""
         cfg = self.sql
         schema = sqlpath.sql_part(cfg.views.text)
-        routed = self._ranking_one_device(reply.value)
+        routed = self._routed_to_sql(q, reply.value)
         if progress is not None:
             progress(render.SQL_WAIT)
         prompt_tokens, output_tokens = entry.prompt_tokens, entry.output_tokens
@@ -365,7 +385,7 @@ class Router:
         wywołań; chmura – samego routera, wysłania SQL mają własne wiersze). cloud_payload = treść wysłana przez router."""
         args: dict = {"turn_id": turn_id, "attempts": attempts}
         if routed is not None:
-            args = {"routed_from": "ranking", "device": routed, **args}
+            args = {"routed_from": routed[0], "device": routed[1], **args}
         return replace(entry, tool_args=args, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
 
     def _code_period(self, q: str, call: dict, now: datetime) -> tuple[dict, dict | None]:

@@ -75,3 +75,42 @@ def test_collective_words(text):
 ])
 def test_no_collective_word(text):
     assert not intents.is_collective(text)
+
+
+# --- ranking dni / godzin (E6 po powrocie) -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, unit", [
+    ("Które 3 dni listopada miały najwyższy koszt energii pakowaczki?", "day"),              # Q18
+    ("Który dzień listopada był najdroższy dla pakowaczki?", "day"),
+    ("W które dni tygodnia w listopadzie mieszalnik zużywał średnio najwięcej energii?", "day"),   # Q18a
+    ("Jakie 5 dni w zeszłym miesiącu miało najmniejsze zużycie chłodni?", "day"),
+    ("Pokaż 3 dni z najwyższym kosztem energii pasteryzatora w listopadzie", "day"),
+    ("Podaj trzy doby o największym zużyciu chłodni", "day"),
+    ("Najdroższy dzień mieszalnika w tym miesiącu", "day"),
+    ("Top 5 dni pakowaczki pod względem kosztu, najdroższe na górze", "day"),
+    ("W których godzinach chłodnia zużywa najwięcej energii?", "hour"),
+    ("Które godziny wczoraj były najdroższe dla pasteryzatora?", "hour"),
+    ("Pokaż 5 godzin z największym poborem mieszalnika w tym tygodniu", "hour"),
+    ("KTORE 3 DNI LISTOPADA MIALY NAJWYZSZY KOSZT PAKOWACZKI", "day"),
+])
+def test_time_ranking_questions(text, unit):
+    assert intents.time_ranking(text) == unit
+
+
+@pytest.mark.parametrize("text", [
+    "Ile energii zużył wczoraj pasteryzator?",
+    "Która maszyna zużyła najwięcej energii w ostatnich 7 dniach?",                         # Q04: ranking maszyn (T2)
+    "Na których maszynach bieg jałowy kosztował najwięcej w listopadzie?",                  # Q05
+    "Jaka była wczoraj najwyższa temperatura łożyska pompy?",                               # Q14: T8 max
+    "Jakie było najniższe napięcie na liczniku Finder w ostatnich 24 godzinach?",           # Q15
+    "O której godzinie wczoraj moc pasteryzatora była najwyższa?",                          # chwila maksimum – T8
+    "Kiedy pakowaczka zużyła najwięcej energii w listopadzie?",
+    "Ile energii zużyła chłodnia przedwczoraj, godzina po godzinie?",                       # tabela godzinowa (T1)
+    "Przygotuj raport CSV zużycia pakowaczki za listopad, dzień po dniu.",                  # T10
+    "Które dni listopada były wolne od pracy?",                                             # bez stopnia najwyższego
+    "Ile dni pompa pracowała w listopadzie?",
+    "Jaki był średni dobowy koszt energii chłodni w dni robocze listopada?",                # Q18b: średnia, nie ranking
+    "Za ile dni drgania pompy przekroczą próg alarmowy?",
+])
+def test_not_time_ranking_questions(text):
+    assert intents.time_ranking(text) is None

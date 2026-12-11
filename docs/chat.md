@@ -196,6 +196,18 @@ Model lokalny (`aip-ollama`) startuje niezależnie od Tailscale (bez portów). Z
   koniec, a pod odpowiedzią jest uwaga. Porównanie z poprzednim okresem: do tego samego dnia rok wcześniej.
 * Zmiana dodaje trzy linie do stałego prefiksu promptu – wynik 17/20 i pomiary trafności wymagają nowego zbioru niewidzianego.
 
+## Ranking dni / godzin jednego urządzenia → ścieżka SQL (E6 po powrocie)
+
+* Pytanie o ranking dni albo godzin („Które 3 dni listopada miały najwyższy koszt energii pakowaczki?”, „Który dzień był
+  najdroższy…”, „W których godzinach chłodnia zużywa najwięcej?”) nie ma narzędzia: T2 porównuje urządzenia, T1 daje tabelę bez
+  wyboru. Model wybierał dla Q18 raz SQL, raz `energy_summary` (Z8). Teraz rozstrzyga kod (`intents.time_ranking`): gdy pytanie
+  nazywa **dokładnie jedno** urządzenie, a model wybrał narzędzie – pytanie idzie na ścieżkę SQL (pewność „średnia”, zapytanie
+  pod odpowiedzią). W `chat_log`: `tool_args.routed_from = "time_ranking"` i urządzenie (obok dotychczasowego `"ranking"`).
+* Bez zmiany: model sam wybrał SQL, dopytanie albo odmowę; pytanie o wszystkie urządzenia, o kilka albo bez urządzenia; pytanie
+  o chwilę maksimum („o której godzinie… najwyższa”, „kiedy…” – T8 / T5); tabela „dzień po dniu” bez stopnia najwyższego.
+* Reguła nie zmienia promptu, ale zmienia wynik pytań testowych (Q18 i warianty) – ocena trafności wymaga nowego zbioru
+  niewidzianego.
+
 ## Test na aip-test (k6)
 
 `tests/run-chat-k6.sh` (blokada `aip-test`, profil compose `chat`): baza z migracjami i danymi testowymi
