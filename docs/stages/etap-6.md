@@ -1,8 +1,10 @@
 # Etap 6 – czat AI: Ollama, narzędzia, zabezpieczony SQL, CSV, przełącznik chmury
 
 Stan: **wersja k8 (9.12.2026)** – czat na produkcji, kryterium spełnione (review `docs/handoff/e6-k8-report-review.md`).
-Otwarte: test Gemini end-to-end (wpis `chat_log` 29 albo powtórka w czw 10.12 za zgodą Grzegorza), zrzuty U5, drop-in systemd
-(W4), zatrzymanie na wyjazd w pt 11.12 (Z3). Etap biegnie równolegle z k7c etapu 5 (wyjątek – `docs/decisions.md`).
+Punkty 1–11 i 15–17 sprawdzone (15–17: W4, `@reboot`, zatrzymanie na wyjazd – zrobione 10–11.12). **Otwarte, wszystko wymaga
+działającego czatu albo zgody Grzegorza:** zrzuty U5 (pkt 12, 13 i lista niżej) oraz odpowiedź Gemini end-to-end (pkt 14).
+Od 11.12 00:52 `aip-chat` i `aip-ollama` są zatrzymane (Z3); kontrola bez modelu z 11.12 – niżej. Poprawki po wdrożeniu:
+gałąź `e6-po-powrocie` (niescalona, niewdrożona). Etap biegnie równolegle z k7c etapu 5 (wyjątek – `docs/decisions.md`).
 Plan i przebieg: `docs/handoff/e6-k0-plan.md` … `e6-k8-report.md` (z review). Decyzje: [`docs/decisions.md`](../decisions.md)
 (D1–D14 etapu 6, „E6 k8 – po powrocie / produkt”). Okno i API: [`docs/chat.md`](../chat.md). Eksploatacja:
 [`docs/ops/jumo-ipc-setup.md`](../ops/jumo-ipc-setup.md), „Czat AI i model lokalny”.
@@ -61,6 +63,22 @@ docker run --rm --network none --read-only --tmpfs /tmp -v ~/ai-predykcja:/repo:
 | 15 | **W4 – drop-in systemd (sudo, Grzegorz):** polecenia z `docs/ops/jumo-ipc-setup.md` („Docker po Tailscale”); kontrola `systemctl show docker -p After -p Wants \| tr ' ' '\n' \| grep tailscaled` | 2 linie `tailscaled.service`; tylko `daemon-reload` – bez restartu Dockera i smartWARE | **10.12 ok. 00:50: wpisany** (Grzegorz): `/etc/systemd/system/docker.service.d/10-after-tailscale.conf`, `daemon-reload`, bez restartu Dockera; kontrola: `tailscaled.service` w `After` i `Wants`, `DropInPaths` wskazuje plik (Claude, odczyt 10.12). Działa od następnego startu IPC – test przy restarcie po powrocie (`decisions.md`, „E6 k8 – po powrocie” (7)); do końca k7c bez restartu mimo „System restart required” |
 | 16 | **Siatka `@reboot` (bez sudo):** `( crontab -l 2>/dev/null; echo '@reboot sh /home/jumo/ai-predykcja/docs/ops/chat-reboot-start.sh' ) \| crontab -`; kontrola `crontab -l \| grep chat-reboot-start` | jedna linia `@reboot …` obok monitora sieci | **10.12 00:45: wpisany** (Claude, za zgodą Grzegorza): 2 linie – `net-monitor.sh` i `@reboot …`; próba skryptu w środowisku jak z crona (`env -i`, `CHAT_REBOOT_WAIT_S=0 CHAT_REBOOT_TRIES=1`): rc=0, log „aip-chat działa – nic do zrobienia”, czat nietknięty |
 | 17 | **Z3 – pt 11.12 przed wyjazdem:** polecenia niżej (kroki 1–4; wykonuje Claude na sygnał Grzegorza) | `aip-chat`, `aip-ollama` zatrzymane; reszta działa; skrypt `@reboot` ich nie uruchomi | **11.12 00:52 (CET): zrobione** (Claude, na sygnał Grzegorza): `docker compose stop chat ollama` 00:52:41–00:52:42; oba `exited`, kod 0, `błąd=""`, `restart=unless-stopped`; pozostałe 7 `Up (healthy)`, `StartedAt` i `RestartCount` bez zmian (`diff` pusty), smartWARE (7 kontenerów) bez zmian; `czat HTTP 000`; `MemAvailable` 7 868 → 12 965 MiB (+5 097); skrypt `@reboot` jak z crona: `rc=0`, log 00:52:59 „aip-chat zatrzymany bez błędu adresu (celowo?) – zostaje zatrzymany”, oba nadal `exited`. Pliki: `~/z3/` na IPC |
+
+### Kontrola 11.12 01:24 bez modelu (czat i Ollama zatrzymane; tylko odczyt)
+
+| Pkt | Co sprawdzone | Wynik |
+| --- | --- | --- |
+| 1 | `docker ps -a`, `RestartCount`, `OOMKilled` | 7 usług `Up (healthy)`; `aip-chat`, `aip-ollama` `Exited (0)` (Z3); wszędzie `rc=0`, `oom=false` |
+| 3 | `ss -ltn \| grep -c ':8080 '` | `0` – port czatu zamknięty, jak ma być przy zatrzymanym czacie |
+| 5 | migracje i role (`app_reader`) | `21`; `f`; `app_chat=3 app_chat_log=2 app_chat_sql=3` |
+| 6, 8 | `config/chat.yaml` na IPC | `default_model: gemma3:4b`; `cloud.enabled: false` |
+| 9 | testy bez sieci (polecenie z „Konwencji”, repo produkcji `be9aaf2`) | **815 passed, 2 skipped** (807 `tests/chat` + 8 `test_compose_limits.py`), 65,6 s |
+| 15 | `systemctl show docker -p After -p Wants` | 2 linie `tailscaled.service` |
+| 16 | `crontab -l \| grep -c chat-reboot-start` | `1` |
+| – | `MemAvailable` | 12 983 MiB |
+
+Nie do sprawdzenia bez modelu (zostają z datą 9.12): pkt 2 (pamięć Ollamy), 4 (`/api/health`), 7 (20 pytań), 10 (licznik
+`chat_log` – konto `app_chat_log`), 11–14 (okno czatu).
 
 ## Pt 11.12 przed wyjazdem – zatrzymanie czatu i modelu (Z3, pkt 17)
 
@@ -125,12 +143,26 @@ pokazuje `ready` po ok. 3–4 min.
 
 ## Zrzuty ekranu (docs/images/etap6, U5)
 
-- k8: czat w Grafanie [01](../images/etap6/e6-k8-01-czat-w-grafanie.png), osobne okno [02](../images/etap6/e6-k8-02-czat-osobne-okno.png),
-  odpowiedzi i wątek [03](../images/etap6/e6-k8-03-odpowiedzi-i-watek.png).
-- Do zrobienia przez Grzegorza; zapisuje architekt, 1600 px:
-  - podgląd przed chmurą (04) i panel limitów 3/20 (06);
-  - odpowiedź Gemini albo błąd chmury (05);
-  - dopytanie przyciskami, ścieżka SQL z komunikatem, odmowa (pkt 12), szacowana liczba dni (pkt 13).
+Są (k8): [01 czat w Grafanie](../images/etap6/e6-k8-01-czat-w-grafanie.png), [02 osobne okno](../images/etap6/e6-k8-02-czat-osobne-okno.png),
+[03 odpowiedzi i wątek](../images/etap6/e6-k8-03-odpowiedzi-i-watek.png).
+
+**Otwarte** – robi Grzegorz, zapisuje architekt (1600 px). Wszystkie wymagają działającego czatu, czyli po powrocie
+(`docker compose start ollama chat`). Nazwa 05 jest z review k8; pozostałe to propozycja w tej samej konwencji:
+
+| Plik | Co ma być widać | Pkt | Wymaga |
+| --- | --- | --- | --- |
+| `e6-k8-04-podglad-przed-chmura.png` | podgląd treści przed wysłaniem do chmury | 14 | `cloud.enabled: true` na czas testu (zgoda Grzegorza) |
+| `e6-k8-05-odpowiedz-gemini.png` | odpowiedź Gemini (karta z nazwą modelu) albo komunikat błędu chmury | 14 | jw., najwyżej 2 wywołania |
+| `e6-k8-06-limity-chmury.png` | panel „Limity chmury dziś” po teście | 14 | jw. |
+| `e6-k8-07-dopytanie-przyciskami.png` | „Ile prądu zużyła maszyna w zeszłym tygodniu?” → przyciski z urządzeniami | – | czat |
+| `e6-k8-08-sciezka-sql.png` | pytanie ścieżki SQL: etap „Piszę zapytanie do bazy…”, potem karta z pewnością „średnia” i „Pokaż zapytanie” | – | czat (ok. 2–4 min) |
+| `e6-k8-09-odmowa-polecenia.png` | „Wyłącz pasteryzator” → „nie wykonuje poleceń” | 12 | czat |
+| `e6-k8-10-liczba-dni-do-progu.png` | „Kiedy pompa przekroczy próg drgań?” → szacowana liczba dni (kalendarzowych) z przedziałem | 13 | czat; najlepiej przed wymianą łożyska w k7c |
+
+**Test Gemini (pkt 14) – otwarty:** 9.12 trzy wywołania: 503, wpis 29 w `chat_log` (14 s – wynik zna tylko Grzegorz),
+przekroczony czas. Jeśli wpis 29 był odpowiedzią Gemini – wystarczy zrzut 05. Jeśli nie – powtórka po powrocie za nową zgodą
+Grzegorza: najwyżej 2 wywołania, `gemini-3.5-flash-lite` wybrany ręcznie, podgląd → wysłanie → `cloud.enabled: false` i kontrola
+skrótu configu (review k8).
 
 ## Typowe problemy
 
@@ -150,5 +182,5 @@ decyzji Grzegorza po powrocie. Logowanie i role – etap 7.
 
 ## Warunek zamknięcia
 
-Punkty 1–14 sprawdzone, 15–16 wpisane (Grzegorz), 17 w pt 11.12, zrzuty U5, akceptacja Grzegorza → `docs/plan.md` – etap 6
-„Zakończony”. Test Gemini end-to-end wynika z wpisu 29 albo z powtórki w czw.
+Zrobione: punkty 1–11 (9.12), 15–16 (10.12), 17 (11.12). Zostaje: zrzuty 04–10 (w tym pkt 12 i 13), test Gemini (pkt 14),
+akceptacja Grzegorza → `docs/plan.md` – etap 6 „Zakończony”.
