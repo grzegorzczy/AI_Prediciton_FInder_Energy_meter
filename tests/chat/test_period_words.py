@@ -94,7 +94,11 @@ def test_compare_pair_gives_current_period():
     "Zużycie wczoraj od 8:00",                              # godzina
     "Ile zużyjemy w przyszłym miesiącu?",                   # przyszłość
     "Ile zużyto tydzień temu?",
-    "Zużycie w tym roku",
+    "Zużycie przez cały rok",                               # dopytanie przyciskami (year_question)
+    "Ile zużywamy w skali roku?",
+    "Zużycie w ciągu roku",
+    "Zużycie rok temu",
+    "Zużycie w 2026 w porównaniu z 2025",                   # dwa różne lata
     "Zużycie w ostatnim kwartale",
     "Zużycie od wczoraj",
     "Zużycie od listopada",
@@ -150,3 +154,94 @@ def test_every_found_period_passes_catalog_validation():
 def test_month_named_for_sql_hint(q, expected):
     got = period_words.month_named(q, NOW)
     assert (got or {}).get("date") == expected
+
+
+@pytest.mark.parametrize("text, period", [
+    ("Zużycie w tym roku", {"kind": "this_year"}),
+    ("Ile kosztowała energia w bieżącym roku?", {"kind": "this_year"}),
+    ("Koszt energii od początku roku", {"kind": "this_year"}),
+    ("Ile energii zużył pasteryzator w zeszłym roku?", {"kind": "last_year"}),
+    ("Koszt w poprzednim roku", {"kind": "last_year"}),
+    ("Koszt z ubiegłego roku", {"kind": "last_year"}),
+    ("Ile zużyły wszystkie maszyny w 2026?", {"kind": "year", "date": "2026"}),
+    ("Zużycie w 2025 roku", {"kind": "year", "date": "2025"}),
+    ("Zużycie w 2026 r.", {"kind": "year", "date": "2026"}),
+    ("Koszt za rok 2026", {"kind": "year", "date": "2026"}),
+    ("Koszt w roku 2026", {"kind": "year", "date": "2026"}),
+    ("Zużycie w całym 2026 roku", {"kind": "year", "date": "2026"}),
+    ("ZUZYCIE W TYM ROKU", {"kind": "this_year"}),
+])
+def test_year_periods(text, period):
+    assert decisive(text) == period
+    assert catalog.validate({"tool": "energy_summary", "args": {"device": "all", "period": period}})
+
+
+def test_year_inside_a_date_or_month_is_not_a_separate_period():
+    assert decisive("Koszt w listopadzie 2026 roku") == {"kind": "month", "date": "2026-11"}
+    assert decisive("Zużycie 1 grudnia 2026 r.") == {"kind": "day", "date": "2026-12-01"}
+    assert decisive("Raport za 2026-11") == {"kind": "month", "date": "2026-11"}
+    assert decisive("Zużycie od 1.12.2026 do 5.12.2026") == {"kind": "range", "from": "2026-12-01", "to": "2026-12-05"}
+
+
+def test_numbers_with_units_are_not_years():
+    assert decisive("Ile razy moc przekroczyła próg dla 2000 kWh wczoraj?") == {"kind": "yesterday"}
+    assert decisive("Kiedy koszt wyszedł powyżej 2000 zł w tym tygodniu?") == {"kind": "this_week"}
+    assert period_words.find("Rachunek za 2000 zł", NOW).hits == ()
+
+
+@pytest.mark.parametrize("text", [
+    "Kiedy moc wzrosła z 2000 W do 2500 W?",                 # review 11.12: liczby 2000–2099 jako wartości
+    "Kiedy moc sprężarki spadła z 2000 do 500 W?",
+    "Ile kosztowała energia z 2024 pomiarów?",
+    "Za 2000 PLN ile kWh?",
+    "Pokaż pomiary dla 2000 obr/min",
+    "Średnia z 2048 próbek",
+    "Pobór w 2050 punktach",
+    "Zużycie w 2050",                                        # sama liczba spoza lat (bieżący − 10 … bieżący) – nie rok
+])
+def test_bare_numbers_are_not_years(text):
+    assert not any((h.period or {}).get("kind") == "year" for h in period_words.find(text, NOW).hits)
+
+
+@pytest.mark.parametrize("text", [
+    "Zużycie od 2025 roku", "Zużycie do 2025 roku", "Zużycie po 2025 roku", "Zużycie przed 2026 rokiem",
+    "Zużycie od zeszłego roku", "Zużycie od tego roku", "Zużycie w I połowie 2026 roku", "Zużycie w tygodniu 50 2026 roku",
+    "Zużycie w pierwszym półroczu 2026",
+])
+def test_part_of_a_year_or_open_range_is_not_decided_by_code(text):
+    assert decisive(text) is None
+
+
+def test_year_with_the_word_rok_may_be_in_the_future_and_gets_a_clear_error_later():
+    assert decisive("Zużycie w 2027 roku") == {"kind": "year", "date": "2027"}     # periods.resolve: „rok 2027 jest w przyszłości”
+    assert decisive("Zużycie w 2026 i koszt") == {"kind": "year", "date": "2026"}
+
+
+def test_this_year_compared_with_last_year_gives_this_year():
+    assert decisive("Zużycie w tym roku w porównaniu z zeszłym rokiem") == {"kind": "this_year"}
+
+
+# --- decyzja 11.12 (odp. 3): „w ostatnim roku” = 365 pełnych dób; „cały rok” i „w skali roku” – dopytanie ----------------------------
+
+@pytest.mark.parametrize("text", ["Zużycie w ostatnim roku", "Ile zużyła chłodnia przez ostatni rok?",
+                                  "Koszt energii w ciągu ostatniego roku", "Zużycie za ostatnie 12 miesięcy",
+                                  "Zużycie z ostatnich dwunastu miesięcy", "Ile zużył pasteryzator w ostatnich 12 miesiącach?",
+                                  "Koszt za ostatnie 12 miesiące"])
+def test_last_year_rolling_is_365_days(text):
+    assert decisive(text) == {"kind": "last_n_days", "n": 365}
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("Zużycie przez cały rok", "whole_year"), ("Ile kosztowała chłodnia w całym roku?", "whole_year"),
+    ("Ile zużywamy w skali roku?", "per_year"), ("Ile to będzie w skali roku za cały rok?", "per_year"),
+    ("Zużycie w całym 2026 roku", None), ("Zużycie za cały zeszły rok", None), ("Zużycie cały rok 2026", None),
+    ("Zużycie w ostatnim roku", None), ("Ile w skali roku, licząc z tego miesiąca?", None), ("Zużycie wczoraj", None),
+    ("Zużycie rocznie", None), ("Ile to w skali całego roku?", "per_year")])
+def test_year_question(text, kind):
+    assert period_words.year_question(text, NOW) == kind
+
+
+@pytest.mark.parametrize("text", ["Zużycie w ostatnim roku kalendarzowym", "Koszt za ostatni rok obrotowy",
+                                  "Zużycie od ostatniego roku"])
+def test_last_year_with_qualifier_is_not_365_days(text):
+    assert decisive(text) is None

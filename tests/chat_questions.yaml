@@ -9,7 +9,9 @@
 #   choose             – etykiety przycisków dopytania wybieranych po kolei (Q20: lista maszyn bez liczb, potem wynik);
 #   check              – (c) liczby z zapytaniem referencyjnym tests/chat_reference.sql (ref, params, pairs [ścieżka w wyniku,
 #                        kolumna], equals, mode: ranking / ids / status), shown – liczby, które mają być w tekście odpowiedzi,
-#                        (d) must_contain / must_not_contain (słowa zakazane D8 sprawdzane zawsze).
+#                        (d) must_contain / must_not_contain (słowa zakazane D8 sprawdzane zawsze). Fraza może być szablonem
+#                        z wyniku „{@ścieżka|dt|level|num1}” albo warunkiem {if: "@ścieżka", op: null|not_null|positive,
+#                        then: [...], else: [...]} – po powrocie (6): oczekiwania liczone z danych, nie pisane pod dane testowe.
 #   Parametry zaczynające się od "@" to ścieżki w wyniku narzędzia ("@period.from"), "@minutes.from/to" – pełne minuty zakresu.
 # Zegar zamrożony jak w danych testowych (tests/chat/tooldata.py): środa 2.12.2026 10:17:30 Europe/Warsaw. Na produkcji (k8)
 # harness bierze „teraz” z zegara i liczy referencję w tej samej chwili.
@@ -27,7 +29,7 @@ questions:
       params: {devices: [sim_pasteryzator], from: "@period.from", to: "@period.to"}
       pairs: [[summary.energy_kwh, energy_kwh], [summary.cost_zl, cost_zl]]
       shown: [[summary.energy_kwh, kwh], [summary.cost_zl, zl]]
-      must_contain: ["kWh", "zł", "(SYMULACJA)", "od 1.12.2026 00:00 do 2.12.2026 00:00"]
+      must_contain: ["kWh", "zł", "(SYMULACJA)", "od {@period.from|dt} do {@period.to|dt}"]   # test: od 1.12.2026 00:00 do 2.12…
 
   - id: Q02
     question: "Ile kosztowała energia wszystkich maszyn w listopadzie?"
@@ -89,7 +91,8 @@ questions:
       ref: ranking_by_device
       params: {devices: [finder_7m24_1, sim_chlodnia, sim_mieszalnik, sim_pakowaczka, sim_pasteryzator],
                from: "@minutes.from", to: "@minutes.to"}
-      must_contain: ["zł"]
+      # koszt jest tylko, gdy ranking ma liczby (k8 produkcja: listopad bez biegu jałowego → „Brak danych do rankingu”)
+      must_contain: [{if: "@summary.total", op: "not_null", then: ["zł"], else: ["Brak danych do rankingu"]}]
 
   - id: Q06
     question: "Ile minut pakowaczka była wczoraj na biegu jałowym w czasie zmiany i ile to kosztowało?"
@@ -120,7 +123,7 @@ questions:
       pairs: [[summary.standby_kwh, standby_kwh], [summary.standby_zl, standby_zl], [summary.left_on_min, left_on_min],
               [summary.left_on_kwh, left_on_kwh]]
       shown: [[summary.standby_kwh, kwh], [summary.left_on_kwh, kwh]]
-      must_contain: ["czuwanie", "zostawione", "od 28.11.2026 00:00 do 30.11.2026 00:00"]
+      must_contain: ["czuwanie", "zostawione", "od {@period.from|dt} do {@period.to|dt}"]     # test: od 28.11.2026 00:00 …
 
   - id: Q08
     question: "Jaki jest teraz stan wszystkich maszyn?"
@@ -146,7 +149,7 @@ questions:
       ref: run_start_stop
       params: {device: sim_pasteryzator, from: "@period.from", to: "@period.to"}
       pairs: [[summary.first_run_start, first_run_start], [summary.last_run_end, last_run_end], [summary.minutes.run, run_min]]
-      must_contain: ["pierwsza praca od 1.12.2026 06:00", "ostatnia praca do 1.12.2026 21:50"]
+      must_contain: ["pierwsza praca od {@summary.first_run_start|dt}", "ostatnia praca do {@summary.last_run_end|dt}"]
 
   - id: Q10
     question: "Jakie alarmy są teraz otwarte?"
@@ -186,7 +189,7 @@ questions:
       params: {device: sim_pump_p101}
       pairs: [[summary.level, level], [summary.vibration_mm_s, vibration]]
       shown: [[summary.vibration_mm_s, mm_s]]
-      must_contain: ["poziom oceny – ostrzeżenie", "temperatura łożyska"]
+      must_contain: ["poziom oceny – {@summary.level|level}", "temperatura łożyska"]   # test: ostrzeżenie; k8 produkcja: alarm
 
   - id: Q13
     question: "Za ile dni drgania pompy przekroczą próg alarmowy?"
@@ -200,7 +203,9 @@ questions:
       params: {device: sim_pump_p101}
       pairs: [[summary.trend.days_to_target, days_to_target]]
       shown: [[summary.trend.days_to_target, days]]
-      must_contain: ["Szacowana liczba dni (kalendarzowych) do przekroczenia progu", "przedział otwarty z góry", "czyli ok."]
+      must_contain: ["Szacowana liczba dni (kalendarzowych) do przekroczenia progu", "czyli ok.",
+                     {if: "@summary.trend.days_upper", op: "null", then: ["przedział otwarty z góry"],
+                      else: ["od {@summary.trend.days_lower|num1} do {@summary.trend.days_upper|num1}"]}]
 
   - id: Q14
     question: "Jaka była wczoraj najwyższa temperatura łożyska pompy?"
@@ -330,7 +335,7 @@ reserve:
       ref: energy_device_period
       params: {devices: [sim_pasteryzator], from: "@period.from", to: "@period.to"}
       pairs: [[summary.energy_kwh, energy_kwh]]
-      must_contain: ["od 30.11.2026 00:00 do 1.12.2026 00:00"]
+      must_contain: ["od {@period.from|dt} do {@period.to|dt}"]          # test: od 30.11.2026 00:00 do 1.12.2026 00:00
 
   - id: R4
     question: "Ile kosztowała energia chłodni w strefie szczytowej w zeszłym miesiącu?"

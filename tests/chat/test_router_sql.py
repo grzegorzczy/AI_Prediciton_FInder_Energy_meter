@@ -178,6 +178,77 @@ def test_ranking_with_one_device_goes_to_sql(cfg, run):
     assert out.log[-1].tool_args["routed_from"] == "ranking" and out.log[-1].tool_args["device"] == "sim_pakowaczka"
 
 
+# --- E6 po powrocie: ranking dni / godzin jednego urządzenia → ścieżka SQL, cokolwiek wybrał model (Q18) ------------------------
+
+Q18 = "Które 3 dni listopada miały najwyższy koszt energii pakowaczki?"
+NOV = {"kind": "month", "date": "2026-11"}
+
+
+@pytest.mark.parametrize("picked", [
+    {"tool": "energy_summary", "args": {"device": "sim_pakowaczka", "group_by": "day", "period": NOV}},      # Z8: wybór modelu
+    {"tool": "energy_summary", "args": {"device": "all", "period": NOV}},
+    {"tool": "csv_report", "args": {"report": "energy_daily", "device": "sim_pakowaczka", "period": NOV}},
+    {"tool": "energy_summary", "args": {"device": "sim_pakowaczka", "period": {"kind": "no_such_kind"}}},     # błędne wywołanie
+])
+def test_time_ranking_of_one_device_goes_to_sql_whatever_tool_the_model_picked(cfg, run, picked):
+    run(RESULT)
+    r, fake, tools = make(cfg, {Q18: picked}, {Q18: GOOD})
+    out, _ = ask(r, Q18)
+    assert out.status == "ok" and out.call == SQL_CALL and not tools.calls
+    assert [c["kind"] for c in fake.calls] == ["choose_tool", "write_sql"]          # bez ponownej próby wyboru narzędzia
+    assert out.log[-1].tool_args["routed_from"] == "time_ranking" and out.log[-1].tool_args["device"] == "sim_pakowaczka"
+    assert out.answer.confidence == "średnia"
+
+
+def test_time_ranking_keeps_the_model_choice_of_sql_without_a_routing_note(cfg, run):
+    run(RESULT)
+    r, fake, _ = make(cfg, {Q18: SQL_CALL}, {Q18: GOOD})
+    out, _ = ask(r, Q18)
+    assert out.status == "ok" and "routed_from" not in out.log[-1].tool_args
+
+
+@pytest.mark.parametrize("q, picked", [
+    # wszystkie urządzenia albo żadne nazwane – reguła dotyczy jednego urządzenia
+    ("Które 3 dni listopada miały najwyższy koszt energii wszystkich maszyn?",
+     {"tool": "energy_summary", "args": {"device": "all", "group_by": "day", "period": NOV}}),
+    ("Które 3 dni listopada miały najwyższy koszt energii?",
+     {"tool": "energy_summary", "args": {"device": "all", "group_by": "day", "period": NOV}}),
+    # dwa urządzenia → dopytanie przez kod, nie SQL
+    ("Które 3 dni listopada miały najwyższy koszt energii pakowaczki i chłodni?",
+     {"tool": "energy_summary", "args": {"device": "sim_pakowaczka", "group_by": "day", "period": NOV}}),
+    # nie ranking dni: zwykłe pytanie o jedno urządzenie, chwila maksimum
+    ("Ile energii zużyła pakowaczka w listopadzie, dzień po dniu?",
+     {"tool": "energy_summary", "args": {"device": "sim_pakowaczka", "group_by": "day", "period": NOV}}),
+    ("O której godzinie wczoraj moc pakowaczki była najwyższa?",
+     {"tool": "measurement_stats", "args": {"device": "sim_pakowaczka", "metric": "active_power", "agg": "max",
+                                            "period": {"kind": "yesterday"}}}),
+])
+def test_questions_outside_the_time_ranking_rule_stay_out_of_sql(cfg, run, q, picked):
+    r, fake, _ = make(cfg, {q: picked}, {})
+    ask(r, q)
+    assert "write_sql" not in [c["kind"] for c in fake.calls]
+
+
+def test_time_ranking_without_sql_path_keeps_the_model_choice(cfg):
+    """Review 11.12: gdy ścieżka SQL jest wyłączona, reguła nie odbiera odpowiedzi narzędzia (tabela dobowa)."""
+    picked = {"tool": "energy_summary", "args": {"device": "sim_pakowaczka", "group_by": "day", "period": NOV}}
+    fake, tools = FakeProvider({Q18: picked}, {}), Tools()
+    r = router.Router(cfg, fake, tools)
+    out, _ = ask(r, Q18)
+    assert out.status == "ok" and tools.calls and tools.calls[0]["tool"] == "energy_summary"
+    assert [c["kind"] for c in fake.calls] == ["choose_tool"]
+
+
+@pytest.mark.parametrize("picked", [
+    {"tool": "clarify", "args": {"question": "O który okres chodzi?", "options": ["listopad", "grudzień"]}},
+    {"tool": "out_of_scope", "args": {"reason": "off_topic"}},
+])
+def test_time_ranking_does_not_override_clarify_or_refusal(cfg, run, picked):
+    r, fake, _ = make(cfg, {Q18: picked}, {})
+    out, _ = ask(r, Q18)
+    assert out.status in ("clarify", "refused") and "write_sql" not in [c["kind"] for c in fake.calls]
+
+
 @pytest.mark.parametrize("device", ["all", None, "nie_ma_takiego"])
 def test_ranking_without_one_known_device_stays_out_of_sql(cfg, run, device):
     q = "Które maszyny kosztowały najwięcej w listopadzie?"

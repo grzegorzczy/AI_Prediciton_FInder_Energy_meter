@@ -12,7 +12,11 @@ app.py tłumaczy tylko HTTP na wywołania tej klasy – logikę da się sprawdzi
 * Rozgrzewanie (review k4b pkt 3, pomiar 7.12): przy starcie jedno pytanie z pełnym prefiksem do modelu lokalnego; do końca
   okno nie przyjmuje pytań i pokazuje render.WARMING_UP. Gdy model nie odpowiada przez WARM_DEADLINE_S – stan „niedostępny”,
   pytania wolno zadawać (odpowiedzi bez modelu: polecenia, katalog odpowiedzi; reszta – komunikat błędu modelu), rozgrzewanie
-  ponawiane w tle.
+  ponawiane w tle. Drugi etap (lista „E6 k8 – po powrocie” (2), warm_up_sql): po „gotowy” – w tym samym wątku tła, już bez
+  blokowania okna – jedno pytanie ścieżką SQL (prompt SQL = prefiks routera + reguły + opis widoków), żeby pierwsze prawdziwe
+  pytanie SQL nie liczyło całego promptu od zera (k8: 255 s wobec 187 s w Z8). Czeka na opis widoków (start_sql_path), idzie
+  przez LocalModelQueue (pytanie z okna w tym czasie czeka z etapem „Kończę poprzednie liczenie…”), wynik odrzuca – bez bazy
+  i bez chat_log. Błąd tego etapu tylko w logu usługi: pierwsze pytanie SQL potrwa wtedy dłużej.
 * chat_log: każdy wpis z Outcome.log zapisuje `log_writer` (rola app_chat_log). Każde pytanie ma wiersz – także przerwane
   w kolejce i zakończone wyjątkiem (wpis minimalny: status error, powód). Błąd zapisu nie psuje odpowiedzi – trafia do logu
   usługi.
@@ -45,6 +49,9 @@ SESSION_IDLE_S = 3600                # sesja bez pytań przez godzinę znika z p
 MAX_SESSIONS = 200                   # sesji w pamięci najwyżej tyle; nowa wypiera najdawniej używaną wolną (review k6 U6)
 WARM_RETRY_S = 30.0
 WARM_DEADLINE_S = 600.0              # 10 min bez odpowiedzi modelu → „niedostępny” (zimny start 87–204 s – pomiar i Z6)
+SQL_WARM_WAIT_S = 600.0              # najdłużej tyle czekamy na opis widoków chat_* (baza po restarcie) przed rozgrzaniem SQL
+SQL_WARM_POLL_S = 5.0
+SQL_WARM_QUESTION = "Które 3 dni miały najwyższy koszt energii?"   # treść bez znaczenia – liczy się wspólny początek promptu
 DATA_AGE_CACHE_S = 30.0
 PREVIEW_TTL_S = 300.0                # podgląd chmury ważny 5 min – potem „Wyślij” wymaga nowego podglądu (U5)
 MAX_PREVIEWS = 5                     # podglądów na sesję w pamięci (najstarszy wypada)
@@ -106,12 +113,17 @@ class Job:
 
 
 class WarmUp:
-    """Stan modelu lokalnego: warming → ready (albo unavailable po WARM_DEADLINE_S; ponawianie w tle)."""
+    """Stan modelu lokalnego: warming → ready (albo unavailable po WARM_DEADLINE_S; ponawianie w tle). `then(stop)` – drugi
+    etap po „ready” (rozgrzanie promptu SQL), w tym samym wątku; stan okna już „ready”. `sql_state`: none / waiting / done /
+    failed / skipped – tylko do logu i testów."""
 
-    def __init__(self, fn: Callable[[], None] | None, *, clock: Callable[[], float] = time.monotonic,
-                 retry_s: float = WARM_RETRY_S, deadline_s: float = WARM_DEADLINE_S):
+    def __init__(self, fn: Callable[[], None] | None, *, then: Callable[[threading.Event], None] | None = None,
+                 clock: Callable[[], float] = time.monotonic, retry_s: float = WARM_RETRY_S,
+                 deadline_s: float = WARM_DEADLINE_S):
         self._fn, self._clock, self._retry, self._deadline = fn, clock, retry_s, deadline_s
+        self._then = then if fn is not None else None
         self.state = "ready" if fn is None else "warming"
+        self.sql_state = "none" if self._then is None else "waiting"
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -137,7 +149,22 @@ class WarmUp:
                 continue
             self.state = "ready"
             log.info("model gotowy (rozgrzewanie zakończone po %.0f s)", self._clock() - t0)
+            self._run_then()
             return
+
+    def _run_then(self) -> None:
+        if self._then is None or self._stop.is_set():
+            return
+        t1 = self._clock()
+        try:
+            done = self._then(self._stop)
+        except Exception as exc:                      # noqa: BLE001 – tylko log: pierwsze pytanie SQL potrwa dłużej
+            self.sql_state = "failed"
+            log.warning("rozgrzewanie promptu SQL nieudane (pierwsze pytanie SQL potrwa dłużej): %s", exc)
+            return
+        self.sql_state = "done" if done is not False else "skipped"
+        if done is not False:
+            log.info("prompt SQL rozgrzany po %.0f s", self._clock() - t1)
 
 
 class LocalModelQueue:
@@ -183,6 +210,7 @@ class CloudSide:
         from .llm.cloud_choice import CloudChoice
 
         self.cfg, self.book, self._make, self._choice_cls = cfg, book, make, CloudChoice
+        self.should_stop: Callable[[], bool] | None = None   # ChatService._job_cancelled – „Przerwij” bieżącego pytania
         self._expect = threading.local()              # skróty z podglądu dla pytania liczonego w tym wątku (U5)
 
     @contextmanager
@@ -208,7 +236,7 @@ class CloudSide:
 
             return self._make(model, before, check)
 
-        return self._choice_cls(self.cfg.cloud, self.book, make, choice, self.cfg.timezone)
+        return self._choice_cls(self.cfg.cloud, self.book, make, choice, self.cfg.timezone, should_stop=self.should_stop)
 
     def choices(self) -> list[dict]:
         return [{"id": cid, "label": label} for cid, label in cloud_choices(self.cfg.cloud)]
@@ -240,18 +268,22 @@ class ChatService:
                  log_writer: Callable[[ChatLogEntry], None] | None = None, cloud: CloudSide | None = None,
                  data_age: Callable[[datetime], datetime | None] | None = None, warm_up: Callable[[], None] | None = None,
                  now: Callable[[], datetime] | None = None, clock: Callable[[], float] = time.monotonic,
-                 run_inline: bool = False, max_running: int = MAX_RUNNING_JOBS):
+                 run_inline: bool = False, max_running: int = MAX_RUNNING_JOBS, warm_up_sql: bool = False,
+                 sql_warm_wait_s: float = SQL_WARM_WAIT_S, sql_warm_poll_s: float = SQL_WARM_POLL_S):
         self.cfg = cfg
         self.router = router
         self.grafana_url = grafana_url
         self.csv = csv_store
         self.cloud = cloud
+        if cloud is not None:
+            cloud.should_stop = self._job_cancelled    # „Przerwij” zatrzymuje przejście na następny model (review nocny W1)
         self._log_writer = log_writer
         self._data_age = data_age
         self._now = now or (lambda: datetime.now(cfg.timezone))
         self._clock = clock
         self._inline = run_inline                     # testy: zadanie liczone od razu w wątku żądania
-        self.warm = WarmUp(warm_up)
+        self._sql_warm_wait, self._sql_warm_poll = sql_warm_wait_s, sql_warm_poll_s
+        self.warm = WarmUp(warm_up, then=self._warm_sql if warm_up_sql else None)
         self._sessions: dict[str, Session] = {}
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
@@ -278,6 +310,23 @@ class ChatService:
 
     def stop(self) -> None:
         self.warm.stop()
+
+    def _warm_sql(self, stop: threading.Event) -> bool:
+        """Drugi etap rozgrzewania: czeka na opis widoków (router.sql), potem jedno write_sql modelu lokalnego przez kolejkę
+        modelu; odpowiedź odrzucona (bez walidatora, bazy i chat_log). False = pominięte (brak ścieżki SQL albo stop)."""
+        from . import sqlpath
+
+        t0 = self._clock()
+        while self.router.sql is None:
+            if self._clock() - t0 > self._sql_warm_wait:
+                log.warning("rozgrzewanie promptu SQL pominięte: opis widoków chat_* niegotowy po %.0f s", self._sql_warm_wait)
+                return False
+            if stop.wait(self._sql_warm_poll):
+                return False
+        if stop.is_set():
+            return False
+        self.router.local.write_sql(SQL_WARM_QUESTION, sqlpath.sql_part(self.router.sql.views.text), self._now())
+        return True
 
     # --- stan okna ------------------------------------------------------------------------------------------------------------
 
@@ -570,7 +619,8 @@ class ChatService:
             try:
                 self._log_writer(e)
             except Exception as exc:                  # noqa: BLE001 – odpowiedź pokazujemy mimo błędu dziennika
-                log.error("chat_log: zapis nieudany (%s: %s)", type(exc).__name__, exc)
+                # bez komunikatu wyjątku: błąd CHECK bazy cytuje cały wiersz (pytanie, cloud_payload) – log kontenera bez treści
+                log.error("chat_log: zapis nieudany (%s, SQLSTATE %s)", type(exc).__name__, getattr(exc, "sqlstate", None))
 
     # --- karta odpowiedzi -----------------------------------------------------------------------------------------------------
 

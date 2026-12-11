@@ -34,8 +34,8 @@ class ProviderError(Exception):
         super().__init__(message)
         self.cloud_payload = cloud_payload
         self.model = model
-        # tryb „Automatycznie” (decyzja 7.12): wcześniejsze próby tego samego kroku zakończone 429 – każda poszła do chmury,
-        # więc każda trafia do chat_log osobnym wpisem (zasada 5); chatlog.attempt_entries
+        # tryb „Automatycznie” (decyzja 7.12): wcześniejsze próby tego samego kroku (429, 503, brak odpowiedzi) – każda
+        # poszła do chmury, więc każda trafia do chat_log osobnym wpisem (zasada 5); chatlog.attempt_entries
         self.earlier_attempts: tuple["FailedAttempt", ...] = ()
 
 
@@ -53,6 +53,18 @@ class QuotaExceeded(ProviderError):
         super().__init__(message, cloud_payload=cloud_payload, model=model)
         self.kind = kind
         self.retry_after_s = retry_after_s
+
+
+class CloudBusy(ProviderError):
+    """Model w chmurze nie odpowiedział z przyczyn po stronie serwera, a żądanie już wyszło (cloud_payload ustawiony):
+    HTTP 5xx (`reason`: kod, np. "503"), brak odpowiedzi w limicie czasu klienta ("timeout") albo połączenie zerwane po wysłaniu
+    ("dropped"). Tryb „Automatycznie” wysyła wtedy to samo pytanie do następnego modelu z listy (lista „E6 k8 – po powrocie” (3),
+    decyzja 10.12 z review nocy); limitu modelu to nie zmienia (to nie 429). Błąd naszego żądania albo klucza (400, 401, 403,
+    404) i brak połączenia przed wysłaniem (sieć) to zwykły ProviderError – inny model tego nie naprawi."""
+
+    def __init__(self, message: str, *, cloud_payload: dict | None = None, model: str | None = None, reason: str = "503"):
+        super().__init__(message, cloud_payload=cloud_payload, model=model)
+        self.reason = reason
 
 
 class ProviderNotAvailable(ProviderError):
@@ -75,7 +87,7 @@ class Exchange:
 
 @dataclass(frozen=True)
 class FailedAttempt:
-    """Próba wysłania do modelu w chmurze zakończona błędem (np. 429), po której tryb „Automatycznie” spróbował następnego
+    """Próba wysłania do modelu w chmurze zakończona błędem (429, 503, brak odpowiedzi), po której tryb „Automatycznie” spróbował następnego
     modelu. Do chat_log jako osobny wpis ze statusem error (zasada 5: każde użycie chmury)."""
     model: str
     error: str

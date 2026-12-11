@@ -6,8 +6,9 @@ hasła z .env podaje Compose – nikt ich nie wypisuje). Tylko odczyt danych:
   * zapytania referencyjne (c) – app_reader (SELECT),
   * jedyny zapis – wpisy chat_log rolą app_chat_log, jak w usłudze (app_version e6-k8-harness; U4: liczba wierszy przed / po).
 Model: Ollama produkcji (config llm, http://ollama:11434) – ten sam model i kolejka co usługa chat. Każde pytanie w nowej rozmowie.
-Frazy (d) z datą (np. „od 1.12.2026 00:00 do 2.12.2026 00:00”) są zapisane pod zegar danych testowych (2.12.2026) – na produkcji
-(„teraz” z zegara) nie mogą się zgadzać, więc je pomijamy i wypisujemy jawnie; okres sprawdzają (b) i (c) (9.12, przebieg k8).
+Frazy (d) z datą i zależne od danych są od 10.12 szablonami / warunkami liczonymi z wyniku (lista „E6 k8 – po powrocie” (6),
+chat_harness.expand_phrases). drop_date_phrases zostaje jako bezpiecznik: fraza z datą zapisaną na sztywno (pod zegar testowy
+2.12.2026) byłaby pominięta i wypisana jawnie – test pilnuje, że takich nie ma.
 """
 from __future__ import annotations
 

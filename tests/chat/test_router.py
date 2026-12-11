@@ -529,3 +529,83 @@ def test_open_events_have_one_canonical_call(cfg):
         assert out.log[-1].tool_args == {"open_only": True}
     assert calls[0] == calls[1] == calls[2] and answers[0] == answers[1] == answers[2]
     assert calls[0]["args"]["device"] is None and calls[0]["args"]["period"] is None
+
+
+# --- decyzja 11.12 (odp. 3): okresy roku -----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("q, labels", [
+    ("Ile energii zużył pasteryzator przez cały rok?", ["w tym roku (od 1 stycznia)", "w zeszłym roku", "ostatnie 365 dni"]),
+    ("Ile kosztuje pasteryzator w skali roku?", ["w tym roku (od 1 stycznia)", "ostatnie 365 dni"])])
+def test_whole_year_and_per_year_are_asked_with_buttons(cfg, q, labels):
+    # model zgadł „ten rok” – kod i tak dopytuje; przycisk wykonuje wywołanie bez modelu
+    r, fake, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                       "period": {"kind": "this_year"}}}})
+    out, thread = ask(r, q)
+    assert out.status == "clarify" and [c.label for c in out.choices] == labels and not tools.calls
+    assert out.choices[-1].call["args"]["period"] == {"kind": "last_n_days", "n": 365}
+    assert_log_ok(out)
+    done = r.choose(out.choices[-1], q, thread, NOW, session_id="s1")
+    assert done.status == "ok" and tools.calls[-1]["args"]["period"] == {"kind": "last_n_days", "n": 365}
+    assert len(fake.calls) == 1
+
+
+def test_last_year_rolling_overrides_the_model_period(cfg):
+    q = "Ile energii zużył pasteryzator w ostatnim roku?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "last_year"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[-1]["args"]["period"] == {"kind": "last_n_days", "n": 365}
+
+
+def test_whole_year_without_device_asks_device_then_year(cfg):
+    q = "Ile energii zużyto przez cały rok?"
+    r, fake, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"period": {"kind": "this_year"}}}})
+    out, thread = ask(r, q)
+    assert out.status == "clarify" and out.choices[-1].label == "Wszystkie urządzenia"
+    assert all("period" not in c.call["args"] for c in out.choices)
+    nxt = r.choose(out.choices[0], q, thread, NOW, session_id="s1")
+    assert nxt.status == "clarify" and [c.label for c in nxt.choices][0] == "w tym roku (od 1 stycznia)" and not tools.calls
+    done = r.choose(nxt.choices[1], q, thread, NOW, session_id="s1")
+    assert done.status == "ok" and tools.calls[-1]["args"]["period"] == {"kind": "last_year"} and len(fake.calls) == 1
+
+
+def test_year_buttons_only_for_tools_that_can_count_a_year(cfg):
+    q = "Ile pasteryzator pracował na biegu jałowym przez cały rok?"
+    r, _, tools = make(cfg, {q: {"tool": "idle_off_hours", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "this_month"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls                                      # limit 92 dni – bez przycisków roku
+
+
+def test_whole_named_year_is_not_asked(cfg):
+    q = "Ile energii zużył pasteryzator w całym 2026 roku?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "this_year"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[-1]["args"]["period"] in ({"kind": "this_year"}, {"kind": "year", "date": "2026"})
+
+
+# --- test Gemini 11.12: „wszystkie maszyny”, a model bez urządzenia albo z jednym zgadniętym ----------------------------------------
+
+@pytest.mark.parametrize("device", [None, "finder_7m24_1"])
+def test_collective_question_without_device_from_model_means_all(cfg, device):
+    q = "Ile energii zużyły wczoraj wszystkie maszyny i ile to kosztowało?"
+    args = {"period": {"kind": "yesterday"}, **({"device": device} if device else {})}
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": args}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[0]["args"]["device"] == "all"
+    assert_log_ok(out)
+
+
+@pytest.mark.parametrize("q", ["Ile kosztowała energia wczoraj?", "Jakie było zużycie maszyny wczoraj?"])
+def test_no_collective_word_still_asks_for_device(cfg, q):
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and not tools.calls
+
+
+def test_collective_word_with_named_device_keeps_the_device(cfg):
+    q = "W sumie ile zużył pasteryzator wczoraj?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and not tools.calls and out.choices[0].label == "Pasteryzator"   # nie „wszystkie”

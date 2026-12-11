@@ -118,6 +118,46 @@ def test_basic_auth_required_everywhere_except_health(build):
     assert page.status_code == 200 and page.headers["content-type"].startswith("text/html") and "Czat AI" in page.text
 
 
+def test_unauthorized_browser_page_links_to_chat_in_a_new_window(build, cfg):
+    """Lista „po powrocie” (1): w ramce Grafany okno logowania się nie pokazuje – zamiast surowego JSON krótka strona
+    z linkiem do web.chat_url w osobnym oknie. Wywołania API (fetch z app.js, POST) dalej dostają JSON."""
+    import base64
+    import hashlib
+    import re
+
+    b = build({})
+    anon = TestClient(b.client.app)
+    page = anon.get("/", headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+    assert page.status_code == 401 and page.headers["WWW-Authenticate"].startswith("Basic realm=")
+    assert page.headers["content-type"].startswith("text/html")
+    text = page.text
+    assert "Zaloguj się w osobnym oknie" in text and '{"detail"' not in text
+    href = cfg.web["chat_url"].rstrip("/") + "/"
+    assert f'href="{href}" target="_blank" rel="noopener noreferrer"' in text
+    assert "<script" not in text.lower() and "javascript:" not in text.lower()
+    assert re.findall(r'href="([^"]+)"', text) == [href]                          # jedyny link – adres z configu
+    policy = dict(d.strip().split(" ", 1) for d in page.headers["Content-Security-Policy"].split(";"))
+    assert policy["frame-ancestors"] == GRAFANA and policy["default-src"] == "'self'" and policy["script-src"] == "'self'"
+    style = re.search(r"<style>(.*?)</style>", text, re.S).group(1)
+    digest = base64.b64encode(hashlib.sha256(style.encode("utf-8")).digest()).decode("ascii")
+    assert policy["style-src"] == f"'self' 'sha256-{digest}'"                     # tylko ten jeden styl, bez 'unsafe-inline'
+    assert page.headers["Cache-Control"] == "no-store" and page.headers["X-Content-Type-Options"] == "nosniff"
+    # zła para logowania z przeglądarki – ta sama strona
+    assert "Zaloguj się w osobnym oknie" in anon.get("/", headers={"Accept": "text/html", **basic(password="zle")}).text
+    # API: JSON jak dotąd (fetch wysyła Accept */* albo application/json; POST nigdy nie dostaje strony)
+    for r in (anon.get("/api/status"), anon.get("/api/status", headers={"Accept": "application/json"}),
+              anon.post("/api/ask", json={"session_id": SID, "question": Q01}, headers={"Accept": "text/html"})):
+        assert r.status_code == 401 and r.json() == {"detail": "Wymagane logowanie."}
+        assert "sha256" not in r.headers["Content-Security-Policy"]
+    # adres czatu z profilu (aip-test) – link prowadzi tam, nie do produkcji
+    other = TestClient(chat_app.create_app(b.service, auth=(USER, PASSWORD), grafana_url=GRAFANA,
+                                           chat_url="http://jumo-ipc:18080"))
+    assert 'href="http://jumo-ipc:18080/"' in other.get("/", headers={"Accept": "text/html"}).text
+    # zalogowany – zwykła strona czatu
+    ok = b.client.get("/", headers={"Accept": "text/html"})
+    assert ok.status_code == 200 and "Zaloguj się w osobnym oknie" not in ok.text
+
+
 def test_csp_allows_framing_only_by_grafana_and_nothing_external(build):
     b = build({})
     for r in (b.client.get("/"), b.client.get("/api/status"), TestClient(b.client.app).get("/"),
@@ -273,8 +313,8 @@ def test_long_table_has_full_table_csv(build, cfg):
     lines = body.lstrip("﻿").rstrip("\r\n").split("\r\n")
     # W3: surowe wiersze wyniku – data dd.mm.rrrr, liczba z przecinkiem bez jednostki i bez separatora tysięcy, jednostka w nagłówku
     assert lines[0] == "Doba;Typ dnia;Energia [kWh];Koszt [zł];Pokrycie (0–1);Pełny okres;Stawki tymczasowe"
-    assert lines[1] == "01.11.2026;workday;1234,5;6,25;1;nie;nie"
-    assert lines[2] == "02.11.2026;workday;12;7;1;tak;nie"
+    assert lines[1] == "01.11.2026;dzień roboczy;1234,5;6,25;1;nie;nie"           # słownik po polsku (po powrocie)
+    assert lines[2] == "02.11.2026;dzień roboczy;12;7;1;tak;nie"
     assert len(lines) == 1 + 25 and " " not in body and "kWh;" not in body.split("\r\n", 1)[1]
 
 
@@ -505,6 +545,61 @@ def test_u5_cloud_send_only_with_preview_matching_the_payload(cfg, tmp_path):
     assert len(k.stub.bodies) == 1
 
 
+@pytest.mark.parametrize("first, second, texts", [
+    ("503", "timeout", ("HTTP 503", "nie odpowiedział")),
+    ("500", "dropped", ("HTTP 500", "zerwane po wysłaniu")),                     # decyzja 10.12 (review nocy)
+    ("504", "503", ("HTTP 504", "HTTP 503")),
+])
+def test_auto_after_server_errors_sends_the_previewed_payload_of_the_next_model(cfg, tmp_path, first, second, texts):
+    """Lista „po powrocie” (3) przez okno: po błędzie serwera pierwszego i drugiego modelu pytanie idzie do trzeciego.
+    Każda wysłana treść = treść z podglądu dla tego modelu (U5), każda próba ma własny wiersz chat_log (zasada 5)."""
+    import http.client
+    import io
+    import urllib.error
+
+    def fail(kind, request):
+        if kind == "timeout":
+            raise TimeoutError("timed out")
+        if kind == "dropped":
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+        raise urllib.error.HTTPError(request.full_url, int(kind), "Server Error", {}, io.BytesIO(b""))
+
+    k = cloud_window(cfg, tmp_path, {Q01: CALL_Q01})
+    assert len(k.models) >= 3
+    real = k.stub
+    seen: list[str] = []
+
+    def opener(request, timeout):
+        model = request.full_url.split("/models/")[1].split(":")[0]
+        seen.append(model)
+        if model in k.models[:2]:
+            real.bodies.append(json.loads(request.data))
+            fail(first if model == k.models[0] else second, request)
+        return real(request, timeout)
+
+    from chat.llm.cloud import GeminiProvider
+    from chat import prompt as prompt_mod
+    c = k.service.cfg
+    k.side._make = lambda mid, before, check: GeminiProvider(
+        c.cloud, prompt_mod.router_prefix(c), model=mid, env={c.cloud["api_key_env"]: "test-key"},
+        base_url="http://127.0.0.1:9/v1beta", opener=opener, before_send=before, check_payload=check)
+    p = k.client.post("/api/cloud/preview", json={"session_id": SID, "question": Q01}).json()
+    shown = k.service._sessions[SID].previews[p["preview_id"]].hashes               # skróty zapisane przy podglądzie
+    r = k.client.post("/api/ask", json={"session_id": SID, "question": Q01, "use_cloud": True, "preview_id": p["preview_id"]})
+    assert r.status_code == 202
+    card = k.client.get(f"/api/jobs/{r.json()['job_id']}", params={"session_id": SID}).json()["card"]
+    assert card["status"] == "ok" and seen == k.models[:3]
+    from chat.llm.cloud import payload_digest
+    assert [payload_digest(b) for b in real.bodies] == [shown[m] for m in k.models[:3]]   # każda treść – z podglądu
+    rows = [e for e in k.log if e.cloud_payload is not None]
+    assert [(e.model, e.status) for e in rows] == [(k.models[0], "error"), (k.models[1], "error"), (k.models[2], "ok")]
+    assert texts[0] in rows[0].error and texts[1] in rows[1].error
+    for e in k.log:
+        chatlog.check(e)
+    for m in k.models[:2]:                                                       # policzone, ale nie zablokowane (to nie 429)
+        assert k.book.status(m).state == "available" and k.book.status(m).used_today == 1
+
+
 def test_u5_manual_model_preview_binds_that_model(cfg, tmp_path):
     k = cloud_window(cfg, tmp_path, {Q01: CALL_Q01})
     p = k.client.post("/api/cloud/preview", json={"session_id": SID, "question": Q01, "cloud_choice": k.models[1]}).json()
@@ -650,6 +745,91 @@ def test_warming_refuses_questions_with_the_render_text(build):
         b.service.warm._thread.join(5)
         assert calls == [1] and live.get("/api/status").json()["model"]["state"] == "ready"
         assert live.post("/api/ask", json={"session_id": SID, "question": Q01}).status_code == 202
+
+
+def _sql_warm_service(cfg, tmp_path, *, sql, sql_script, warm_up=lambda: None, **kw):
+    fake = FakeProvider({}, sql_script)
+    r = router.Router(cfg, fake, Tools(None), sql=sql)
+    log: list = []
+    svc = ChatService(cfg, r, grafana_url=GRAFANA, csv_store=CsvStore(tmp_path / "csv", cfg.limits["csv_valid_days"]),
+                      log_writer=log.append, now=lambda: NOW, warm_up=warm_up, warm_up_sql=True, **kw)
+    return svc, fake, log
+
+
+SQL_VIEWS = sqlpath.Views("View chat_energy_minute: Energia na minutę\n- local_day date: Doba", frozenset({"chat_energy_minute"}))
+
+
+def test_sql_prompt_warm_up_runs_after_ready_and_is_discarded(cfg, tmp_path):
+    """Lista „po powrocie” (2): po rozgrzaniu routera – w tle – jedno write_sql z pełnym promptem SQL (ta sama stała część co
+    prawdziwe pytanie: sqlpath.sql_part); stan „gotowy” (i /api/health) już po routerze, nie czeka na SQL; wynik odrzucony –
+    bez bazy i bez chat_log."""
+    gate, started = threading.Event(), threading.Event()
+
+    def sql_answer(question, schema, now):
+        started.set()
+        assert gate.wait(5)
+        return "SELECT 1"
+
+    svc, fake, log = _sql_warm_service(cfg, tmp_path, sql=sqlpath.SqlConfig(SQL_VIEWS, lambda: None), sql_script=sql_answer)
+    client = TestClient(chat_app.create_app(svc, auth=(USER, PASSWORD), grafana_url=GRAFANA), headers=basic())
+    with client as live:                                                               # lifespan: start rozgrzewania
+        assert started.wait(5)
+        assert svc.warm.state == "ready" and svc.warm.sql_state == "waiting"          # SQL jeszcze liczy – okno już gotowe
+        assert TestClient(live.app).get("/api/health").json() == {"status": "ok", "model": "ready"}
+        assert live.get("/api/status").json()["model"]["state"] == "ready"
+        gate.set()
+        svc.warm._thread.join(5)
+    assert svc.warm.sql_state == "done"
+    (call,) = [c for c in fake.calls if c["kind"] == "write_sql"]
+    assert call["question"] == service_mod.SQL_WARM_QUESTION and call["correction"] is None
+    assert call["schema_text"] == sqlpath.sql_part(SQL_VIEWS.text) and call["now"] == NOW
+    assert log == [] and not any(c["kind"] == "choose_tool" for c in fake.calls)    # router rozgrzewa warm_up, nie atrapa
+
+
+def test_sql_warm_up_waits_for_view_description_then_runs(cfg, tmp_path):
+    """Opis widoków chat_* przychodzi z bazy w tle (start_sql_path) – rozgrzewanie SQL czeka na niego."""
+    svc, fake, _ = _sql_warm_service(cfg, tmp_path, sql=None, sql_script={service_mod.SQL_WARM_QUESTION: "SELECT 1"},
+                                     sql_warm_poll_s=0.01)
+    svc.start()
+    try:
+        deadline = time.monotonic() + 5
+        while svc.warm.state != "ready" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        assert svc.warm.sql_state == "waiting" and not [c for c in fake.calls if c["kind"] == "write_sql"]
+        svc.router.sql = sqlpath.SqlConfig(SQL_VIEWS, lambda: None)
+        svc.warm._thread.join(5)
+    finally:
+        svc.stop()
+    assert svc.warm.sql_state == "done" and len([c for c in fake.calls if c["kind"] == "write_sql"]) == 1
+
+
+def test_sql_warm_up_skipped_without_views_and_failure_only_logged(cfg, tmp_path, caplog):
+    # brak opisu widoków przez cały czas oczekiwania → pominięte, model nie wołany
+    svc, fake, _ = _sql_warm_service(cfg, tmp_path, sql=None, sql_script={}, sql_warm_wait_s=0.05, sql_warm_poll_s=0.01)
+    svc.start()
+    svc.warm._thread.join(5)
+    assert svc.warm.state == "ready" and svc.warm.sql_state == "skipped" and fake.calls == []
+    # błąd modelu przy SQL → tylko log; okno dalej „gotowe”
+    svc2, _, log = _sql_warm_service(cfg, tmp_path, sql=sqlpath.SqlConfig(SQL_VIEWS, lambda: None),
+                                     sql_script={service_mod.SQL_WARM_QUESTION: ProviderError("Ollama nie odpowiada")})
+    with caplog.at_level("WARNING", logger="chat.service"):
+        svc2.start()
+        svc2.warm._thread.join(5)
+    assert svc2.warm.state == "ready" and svc2.warm.sql_state == "failed" and log == []
+    assert "rozgrzewanie promptu SQL nieudane" in caplog.text
+    # bez warm_up (atrapa na aip-test) – nic się nie rozgrzewa
+    svc3, fake3, _ = _sql_warm_service(cfg, tmp_path, sql=sqlpath.SqlConfig(SQL_VIEWS, lambda: None), sql_script={},
+                                       warm_up=None)
+    svc3.start()
+    assert svc3.warm.state == "ready" and svc3.warm.sql_state == "none" and svc3.warm._thread is None and fake3.calls == []
+
+
+def test_build_service_warms_sql_only_with_the_real_model():
+    """app.build_service: rozgrzewanie (router i SQL) tylko dla Ollamy – atrapa na aip-test bez rozgrzewania."""
+    src = (SRC / "app.py").read_text(encoding="utf-8")
+    assert "warm_up=warm," in src and "warm_up_sql=warm is not None" in src
+    assert 'if local.name == "ollama":' in src
 
 
 def test_status_header_plant_model_cloud_data_age_and_suggestions(build, cfg):
@@ -937,3 +1117,21 @@ def test_service_flow_makes_no_connection(build, egress):  # noqa: F811
     assert svc.job(SID, svc.choose(SID, choice).id)["state"] == "done"
     svc.new_conversation(SID)
     assert egress == []
+
+
+def test_chat_log_write_failure_logs_no_row_content(build, caplog):
+    """Log kontenera (po powrocie (4)): błąd zapisu chat_log bez komunikatu bazy – CHECK cytuje cały wiersz (pytanie, treść)."""
+    class CheckViolation(Exception):
+        sqlstate = "23514"
+
+    b = build({Q01: CALL_Q01})
+
+    def failing(entry):
+        raise CheckViolation(f"Failing row contains ({entry.question}, {entry.cloud_payload})")
+
+    b.service._log_writer = failing
+    caplog.set_level("DEBUG")
+    assert b.card(Q01)["status"] == "ok"
+    lines = [r.getMessage() for r in caplog.records if "chat_log" in r.getMessage()]
+    assert lines and all(line == "chat_log: zapis nieudany (CheckViolation, SQLSTATE 23514)" for line in lines)
+    assert Q01 not in caplog.text and "Failing row" not in caplog.text

@@ -211,3 +211,58 @@ def test_nonexistent_local_time_in_range_is_normalized_c1():
     prev = p({"kind": "range", "from": "2026-03-29T02:30", "to": "2026-03-29T05:00"})
     assert prev.start.astimezone(ZoneInfo("UTC")) < prev.end.astimezone(ZoneInfo("UTC"))
     assert prev.start.replace(tzinfo=None) < prev.end.replace(tzinfo=None)  # także na zegarze
+
+
+# --- rok (E6 po powrocie) ------------------------------------------------------------------------------------------------------
+
+YEAR_NOW = at(2026, 12, 11, 10)
+
+
+def test_year_periods_ranges():
+    ty = r({"kind": "this_year"}, YEAR_NOW)
+    same(ty.start, at(2026, 1, 1)); same(ty.end, YEAR_NOW)
+    ly = r({"kind": "last_year"}, YEAR_NOW)
+    same(ly.start, at(2025, 1, 1)); same(ly.end, at(2026, 1, 1))
+    assert ly.days == 365                                    # doba 23 h i 25 h znoszą się w roku
+    cur = r({"kind": "year", "date": "2026"}, YEAR_NOW)      # rok bieżący jako `year` kończy się na „teraz”
+    same(cur.start, ty.start); same(cur.end, ty.end)
+    y25 = r({"kind": "year", "date": "2025"}, YEAR_NOW)
+    same(y25.start, ly.start); same(y25.end, ly.end)
+    leap = r({"kind": "year", "date": "2024"}, YEAR_NOW)
+    assert leap.days == 366
+    jan = r({"kind": "last_year"}, at(2027, 1, 1, 0, 30))    # pół godziny po północy nowego roku
+    same(jan.start, at(2026, 1, 1)); same(jan.end, at(2027, 1, 1))
+
+
+def test_year_periods_fit_the_daily_limit_but_not_the_minute_limit():
+    for period in ({"kind": "this_year"}, {"kind": "last_year"}, {"kind": "year", "date": "2024"}):
+        check_length(r(period, at(2026, 12, 31, 23, 59)), 366, "danych dobowych")
+    with pytest.raises(PeriodTooLong):
+        check_length(r({"kind": "last_year"}, YEAR_NOW), 92, "danych minutowych")
+    check_length(r({"kind": "this_year"}, at(2026, 3, 1, 8)), 92, "danych minutowych")       # początek roku – mieści się
+
+
+@pytest.mark.parametrize("period, message", [
+    ({"kind": "year", "date": "2027"}, "przyszłości"),
+    ({"kind": "year", "date": "26"}, "niepoprawna"),
+    ({"kind": "year", "date": "2026-11"}, "niepoprawna"),
+    ({"kind": "year", "date": "1999"}, "zbyt odległa"),
+])
+def test_year_period_errors(period, message):
+    with pytest.raises(PeriodError, match=message):
+        r(period, YEAR_NOW)
+
+
+def test_compare_year_periods():
+    ty = {"kind": "this_year"}
+    prev = previous(ty, r(ty, YEAR_NOW), TZ)                  # do tego samego dnia i godziny rok wcześniej
+    same(prev.start, at(2025, 1, 1)); same(prev.end, at(2025, 12, 11, 10))
+    ly = {"kind": "last_year"}
+    prev = previous(ly, r(ly, YEAR_NOW), TZ)
+    same(prev.start, at(2024, 1, 1)); same(prev.end, at(2025, 1, 1))
+    y = {"kind": "year", "date": "2026"}
+    prev = previous(y, r(y, YEAR_NOW), TZ)
+    same(prev.start, at(2025, 1, 1)); same(prev.end, at(2025, 12, 11, 10))
+    leap_day = at(2028, 2, 29, 12)                           # 29 lutego → 28 lutego rok wcześniej
+    prev = previous(ty, r(ty, leap_day), TZ)
+    same(prev.end, at(2027, 2, 28, 12))

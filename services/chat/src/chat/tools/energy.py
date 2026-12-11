@@ -203,12 +203,46 @@ def _compute(ctx: ToolContext, ids: list[str], rng, group_by: str) -> dict:
     return part
 
 
+def _full_days_only(ctx: ToolContext, rng, group_by: str):
+    """Rok bieżący („w tym roku”, „w 2026”) kończy się na „teraz” i jest dłuższy niż limit danych minutowych: liczymy z danych
+    dobowych do ostatniej północy – bez bieżącej, niepełnej doby (limit 366 zamiast 92 dni). Zakres w odpowiedzi pokazuje
+    faktyczny koniec. Tak samo „ostatnie N dni” dłuższe niż limit minutowy („w ostatnim roku” = 365): N pełnych dób do
+    ostatniej północy (decyzja 11.12, odp. 3). `range` zostaje bez zmian – dopytanie o krótszy okres (D3).
+    Krótki rok bieżący (do 92 dni, także 1 stycznia) idzie ścieżką minutową do „teraz” – jak „dziś”."""
+    if (rng.kind not in ("this_year", "year", "last_n_days") or group_by not in ("none", "day", "state", "component")
+            or base.is_day_aligned(rng, ctx.tz) or rng.duration <= timedelta(days=ctx.limit("minute_data_days"), hours=1)):
+        return rng, False
+    s, e = rng.start.astimezone(ctx.tz), rng.end.astimezone(ctx.tz)
+    end = datetime.combine(e.date(), datetime.min.time(), tzinfo=ctx.tz)
+    if rng.kind == "last_n_days":
+        return base.periods.Range(datetime.combine(s.date(), datetime.min.time(), tzinfo=ctx.tz), end, rng.kind), True
+    if (s.hour, s.minute, s.second, s.microsecond) != (0, 0, 0, 0):
+        return rng, False
+    return base.periods.Range(rng.start, end, rng.kind), True
+
+
+DATA_DAYS_SQL = """
+SELECT min(local_day) AS first_day, count(DISTINCT local_day) AS days
+FROM energy_daily
+WHERE device_id = ANY(%(devices)s) AND local_day >= %(d0)s AND local_day < %(d1)s
+"""
+
+
+def _data_days(ctx: ToolContext, ids: list[str], rng) -> dict:
+    """Pokrycie długiego okresu danymi dobowymi: ile dób okresu ma wiersz w energy_daily i od kiedy (uwaga na karcie)."""
+    d0, d1 = rng.start.astimezone(ctx.tz).date(), rng.end.astimezone(ctx.tz).date()
+    row = ctx.one(DATA_DAYS_SQL, {"devices": ids, "d0": d0, "d1": d1}) or {}
+    first = row.get("first_day")
+    return {"first_day": first.isoformat() if first else None, "days": row.get("days") or 0, "expected": (d1 - d0).days}
+
+
 def energy_summary(ctx: ToolContext, args: dict) -> ToolResult:
     device, group_by, compare = args["device"], args["group_by"], args["compare"]
     ids, skipped = base.energy_devices(ctx, device)
     if not ids:
         return base.no_energy("energy_summary", args, ctx, device)
     rng = base.periods.resolve(args["period"], ctx.now, ctx.tz)
+    rng, full_days_only = _full_days_only(ctx, rng, group_by)
     result = ToolResult("energy_summary", args, period=base.period_info(rng, ctx.tz))
     if base.full_minutes(rng)[2] == 0:
         result.status = "empty_range"
@@ -226,9 +260,17 @@ def energy_summary(ctx: ToolContext, args: dict) -> ToolResult:
                    "skipped": skipped, "sources": base.sources(ctx, ids), "source_table": part["source_table"],
                    "computed_until": part["computed_until"] and part["computed_until"].astimezone(ctx.tz).isoformat(),
                    **base.day_types(ctx, rng)}
+    if full_days_only:
+        result.meta["full_days_only"] = True
+        result.meta["data_days"] = _data_days(ctx, ids, rng)
     result.rows = part["rows"]
     if compare == "previous":
-        prev = base.periods.previous(args["period"], rng, ctx.tz)
+        if full_days_only and rng.kind == "last_n_days":   # pełne doby: tyle samo dób kalendarzowych wcześniej (zmiana czasu)
+            d0, d1 = rng.start.astimezone(ctx.tz).date(), rng.end.astimezone(ctx.tz).date()
+            start = datetime.combine(d0 - (d1 - d0), datetime.min.time(), tzinfo=ctx.tz)
+            prev = base.periods.Range(start, rng.start, rng.kind)
+        else:
+            prev = base.periods.previous(args["period"], rng, ctx.tz)
         prev_part = _compute(ctx, ids, prev, "none")
         result.meta["previous"] = {"period": base.period_info(prev, ctx.tz), "summary": prev_part["summary"],
                                    "source_table": prev_part["source_table"]}

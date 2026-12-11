@@ -12,9 +12,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 
+from .. import labels
 from . import base
 from .base import ToolContext, ToolError, ToolResult
-from .energy import _compute
+from .energy import _compute, _full_days_only
 from .events import events as events_tool
 from .measurements import measurement_stats
 from .status import state_periods
@@ -78,6 +79,8 @@ def _energy(ctx: ToolContext, args: dict, hourly: bool) -> tuple[list[str], list
     if not ids:
         raise ToolError("urządzenie nie ma pomiaru energii")
     rng = base.periods.resolve(args["period"], ctx.now, ctx.tz)
+    if not hourly:
+        rng, _ = _full_days_only(ctx, rng, "day")        # rok bieżący: do ostatniej pełnej doby, jak T1 (zakres widać w odpowiedzi)
     out = []
     for d in ids:
         part = _compute(ctx, [d], rng, "hour" if hourly else "day")
@@ -97,7 +100,8 @@ def csv_report(ctx: ToolContext, args: dict) -> ToolResult:
         r = events_tool(ctx, {"device": args["device"], "period": args["period"], "open_only": False, "category": "all",
                               "min_severity": None})
         header = ["Otwarte", "Zamknięte", "Urządzenie", "Kategoria", "Rodzaj", "Poziom", "Komunikat"]
-        rows = [[e["opened_at"], e["closed_at"], e["device_id"], e["category"], e["kind"], e["severity"], e["message"]]
+        rows = [[e["opened_at"], e["closed_at"], e["device_id"], labels.value_text("category", e["category"]),
+                 labels.value_text("kind", e["kind"]), labels.value_text("severity", e["severity"]), e["message"]]
                 for e in r.rows]
         info = {"period": r.period, "sources": r.meta["sources"]}
     elif report == "state_periods":
@@ -105,7 +109,7 @@ def csv_report(ctx: ToolContext, args: dict) -> ToolResult:
             raise ToolError("raport stanów dla jednego urządzenia")
         r = state_periods(ctx, {"device": args["device"], "period": args["period"], "state": None})
         header = ["Stan", "Od", "Do", "Minuty"]
-        rows = [[x["state"], x["start"], x["end"], x["minutes"]] for x in r.rows]
+        rows = [[labels.value_text("state", x["state"]), x["start"], x["end"], x["minutes"]] for x in r.rows]
         info = {"period": r.period, "sources": r.meta.get("sources", [])}
     elif report == "measurement_hourly":
         if args["device"] in (None, "all"):

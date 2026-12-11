@@ -30,11 +30,15 @@ Kod: `services/chat/src/chat/` – `app.py` (HTTP), `service.py` (sesje, zadania
 * Rozgrzewanie: po starcie usługa zadaje modelowi jedno pytanie z pełnym prefiksem. Do końca okno pokazuje
   „Model się uruchamia (ok. 3–4 min).” (`render.WARMING_UP`) i nie przyjmuje pytań. Po 10 min bez odpowiedzi stan
   „niedostępny” – pytania wolno zadawać, rozgrzewanie ponawia się w tle.
+  Po „gotowy” – w tle, bez blokowania okna – jedno pytanie ścieżką SQL (prompt SQL), wynik odrzucony, bez bazy i `chat_log`;
+  w logu usługi „prompt SQL rozgrzany po N s”. Pytanie zadane w tym czasie czeka z etapem „Kończę poprzednie liczenie…”.
 
 ## Logowanie i nagłówki
 
 * HTTP Basic, jedno konto: `CHAT_BASIC_USER` i `CHAT_BASIC_PASSWORD` w `.env` (zasada 6). Bez nich usługa nie startuje.
-  Bez logowania odpowiada tylko `/api/health` (healthcheck kontenera, sam stan modelu).
+  Bez logowania odpowiada tylko `/api/health` (healthcheck kontenera, sam stan modelu). Przeglądarka bez logowania (GET,
+  `Accept: text/html`) dostaje 401 jako krótką stronę „Zaloguj się w osobnym oknie” z linkiem do `web.chat_url`; wywołania
+  API – JSON `{"detail": "Wymagane logowanie."}`.
 * `Content-Security-Policy`: wszystko tylko z własnego hosta (`'self'`), bez skryptów i stylów w treści strony,
   `frame-ancestors <web.grafana_url>` – stronę wolno osadzić w ramce wyłącznie w tej Grafanie (U4).
 * Strona nie ma żadnych odwołań zewnętrznych (test: brak `http(s)://` w `static/`); działa bez internetu.
@@ -68,6 +72,21 @@ Druga linia: dostawca Gemini z okna sprawdza skrót jeszcze raz tuż przed wysł
 zmieniła się, kiedy pytanie czekało w kolejce, karta pokazuje błąd i nic nie wychodzi. Podgląd obejmuje wybór narzędzia;
 gdy pytanie trafi do ścieżki SQL, do chmury idzie jeszcze opis widoków `chat_*` (bez danych) – mówi o tym notatka podglądu,
 a każde wysłanie ma wiersz w `chat_log`.
+
+**„Automatycznie” – następny model (lista „E6 k8 – po powrocie” (3)):** to samo pytanie idzie do następnego modelu z listy
+po HTTP 429 (model pomijany do odnowienia limitu), po HTTP 5xx, po braku odpowiedzi w limicie czasu klienta (30 s na
+operację gniazda, `cloud.py`, `DEFAULT_TIMEOUT_S`) i po połączeniu zerwanym po wysłaniu (decyzja 10.12, `decisions.md`).
+Po 5xx, braku odpowiedzi i zerwaniu próba jest policzona w liczniku (żądanie
+wyszło), ale model nie jest blokowany – pomijają go tylko dalsze kroki tego samego pytania (pisanie SQL), następne pytanie
+znów zaczyna od pierwszego. „Przerwij” zatrzymuje przejście na następny model. Treść wyboru narzędzia dla każdego modelu
+jest w podglądzie (skróty dla całej listy), każda próba ma wiersz w `chat_log` z modelem. Gdy żaden model nie odpowie –
+karta z listą prób i powodów. Nie da się połączyć przed wysłaniem (sieć) albo błąd żądania lub klucza (400, 401, 403, 404,
+inne 4xx, 3xx) – bez następnego modelu. Wybrany konkretny model nigdy nie przełącza.
+
+**Log kontenera przy błędzie chmury (lista „po powrocie” (4)):** jedna linia na każde żądanie, które wyszło i skończyło się
+błędem – `chmura: błąd model=… status=… czas=… s` (status: kod HTTP, „brak odpowiedzi w czasie”, „brak połączenia”,
+„odpowiedź nieczytelna” itd. – stałe słowa z `cloud.LOG_STATUS`). Bez treści pytania i odpowiedzi, klucza i `cloud_payload`
+(ta jest w `chat_log`). Błąd zapisu `chat_log` – tylko typ wyjątku i SQLSTATE (komunikat CHECK bazy cytuje cały wiersz).
 
 ## Konfiguracja `web` w `config/chat.yaml`
 
@@ -118,8 +137,8 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
 * **Od k8 jeden zestaw pulpitów:** `CHAT_IN_PRODUCTION = True` w `grafana/generate.py` – pulpit „Czat AI” i linki w
   `grafana/dashboards/` (adresy produkcji z `web.grafana_url` / `web.chat_url`); katalog `grafana/dashboards-chat/` usunięty
   (review k6 U10). Grafana na aip-test czyta ten sam zestaw, więc jej ramka wskazuje czat produkcji.
-* Logowanie w ramce: przeglądarka może nie pokazać okna logowania HTTP Basic w ramce z innego portu. Wtedy: otworzyć czat
-  raz „w osobnym oknie” (link w nagłówku), zalogować się i odświeżyć pulpit – przeglądarka pamięta logowanie do końca sesji.
+* Logowanie w ramce: przeglądarka może nie pokazać okna logowania HTTP Basic w ramce z innego portu. Wtedy ramka pokazuje
+  stronę z przyciskiem „Zaloguj się w osobnym oknie” – zalogować się tam i odświeżyć pulpit – przeglądarka pamięta logowanie do końca sesji.
   Notatka na pulpicie mówi to samo.
 * Jeśli osadzenie nie działa w Grafanie 13.0.2, zostaje sam link w nagłówku (plan k0).
 * **Jeden adres Grafany (review k6 U9):** `frame-ancestors` dopuszcza tylko adres z `web.grafana_url`
@@ -165,6 +184,44 @@ Model lokalny (`aip-ollama`) startuje niezależnie od Tailscale (bez portów). Z
 * Przedział to suma 10. i 90. percentyla dób danego typu dnia; gdy odstająca doba przesuwa średnią poza te percentyle,
   przedział domykamy do średniej, bo inaczej szacunek leżałby poza własnym przedziałem niepewności.
 
+## Okres „rok” (E6 po powrocie)
+
+* Rodzaje okresu: `this_year` („w tym roku”, „od początku roku” – od 1 stycznia do teraz), `last_year` („w zeszłym / poprzednim /
+  ubiegłym roku”), `year` z datą `RRRR` („w 2026”, „w 2025 roku”, „za rok 2026”). Rok w dacie albo przy miesiącu („w listopadzie
+  2026 roku”) nie jest osobnym okresem. „Rok temu”, „w ciągu roku”, „rocznie” – niejednoznaczne, kod nie
+  rozstrzyga; tak samo „od / do / po / przed … roku” i „w I połowie 2026”. Sama liczba po przyimku („w 2026”) jest rokiem tylko
+  na końcu pytania albo przed słowem łączącym i tylko dla ostatnich 10 lat – „z 2024 pomiarów”, „za 2000 zł” to nie rok.
+* Rok mieści się w limicie danych dobowych (366 dni): T1 (energia i koszt, także raport CSV dobowy), T6, T9. Narzędzia na danych
+  minutowych (limit 92 dni: T2, T3, T5, T8) dopytują o krótszy okres.
+* T1 i dobowy raport CSV dla roku bieżącego liczą z `energy_daily` **do ostatniej pełnej doby** (bez dzisiejszej); zakres na karcie pokazuje faktyczny
+  koniec, a pod odpowiedzią jest uwaga. Porównanie z poprzednim okresem: do tego samego dnia rok wcześniej.
+* **„W ostatnim roku”, „przez ostatni rok”, „ostatnie 12 miesięcy”** (decyzja 11.12) = `last_n_days` 365: T1 liczy 365 pełnych dób
+  z `energy_daily` do ostatniej północy (tak samo każde „ostatnie N dni” dłuższe niż 92 dni, do 366). Pod odpowiedzią uwaga
+  „bez dzisiejszej doby” oraz – gdy danych jest mniej – „Dane w bazie obejmują X z 365 dób tego okresu (od …)”.
+* **„Cały rok”** bez innego okresu w pytaniu → dopytanie przyciskami: „w tym roku (od 1 stycznia)”, „w zeszłym roku”, „ostatnie
+  365 dni”. **„W skali roku”** → „w tym roku (od 1 stycznia)”, „ostatnie 365 dni” – czat nie przelicza wyniku na rok. Dopytuje
+  kod (`period_words.year_question`), także gdy model sam wybrał okres – tylko w narzędziach, które liczą rok (T1 bez podziału
+  na godziny, T6, T9, CSV dobowy); pozostałe (limit 92 dni) dopytują o krótszy okres jak dotąd. Gdy brakuje też urządzenia –
+  najpierw przyciski urządzeń, potem przyciski roku. „W całym 2026 roku”, „cały zeszły rok” mają okres. „W ostatnim roku
+  kalendarzowym / obrotowym”, „od ostatniego roku” – niejednoznaczne. Porównanie „ostatnich N dni” z poprzednim okresem: tyle
+  samo dób kalendarzowych wcześniej (zmiana czasu nie psuje wyrównania do dób).
+* **1 stycznia** (i do 92. dnia roku) „w tym roku” idzie danymi minutowymi od północy 1 stycznia do teraz; 1 stycznia pod
+  odpowiedzią jest uwaga „Rok zaczął się dziś – wynik obejmuje tylko dzisiejszą dobę…”.
+* Zmiana dodaje trzy linie do stałego prefiksu promptu – wynik 17/20 i pomiary trafności wymagają nowego zbioru niewidzianego.
+
+## Ranking dni / godzin jednego urządzenia → ścieżka SQL (E6 po powrocie)
+
+* Pytanie o ranking dni albo godzin („Które 3 dni listopada miały najwyższy koszt energii pakowaczki?”, „Który dzień był
+  najdroższy…”, „W których godzinach chłodnia zużywa najwięcej?”) nie ma narzędzia: T2 porównuje urządzenia, T1 daje tabelę bez
+  wyboru. Model wybierał dla Q18 raz SQL, raz `energy_summary` (Z8). Teraz rozstrzyga kod (`intents.time_ranking`): gdy pytanie
+  nazywa **dokładnie jedno** urządzenie, a model wybrał narzędzie – pytanie idzie na ścieżkę SQL (pewność „średnia”, zapytanie
+  pod odpowiedzią). W `chat_log`: `tool_args.routed_from = "time_ranking"` i urządzenie (obok dotychczasowego `"ranking"`).
+* Bez zmiany: model sam wybrał SQL, dopytanie albo odmowę; pytanie o wszystkie urządzenia, o kilka albo bez urządzenia; pytanie
+  o chwilę maksimum („o której godzinie… najwyższa”, „którego dnia…”, „w którym dniu…”, „kiedy…” – T8 / T5); tabela „dzień po
+  dniu” bez stopnia najwyższego; okres z liczbą („3 dni temu”, „ostatnie 7 dni”); wyłączona ścieżka SQL (zostaje wybór modelu).
+* Reguła nie zmienia promptu, ale zmienia wynik pytań testowych (Q18 i warianty) – ocena trafności wymaga nowego zbioru
+  niewidzianego.
+
 ## Test na aip-test (k6)
 
 `tests/run-chat-k6.sh` (blokada `aip-test`, profil compose `chat`): baza z migracjami i danymi testowymi
@@ -179,3 +236,26 @@ adres: zmienna `AIP_TEST_BIND` przy uruchomieniu skryptu.
 
 Testy: `tests/chat/test_app.py` (bez bazy), `tests/grafana/test_chat_dashboard.py` (bez Grafany),
 `tests/chat/test_app_db.py` (**z bazą** – `tests/run-tests.sh` na aip-test).
+
+## T7 przy przekroczonym progu i po wymianie łożyska (E6 krok 1a)
+
+* **Próg przekroczony:** gdy otwarte jest zdarzenie `vibration` o poziomie Alarm krytyczny, T7 pisze „Próg 4,5 mm/s został
+  przekroczony … – alarm krytyczny drgań jest nadal otwarty; najwyższa mediana 15 min pracy …” i nie podaje liczby dni – także
+  wtedy, gdy ostatni wiersz `trend_daily` (z końca poprzedniej doby) ma jeszcze status `ok`, a zdarzenie `trend` jest jeszcze
+  otwarte (zamyka je obliczenie dobowe) – to zdarzenie nie trafia wtedy do uwag. Chwila = przejście w poziom krytyczny z
+  `details.transitions`. Trend z liczbą dni < 0,05 (zdanie i tabela dób) – „przy progu”, nie szacunek.
+* **Uczenie modelu po wymianie łożyska:** gdy otwarte jest zdarzenie `model_unavailable` z `reason: window_open`, T7 pisze
+  „Trwa uczenie modelu odchylenia od stanu zdrowego po wymianie łożyska – do …; ocena odchylenia od …”. Oceny modelu i wiersze
+  trendu sprzed pierwszej doby okna nauki dotyczą poprzedniego łożyska: ocen nie pokazuje, a w tabeli dób wpisuje „poprzednie
+  łożysko”. Nowy trend: „liczony od nowa od …”.
+  Otwarte zdarzenie `anomaly` starego modelu (analityka w oknie nauki go nie zamyka) też jest pomijane. Gdy po wymianie Alarm
+  krytyczny drgań jest jeszcze otwarty (zamyka go 60 min pracy w normie), odpowiedź podaje oba zdania.
+* Granica „poprzednie łożysko” = `train_from` z okna nauki; zakłada, że `train_from` = pierwsza pełna doba po montażu (jak
+  `trend_from`) – inaczej doby między nimi dostaną tę etykietę.
+
+## „Wszystkie maszyny”, a model bez urządzenia (test Gemini 11.12)
+
+* Gemini na „Ile energii zużyły wczoraj wszystkie maszyny i ile to kosztowało?” nie podał urządzenia – czat dopytał o urządzenie.
+  Teraz kod (`router._collective_device`): pytanie nie wymienia żadnego urządzenia, a ma alias „wszystkie” albo słowo zbiorcze
+  (te same reguły co przy `all` od modelu) → `device: all`, także gdy model zgadł jedno niewymienione urządzenie. Pytanie
+  z nazwanym urządzeniem albo bez słowa zbiorczego – dopytanie jak dotąd.

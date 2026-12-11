@@ -41,6 +41,14 @@ ENERGY_TOOLS = ("energy_summary", "idle_off_hours")
 PERIOD_CHOICES = (("dziś", {"kind": "today"}), ("wczoraj", {"kind": "yesterday"}), ("ten tydzień", {"kind": "this_week"}),
                   ("zeszły tydzień", {"kind": "last_week"}), ("ten miesiąc", {"kind": "this_month"}),
                   ("zeszły miesiąc", {"kind": "last_month"}))
+THIS_YEAR_CHOICE = ("w tym roku (od 1 stycznia)", {"kind": "this_year"})
+LAST_365_CHOICE = ("ostatnie 365 dni", {"kind": "last_n_days", "n": 365})
+YEAR_QUESTIONS = {     # period_words.year_question → (pytanie, przyciski) – decyzja 11.12, odp. 3
+    "whole_year": ("„Cały rok” – o który okres chodzi?",
+                   (THIS_YEAR_CHOICE, ("w zeszłym roku", {"kind": "last_year"}), LAST_365_CHOICE)),
+    "per_year": ("Czat nie przelicza wyniku na cały rok – podaje to, co jest w danych. Za jaki okres policzyć?",
+                 (THIS_YEAR_CHOICE, LAST_365_CHOICE)),
+}
 SHORT_PERIOD_CHOICES = (("ostatnie 7 dni", {"kind": "last_n_days", "n": 7}), ("ten miesiąc", {"kind": "this_month"}),
                         ("zeszły miesiąc", {"kind": "last_month"}))
 NOT_UNDERSTOOD = "Nie udało się dopasować pytania do żadnego narzędzia. Spróbuj zapytać inaczej."
@@ -204,8 +212,9 @@ class Router:
             prompt_tokens = _add(prompt_tokens, reply.prompt_tokens)
             output_tokens = _add(output_tokens, reply.output_tokens)
             reply = replace(reply, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
-            if self._ranking_one_device(reply.value) is not None:
-                # review k4 pkt 4: ranking jednego urządzenia to pytanie spoza narzędzi – ścieżka SQL, bez cichej zamiany
+            if self._routed_to_sql(q, reply.value) is not None:
+                # review k4 pkt 4: ranking jednego urządzenia to pytanie spoza narzędzi – ścieżka SQL, bez cichej zamiany;
+                # E6 po powrocie: tak samo ranking dni / godzin jednego urządzenia (Q18), cokolwiek wybrał model
                 return reply, catalog.validate({"tool": "sql", "args": {}}), None
             try:
                 return reply, catalog.validate(reply.value, self.refs), None
@@ -233,7 +242,7 @@ class Router:
                                     replace(entry, path="sql"), t0, error="ścieżka SQL wyłączona", reply=reply)
             return self._sql(provider, q, call, thread, now, entry, reply, t0, progress)
         call, override = self._code_period(q, call, now)
-        call = self._named_device(q, call)
+        call = self._collective_device(q, self._named_device(q, call))
         out = self._complete(q, call, thread, history, now, entry, reply, t0, override=override)
         out.period_from_code = override
         return out
@@ -245,6 +254,28 @@ class Router:
         dev = value["args"].get("device")
         return dev if isinstance(dev, str) and dev != "all" and dev in self.refs else None
 
+    def _time_ranking_one_device(self, q: str, value) -> str | None:
+        """Ranking dni / godzin (intents.time_ranking) dla dokładnie jednego urządzenia nazwanego w pytaniu, gdy model wybrał
+        narzędzie (nie SQL, dopytanie ani odmowę) → id urządzenia, inaczej None. Kilka urządzeń albo „wszystkie” – bez zmiany.
+        Nie dotyczy sytuacji, gdy ścieżka SQL jest wyłączona."""
+        if not isinstance(value, dict) or value.get("tool") not in catalog.TOOL_BY_NAME \
+                or value.get("tool") in catalog.CONTROL_TOOLS:
+            return None
+        if self.sql is None:                          # bez ścieżki SQL zostaje wybór modelu (tabela dobowa zamiast odmowy)
+            return None
+        if intents.time_ranking(q) is None or self.cfg.aliases.mentions_all(q):
+            return None
+        named = [d for d in self.cfg.aliases.devices(q) if d in self.refs]
+        return named[0] if len(named) == 1 else None
+
+    def _routed_to_sql(self, q: str, value) -> tuple[str, str] | None:
+        """(powód, urządzenie), gdy kod kieruje wybór modelu na ścieżkę SQL; powód trafia do chat_log (tool_args.routed_from)."""
+        dev = self._ranking_one_device(value)
+        if dev is not None:
+            return "ranking", dev
+        dev = self._time_ranking_one_device(q, value)
+        return ("time_ranking", dev) if dev is not None else None
+
     # --- ścieżka SQL (D5, k5) -------------------------------------------------------------------------------------------------
 
     def _sql(self, provider: LLMProvider, q, call, thread, now, entry, reply, t0, progress=None) -> Outcome:
@@ -255,7 +286,7 @@ class Router:
         tool_args {turn_id, attempt}; wiersz odpowiedzi ma ten sam turn_id i treść wysłaną przez router."""
         cfg = self.sql
         schema = sqlpath.sql_part(cfg.views.text)
-        routed = self._ranking_one_device(reply.value)
+        routed = self._routed_to_sql(q, reply.value)
         if progress is not None:
             progress(render.SQL_WAIT)
         prompt_tokens, output_tokens = entry.prompt_tokens, entry.output_tokens
@@ -365,7 +396,7 @@ class Router:
         wywołań; chmura – samego routera, wysłania SQL mają własne wiersze). cloud_payload = treść wysłana przez router."""
         args: dict = {"turn_id": turn_id, "attempts": attempts}
         if routed is not None:
-            args = {"routed_from": "ranking", "device": routed, **args}
+            args = {"routed_from": routed[0], "device": routed[1], **args}
         return replace(entry, tool_args=args, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
 
     def _code_period(self, q: str, call: dict, now: datetime) -> tuple[dict, dict | None]:
@@ -398,12 +429,31 @@ class Router:
         except CallError:
             return call
 
+    def _collective_device(self, q: str, call: dict) -> dict:
+        """Pytanie o wszystkie urządzenia, a model nie podał urządzenia albo zgadł jedno niewymienione (test Gemini 11.12:
+        „Ile energii zużyły wczoraj wszystkie maszyny…” → dopytanie o urządzenie) → `all`. Tylko gdy pytanie nie wymienia żadnego
+        urządzenia, a ma alias „wszystkie” albo słowo zbiorcze (te same reguły co przy `all` od modelu, review k4)."""
+        dev = call["args"].get("device")
+        tool = catalog.TOOL_BY_NAME[call["tool"]]
+        if dev == "all" or tool.param("device") is None or self.cfg.aliases.devices(q):
+            return call
+        if not (self.cfg.aliases.mentions_all(q) or intents.is_collective(q)):
+            return call
+        try:
+            return catalog.validate(_with(call, device="all"), self.refs)
+        except CallError:
+            return call
+
     # --- dopytanie przez kod i wykonanie --------------------------------------------------------------------------------------
 
     def _complete(self, q, call, thread, history, now, entry, reply, t0, chosen: bool = False,
                   override: dict | None = None) -> Outcome:
         # chosen: wywołanie z przycisku – urządzenie wybrał człowiek, więc bez kontroli „czy pytanie je wymienia”
-        ask = (None if chosen else self._device_question(q, call, history)) or self._missing_question(call)
+        year = self._year_question(q, call, now)
+        device = None if chosen else self._device_question(q, call, history)
+        if device and year:                           # najpierw urządzenie; po wyborze – przyciski roku (okres usunięty)
+            device = (device[0], tuple(replace(c, call=_without_period(c.call)) if c.call else c for c in device[1]))
+        ask = device or (None if chosen else year) or self._missing_question(call, year)
         if ask is not None:
             text, choices = ask
             return self._finish(Outcome("clarify", q, render.message(text), call=call, choices=choices),
@@ -489,13 +539,31 @@ class Router:
             out.append(Choice(label, call=_with(call, device=d)))
         return tuple(out)
 
-    def _missing_question(self, call: dict) -> tuple[str, tuple[Choice, ...]] | None:
+    def _year_question(self, q: str, call: dict, now: datetime) -> tuple[str, tuple[Choice, ...]] | None:
+        """„Cały rok” / „w skali roku” bez innego okresu w pytaniu: nie zgadujemy (i nie bierzemy okresu od modelu) – przyciski.
+        Tylko narzędzia, które liczą rok (dane dobowe: T1 bez podziału na godziny, T6, T9, CSV dobowy); pozostałe mają limit
+        92 dni i dopytają o krótszy okres jak dotąd (review 11.12)."""
+        a = call["args"]
+        yearly = (call["tool"] == "energy_summary" and a.get("group_by", "none") in ("none", "day", "state", "component")
+                  or call["tool"] == "data_quality" or (call["tool"] == "events" and not a.get("open_only"))
+                  or (call["tool"] == "csv_report" and a.get("report") == "energy_daily"))
+        if not yearly:
+            return None
+        kind = period_words.year_question(q, now.astimezone(self.cfg.timezone))
+        if kind is None:
+            return None
+        text, options = YEAR_QUESTIONS[kind]
+        return text, tuple(Choice(label, call=_with(call, period=p)) for label, p in options)
+
+    def _missing_question(self, call: dict, year=None) -> tuple[str, tuple[Choice, ...]] | None:
         gaps = catalog.missing(call)
         if "metric" in gaps:
             dev = self.cfg.devices.get(call["args"].get("device") or "")
             names = sorted(dev.metrics) if dev else list(catalog.METRICS)
             return ("O którą wielkość chodzi?", tuple(Choice(catalog.METRICS[m].label, call=_with(call, metric=m))
                                                      for m in names))
+        if "period" in gaps and year:
+            return year
         if "period" in gaps:
             return ("Za jaki okres?", tuple(Choice(label, call=_with(call, period=p)) for label, p in PERIOD_CHOICES))
         if gaps:
@@ -538,12 +606,12 @@ def _send(entry: ChatLogEntry, turn_id: str, n: int, provider: str, model: str |
 
 
 def _turn(rows: list[ChatLogEntry], turn_id: str, n: int) -> list[ChatLogEntry]:
-    """Wcześniejsze próby trybu „Automatycznie” (429) w kroku SQL – ten sam turn_id i numer próby."""
+    """Wcześniejsze próby trybu „Automatycznie” (429, 503, brak odpowiedzi) w kroku SQL – ten sam turn_id i numer próby."""
     return [replace(e, tool_args={"turn_id": turn_id, "attempt": n}) for e in rows]
 
 
 def _same_turn(rows: list[ChatLogEntry], log: list[ChatLogEntry]) -> list[ChatLogEntry]:
-    """Wiersze kroku routera (próby 429) dostają turn_id ścieżki SQL, jeśli pytanie nią poszło."""
+    """Wiersze kroku routera (próby 429, 503, brak odpowiedzi) dostają turn_id ścieżki SQL, jeśli pytanie nią poszło."""
     tid = next((e.tool_args["turn_id"] for e in log if isinstance(e.tool_args, dict) and e.tool_args.get("turn_id")), None)
     if tid is None:
         return rows
@@ -564,6 +632,12 @@ def _with(call: dict, **args) -> dict:
     """Wywołanie z podmienionymi argumentami – w postaci skróconej (przycisk dopytania, D4)."""
     c = compact_call(call)
     c["args"].update(args)
+    return c
+
+
+def _without_period(call: dict) -> dict:
+    c = compact_call(call)
+    c["args"].pop("period", None)
     return c
 
 

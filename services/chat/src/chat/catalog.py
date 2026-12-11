@@ -18,9 +18,10 @@ from .errors import CallError
 
 # D2: rodzaje okresów; zakres liczy periods.py
 PERIOD_KINDS = ("now", "today", "yesterday", "this_week", "last_week", "this_month", "last_month", "last_weekend",
-                "last_n_hours", "last_n_days", "days_ago", "day", "month", "range")
+                "last_n_hours", "last_n_days", "days_ago", "day", "month", "range",
+                "this_year", "last_year", "year")        # rok: E6 po powrocie (nowe rodzaje na końcu – migawka pomiaru bez nich)
 PERIOD_NEEDS = {"last_n_hours": ("n",), "last_n_days": ("n",), "days_ago": ("n",), "day": ("date",), "month": ("date",),
-                "range": ("from", "to")}
+                "range": ("from", "to"), "year": ("date",)}
 PERIOD_KEYS = ("kind", "n", "date", "from", "to")
 MAX_N = 3660                         # górna granica n (dni / godzin) – dalej i tak zatrzymają limity zakresu (D3)
 
@@ -237,6 +238,9 @@ PERIOD_LINES = (
     "that is not in the future.",
     "- day date YYYY-MM-DD: one date (\"5 grudnia\", \"5.12\").",
     "- range from/to: \"od … do …\" with dates.",
+    "- this_year: \"w tym roku\", \"od początku roku\".",
+    "- last_year: \"w zeszłym / poprzednim roku\".",
+    "- year date YYYY: a year given as a number.",
 )
 
 

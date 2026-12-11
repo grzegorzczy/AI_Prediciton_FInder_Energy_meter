@@ -14,7 +14,7 @@ import pytest
 from dbtools import REPO
 from tooldata import NOW, PUMP, TZ
 
-from chat import catalog
+from chat import catalog, labels
 from chat.errors import PeriodTooLong
 from chat.tools import ToolContext, ToolError, run
 from chat.tools import base as tbase
@@ -211,6 +211,77 @@ def test_t1_period_limits(env):
     assert r.meta["source_table"] == "energy_daily"           # pełne doby: limit 366 dni
     with pytest.raises(PeriodTooLong):
         call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2025-11-01", "to": "2026-11-30"})
+
+
+def test_t1_last_365_days_are_full_days_from_daily_data_with_coverage(env):
+    """Decyzja 11.12 (odp. 3): „w ostatnim roku” = 365 pełnych dób do ostatniej północy, z informacją, ile dób ma dane."""
+    r = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 365})
+    assert span(r) == (datetime(2025, 12, 2, tzinfo=TZ), datetime(2026, 12, 2, tzinfo=TZ))
+    assert r.meta["source_table"] == "energy_daily" and r.meta["full_days_only"] is True
+    dd = r.meta["data_days"]
+    assert dd["expected"] == 365 and 0 < dd["days"] <= 365 and dd["first_day"] >= "2025-12-02"
+    same = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2025-12-02", "to": "2026-12-01"})
+    assert r.summary["energy_kwh"] == same.summary["energy_kwh"]
+    cmp_ = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 100}, compare="previous")
+    assert span(cmp_) == (datetime(2026, 8, 24, tzinfo=TZ), datetime(2026, 12, 2, tzinfo=TZ))    # przez zmianę czasu
+    prev = cmp_.meta["previous"]
+    assert (prev["period"]["from"], prev["period"]["to"]) == ("2026-05-16T00:00:00+02:00", "2026-08-24T00:00:00+02:00")
+    assert prev["source_table"] == "energy_daily"
+    short = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 7})   # krótkie – bez zmian
+    assert span(short)[1] == NOW and "full_days_only" not in short.meta
+    with pytest.raises(PeriodTooLong):                     # ponad limit danych dobowych
+        call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 400})
+    with pytest.raises(PeriodTooLong):                     # podział na godziny – limit 31 dni, bez zmian
+        call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 365}, group_by="hour")
+
+
+def test_t1_this_year_on_the_first_of_january_is_today_so_far(env):
+    """Odp. 2: 1 stycznia rok bieżący nie ma pełnej doby – zakres od północy do „teraz”, dane minutowe (jak „dziś”), nie pusty
+    wynik z danych dobowych. W danych testowych nie ma stycznia 2027 – stąd „brak danych”, nie zero."""
+    at = datetime(2027, 1, 1, 10, 17, 30, tzinfo=TZ)
+    r = call(env, "energy_summary", now=at, device="sim_chlodnia", period={"kind": "this_year"})
+    today = call(env, "energy_summary", now=at, device="sim_chlodnia", period={"kind": "today"})
+    assert span(r) == span(today) == (datetime(2027, 1, 1, tzinfo=TZ), at)
+    assert "full_days_only" not in r.meta and r.meta["source_table"] == today.meta["source_table"] != "energy_daily"
+    assert r.status == today.status and r.summary["energy_kwh"] == today.summary["energy_kwh"]
+    assert r.summary["energy_kwh"] != 0
+
+
+@pytest.mark.parametrize("period", [{"kind": "this_year"}, {"kind": "year", "date": "2026"}])
+def test_t1_current_year_uses_daily_data_up_to_the_last_full_day(env, period):
+    """E6 po powrocie: rok bieżący kończy się „teraz” i ma > 92 dni – T1 liczy z energy_daily do ostatniej północy."""
+    r = call(env, "energy_summary", device="sim_chlodnia", period=period)
+    start, end = span(r)
+    assert start == datetime(2026, 1, 1, tzinfo=TZ) and end == datetime(2026, 12, 2, tzinfo=TZ)
+    assert r.meta["source_table"] == "energy_daily" and r.meta["full_days_only"] is True
+    same = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2026-01-01", "to": "2026-12-01"})
+    assert span(same) == (start, end) and "full_days_only" not in same.meta
+    assert r.summary["energy_kwh"] == same.summary["energy_kwh"] and r.summary["cost_zl"] == same.summary["cost_zl"]
+    by_day = call(env, "energy_summary", device="sim_chlodnia", period=period, group_by="day")
+    assert by_day.meta["full_days_only"] is True and by_day.rows[-1]["key"] == "2026-12-01"
+    cmp_ = call(env, "energy_summary", device="sim_chlodnia", period=period, compare="previous")
+    assert cmp_.meta["previous"]["period"]["to"].startswith("2025-12-02T00:00") and \
+        cmp_.meta["previous"]["source_table"] == "energy_daily"
+
+
+def test_csv_daily_report_for_the_current_year_matches_t1(env):
+    """Review 11.12: raport CSV dobowy za „ten rok” ma ten sam zakres co T1 (do ostatniej pełnej doby), nie PeriodTooLong."""
+    r = call(env, "csv_report", report="energy_daily", device="sim_chlodnia", period={"kind": "this_year"})
+    assert span(r) == (datetime(2026, 1, 1, tzinfo=TZ), datetime(2026, 12, 2, tzinfo=TZ))
+    with pytest.raises(PeriodTooLong):
+        call(env, "csv_report", report="energy_hourly", device="sim_chlodnia", period={"kind": "this_year"})
+
+
+def test_t1_last_year_and_minute_tools_with_year(env):
+    r = call(env, "energy_summary", device="all", period={"kind": "last_year"})
+    assert r.meta["source_table"] == "energy_daily" and "full_days_only" not in r.meta
+    assert r.status == "no_data"                               # dane testowe zaczynają się w 2026
+    with pytest.raises(PeriodTooLong):                         # T2 czyta dane minutowe (92 dni) – kod dopyta o krótszy okres
+        call(env, "ranking", measure="cost", period={"kind": "this_year"})
+    q = call(env, "data_quality", device="all", period={"kind": "this_year"})          # T9: limit dobowy 366 dni
+    assert span(q)[0] == datetime(2026, 1, 1, tzinfo=TZ)
+    ev = call(env, "events", period={"kind": "this_year"}, open_only=False)             # T6: limit 366 dni
+    assert span(ev)[0] == datetime(2026, 1, 1, tzinfo=TZ)
 
 
 def test_t1_empty_range_at_midnight(env):
@@ -594,8 +665,12 @@ def test_t10_energy_daily_all_november(env):                                    
 def test_t10_other_reports(env):
     ev = call(env, "csv_report", report="events", device=PUMP, period={"kind": "last_n_days", "n": 30})
     assert len(_parse_csv(ev.meta["csv"])) == 1 + 3
+    for row in _parse_csv(ev.meta["csv"])[1:]:                                       # słowniki po polsku (po powrocie)
+        assert row[3] in ("maszyna", "dane") and row[5] in ("informacja", "ostrzeżenie", "alarm", "alarm krytyczny")
+        assert row[4] in labels.EVENT_KIND_PL.values()
     st = call(env, "csv_report", report="state_periods", device="sim_pasteryzator", period={"kind": "yesterday"})
     assert _parse_csv(st.meta["csv"])[1][1].startswith("01.12.2026 00:00")
+    assert {row[0] for row in _parse_csv(st.meta["csv"])[1:]} <= set(labels.STATE_PL.values())
     mh = call(env, "csv_report", report="measurement_hourly", device="finder_7m24_1", metric="voltage",
               period={"kind": "yesterday"})
     assert len(_parse_csv(mh.meta["csv"])) == 1 + 24
