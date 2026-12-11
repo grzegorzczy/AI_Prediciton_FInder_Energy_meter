@@ -4,7 +4,7 @@ Data: 11.12.2026 (noc). Autor: Claude Code. **Tylko plan – nic z niego nie wyk
 Podstawa: `decisions.md` („E6 k8 – po powrocie / produkt”, lista D14), `e6-noc-10-12-review.md`, `docs/stages/etap-6.md`.
 
 Stan wyjściowy (11.12): produkcja na `be9aaf2` (k8); `aip-chat` i `aip-ollama` zatrzymane (Z3), reszta działa. Gałąź
-`e6-po-powrocie` (10 commitów, `8ea2d24`) zmienia tylko kod usługi `chat` i testy – bez migracji, bez zmian w
+`e6-po-powrocie` (11 commitów, `ddd9ea9`) zmienia tylko kod usługi `chat` i testy – bez migracji, bez zmian w
 `docker-compose.yml`, `config/` i Grafanie. Zmienia stały prefiks promptu (3 linie okresu „rok”).
 
 ## Kolejność
