@@ -583,3 +583,29 @@ def test_whole_named_year_is_not_asked(cfg):
                                                                     "period": {"kind": "this_year"}}}})
     out, _ = ask(r, q)
     assert out.status == "ok" and tools.calls[-1]["args"]["period"] in ({"kind": "this_year"}, {"kind": "year", "date": "2026"})
+
+
+# --- test Gemini 11.12: „wszystkie maszyny”, a model bez urządzenia albo z jednym zgadniętym ----------------------------------------
+
+@pytest.mark.parametrize("device", [None, "finder_7m24_1"])
+def test_collective_question_without_device_from_model_means_all(cfg, device):
+    q = "Ile energii zużyły wczoraj wszystkie maszyny i ile to kosztowało?"
+    args = {"period": {"kind": "yesterday"}, **({"device": device} if device else {})}
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": args}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[0]["args"]["device"] == "all"
+    assert_log_ok(out)
+
+
+@pytest.mark.parametrize("q", ["Ile kosztowała energia wczoraj?", "Jakie było zużycie maszyny wczoraj?"])
+def test_no_collective_word_still_asks_for_device(cfg, q):
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and not tools.calls
+
+
+def test_collective_word_with_named_device_keeps_the_device(cfg):
+    q = "W sumie ile zużył pasteryzator wczoraj?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"period": {"kind": "yesterday"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "clarify" and not tools.calls and out.choices[0].label == "Pasteryzator"   # nie „wszystkie”

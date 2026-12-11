@@ -252,3 +252,10 @@ Testy: `tests/chat/test_app.py` (bez bazy), `tests/grafana/test_chat_dashboard.p
   krytyczny drgań jest jeszcze otwarty (zamyka go 60 min pracy w normie), odpowiedź podaje oba zdania.
 * Granica „poprzednie łożysko” = `train_from` z okna nauki; zakłada, że `train_from` = pierwsza pełna doba po montażu (jak
   `trend_from`) – inaczej doby między nimi dostaną tę etykietę.
+
+## „Wszystkie maszyny”, a model bez urządzenia (test Gemini 11.12)
+
+* Gemini na „Ile energii zużyły wczoraj wszystkie maszyny i ile to kosztowało?” nie podał urządzenia – czat dopytał o urządzenie.
+  Teraz kod (`router._collective_device`): pytanie nie wymienia żadnego urządzenia, a ma alias „wszystkie” albo słowo zbiorcze
+  (te same reguły co przy `all` od modelu) → `device: all`, także gdy model zgadł jedno niewymienione urządzenie. Pytanie
+  z nazwanym urządzeniem albo bez słowa zbiorczego – dopytanie jak dotąd.

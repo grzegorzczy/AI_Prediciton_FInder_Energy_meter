@@ -242,7 +242,7 @@ class Router:
                                     replace(entry, path="sql"), t0, error="ścieżka SQL wyłączona", reply=reply)
             return self._sql(provider, q, call, thread, now, entry, reply, t0, progress)
         call, override = self._code_period(q, call, now)
-        call = self._named_device(q, call)
+        call = self._collective_device(q, self._named_device(q, call))
         out = self._complete(q, call, thread, history, now, entry, reply, t0, override=override)
         out.period_from_code = override
         return out
@@ -426,6 +426,21 @@ class Router:
             return call
         try:
             return catalog.validate(_with(call, device=named[0]), self.refs)
+        except CallError:
+            return call
+
+    def _collective_device(self, q: str, call: dict) -> dict:
+        """Pytanie o wszystkie urządzenia, a model nie podał urządzenia albo zgadł jedno niewymienione (test Gemini 11.12:
+        „Ile energii zużyły wczoraj wszystkie maszyny…” → dopytanie o urządzenie) → `all`. Tylko gdy pytanie nie wymienia żadnego
+        urządzenia, a ma alias „wszystkie” albo słowo zbiorcze (te same reguły co przy `all` od modelu, review k4)."""
+        dev = call["args"].get("device")
+        tool = catalog.TOOL_BY_NAME[call["tool"]]
+        if dev == "all" or tool.param("device") is None or self.cfg.aliases.devices(q):
+            return call
+        if not (self.cfg.aliases.mentions_all(q) or intents.is_collective(q)):
+            return call
+        try:
+            return catalog.validate(_with(call, device="all"), self.refs)
         except CallError:
             return call
 
