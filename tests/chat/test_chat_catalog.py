@@ -17,7 +17,8 @@ def test_tool_names_match_the_frozen_measurement_catalog():
     bench = json.loads(BENCH_CATALOG.read_text(encoding="utf-8"))
     assert [t["name"] for t in bench["tools"]] == catalog.tool_names()
     assert [t["id"] for t in bench["tools"]] == [t.id for t in TOOLS]
-    assert bench["period_kinds"] == list(catalog.PERIOD_KINDS)
+    # rok (E6 po powrocie) dopisany na końcu – migawka pomiaru z 6.12 zostaje bez zmian
+    assert bench["period_kinds"] + ["this_year", "last_year", "year"] == list(catalog.PERIOD_KINDS)
 
 
 def test_catalog_has_t1_to_t11_and_three_control_options():
@@ -209,3 +210,12 @@ def test_events_canonical_form():
         assert validate({"tool": "events", "args": args}) == base, args
     in_period = validate({"tool": "events", "args": {"device": "all", "period": {"kind": "last_n_days", "n": 7}}})
     assert in_period["args"]["device"] is None and in_period["args"]["open_only"] is False
+
+
+def test_year_periods_pass_validation_and_year_needs_a_date():
+    for period in ({"kind": "this_year"}, {"kind": "last_year"}, {"kind": "year", "date": "2026"}):
+        assert validate({"tool": "energy_summary", "args": {"device": "all", "period": period}})["args"]["period"] == period
+    with pytest.raises(CallError, match="wymaga pola 'date'"):
+        validate({"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "year"}}})
+    text = catalog.prompt_text()
+    assert "- this_year:" in text and "- last_year:" in text and "- year date YYYY:" in text

@@ -203,12 +203,27 @@ def _compute(ctx: ToolContext, ids: list[str], rng, group_by: str) -> dict:
     return part
 
 
+def _full_days_only(ctx: ToolContext, rng, group_by: str):
+    """Rok bieżący („w tym roku”, „w 2026”) kończy się na „teraz” i jest dłuższy niż limit danych minutowych: liczymy z danych
+    dobowych do ostatniej północy – bez bieżącej, niepełnej doby (limit 366 zamiast 92 dni). Zakres w odpowiedzi pokazuje
+    faktyczny koniec. Inne rodzaje okresów (np. `range`) zostają bez zmian – dopytanie o krótszy okres (D3)."""
+    if rng.kind not in ("this_year", "year") or group_by not in ("none", "day", "state", "component") or base.is_day_aligned(rng, ctx.tz):
+        return rng, False
+    s, e = rng.start.astimezone(ctx.tz), rng.end.astimezone(ctx.tz)
+    if (s.hour, s.minute, s.second, s.microsecond) != (0, 0, 0, 0) or rng.duration <= timedelta(
+            days=ctx.limit("minute_data_days"), hours=1):
+        return rng, False
+    end = datetime.combine(e.date(), datetime.min.time(), tzinfo=ctx.tz)
+    return base.periods.Range(rng.start, end, rng.kind), True
+
+
 def energy_summary(ctx: ToolContext, args: dict) -> ToolResult:
     device, group_by, compare = args["device"], args["group_by"], args["compare"]
     ids, skipped = base.energy_devices(ctx, device)
     if not ids:
         return base.no_energy("energy_summary", args, ctx, device)
     rng = base.periods.resolve(args["period"], ctx.now, ctx.tz)
+    rng, full_days_only = _full_days_only(ctx, rng, group_by)
     result = ToolResult("energy_summary", args, period=base.period_info(rng, ctx.tz))
     if base.full_minutes(rng)[2] == 0:
         result.status = "empty_range"
@@ -226,6 +241,8 @@ def energy_summary(ctx: ToolContext, args: dict) -> ToolResult:
                    "skipped": skipped, "sources": base.sources(ctx, ids), "source_table": part["source_table"],
                    "computed_until": part["computed_until"] and part["computed_until"].astimezone(ctx.tz).isoformat(),
                    **base.day_types(ctx, rng)}
+    if full_days_only:
+        result.meta["full_days_only"] = True
     result.rows = part["rows"]
     if compare == "previous":
         prev = base.periods.previous(args["period"], rng, ctx.tz)

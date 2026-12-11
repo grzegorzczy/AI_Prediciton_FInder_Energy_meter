@@ -94,7 +94,11 @@ def test_compare_pair_gives_current_period():
     "Zużycie wczoraj od 8:00",                              # godzina
     "Ile zużyjemy w przyszłym miesiącu?",                   # przyszłość
     "Ile zużyto tydzień temu?",
-    "Zużycie w tym roku",
+    "Zużycie w ostatnim roku",                              # kroczące 365 dni czy rok kalendarzowy? – nie rozstrzygamy
+    "Zużycie przez cały rok",
+    "Ile zużywamy w skali roku?",
+    "Zużycie rok temu",
+    "Zużycie w 2026 w porównaniu z 2025",                   # dwa różne lata
     "Zużycie w ostatnim kwartale",
     "Zużycie od wczoraj",
     "Zużycie od listopada",
@@ -150,3 +154,40 @@ def test_every_found_period_passes_catalog_validation():
 def test_month_named_for_sql_hint(q, expected):
     got = period_words.month_named(q, NOW)
     assert (got or {}).get("date") == expected
+
+
+@pytest.mark.parametrize("text, period", [
+    ("Zużycie w tym roku", {"kind": "this_year"}),
+    ("Ile kosztowała energia w bieżącym roku?", {"kind": "this_year"}),
+    ("Koszt energii od początku roku", {"kind": "this_year"}),
+    ("Ile energii zużył pasteryzator w zeszłym roku?", {"kind": "last_year"}),
+    ("Koszt w poprzednim roku", {"kind": "last_year"}),
+    ("Koszt z ubiegłego roku", {"kind": "last_year"}),
+    ("Ile zużyły wszystkie maszyny w 2026?", {"kind": "year", "date": "2026"}),
+    ("Zużycie w 2025 roku", {"kind": "year", "date": "2025"}),
+    ("Zużycie w 2026 r.", {"kind": "year", "date": "2026"}),
+    ("Koszt za rok 2026", {"kind": "year", "date": "2026"}),
+    ("Koszt w roku 2026", {"kind": "year", "date": "2026"}),
+    ("Zużycie w całym 2026 roku", {"kind": "year", "date": "2026"}),
+    ("ZUZYCIE W TYM ROKU", {"kind": "this_year"}),
+])
+def test_year_periods(text, period):
+    assert decisive(text) == period
+    assert catalog.validate({"tool": "energy_summary", "args": {"device": "all", "period": period}})
+
+
+def test_year_inside_a_date_or_month_is_not_a_separate_period():
+    assert decisive("Koszt w listopadzie 2026 roku") == {"kind": "month", "date": "2026-11"}
+    assert decisive("Zużycie 1 grudnia 2026 r.") == {"kind": "day", "date": "2026-12-01"}
+    assert decisive("Raport za 2026-11") == {"kind": "month", "date": "2026-11"}
+    assert decisive("Zużycie od 1.12.2026 do 5.12.2026") == {"kind": "range", "from": "2026-12-01", "to": "2026-12-05"}
+
+
+def test_numbers_with_units_are_not_years():
+    assert decisive("Ile razy moc przekroczyła próg dla 2000 kWh wczoraj?") == {"kind": "yesterday"}
+    assert decisive("Kiedy koszt wyszedł powyżej 2000 zł w tym tygodniu?") == {"kind": "this_week"}
+    assert period_words.find("Rachunek za 2000 zł", NOW).hits == ()
+
+
+def test_this_year_compared_with_last_year_gives_this_year():
+    assert decisive("Zużycie w tym roku w porównaniu z zeszłym rokiem") == {"kind": "this_year"}

@@ -235,6 +235,9 @@ def _empty_range() -> str:
     return "Brak danych od północy – okres dopiero się zaczął, nie ma jeszcze pełnej minuty pomiaru."
 
 
+FULL_DAYS_NOTE = "Okres dłuższy niż {days} dni liczony z danych dobowych – do ostatniej pełnej doby, bez dzisiejszej."
+
+
 def _energy_summary(cfg, r, a: Answer, limit: int) -> None:
     s, m = r.summary, r.meta
     who = _name(cfg, r.args["device"])
@@ -252,6 +255,8 @@ def _energy_summary(cfg, r, a: Answer, limit: int) -> None:
     a.notes += [n for n in (_coverage_note(s.get("coverage"), s.get("energy_estimate_kwh"), s.get("cost_estimate_zl")),
                             PROVISIONAL_NOTE if s.get("price_provisional") else None, _skipped_note(cfg, m.get("skipped")),
                             _day_type_note(m)) if n]
+    if m.get("full_days_only"):
+        a.notes.append(FULL_DAYS_NOTE.format(days=cfg.limits["minute_data_days"]))
     gb = r.args.get("group_by", "none")
     if gb in ("day", "hour"):
         head = "Doba" if gb == "day" else "Godzina"

@@ -184,6 +184,18 @@ Model lokalny (`aip-ollama`) startuje niezależnie od Tailscale (bez portów). Z
 * Przedział to suma 10. i 90. percentyla dób danego typu dnia; gdy odstająca doba przesuwa średnią poza te percentyle,
   przedział domykamy do średniej, bo inaczej szacunek leżałby poza własnym przedziałem niepewności.
 
+## Okres „rok” (E6 po powrocie)
+
+* Rodzaje okresu: `this_year` („w tym roku”, „od początku roku” – od 1 stycznia do teraz), `last_year` („w zeszłym / poprzednim /
+  ubiegłym roku”), `year` z datą `RRRR` („w 2026”, „w 2025 roku”, „za rok 2026”). Rok w dacie albo przy miesiącu („w listopadzie
+  2026 roku”) nie jest osobnym okresem. „W ostatnim roku”, „cały rok”, „w skali roku”, „rok temu” – niejednoznaczne, kod nie
+  rozstrzyga. Liczba z jednostką („za 2000 zł”) to nie rok.
+* Rok mieści się w limicie danych dobowych (366 dni): T1 (energia i koszt, także raport CSV dobowy), T6, T9. Narzędzia na danych
+  minutowych (limit 92 dni: T2, T3, T5, T8) dopytują o krótszy okres.
+* T1 dla roku bieżącego liczy z `energy_daily` **do ostatniej pełnej doby** (bez dzisiejszej); zakres na karcie pokazuje faktyczny
+  koniec, a pod odpowiedzią jest uwaga. Porównanie z poprzednim okresem: do tego samego dnia rok wcześniej.
+* Zmiana dodaje trzy linie do stałego prefiksu promptu – wynik 17/20 i pomiary trafności wymagają nowego zbioru niewidzianego.
+
 ## Test na aip-test (k6)
 
 `tests/run-chat-k6.sh` (blokada `aip-test`, profil compose `chat`): baza z migracjami i danymi testowymi

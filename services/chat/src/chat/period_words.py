@@ -5,9 +5,9 @@ Kod rozpoznaje okres tak jak aliasy urządzeń. Wynik ma dwa zastosowania:
   * rozstrzygnięcie przez kod (router): wyrażenie jednoznaczne, a model podał okres o innym zakresie → wygrywa kod (D1),
     w chat_log „okres z kodu” (tool_args.period_source = "code" + okres modelu).
 Słownik pisany z D2 (rodzaje: now, today, yesterday, days_ago, this_week, last_week, last_n_days, last_n_hours, last_weekend,
-this_month, last_month, month, day, range), z decyzjami U2 („w ostatnim tygodniu” = ostatnie 7 dni) i C7 („w ostatnim miesiącu”
+this_month, last_month, month, day, range; od E6 „po powrocie” także this_year, last_year, year), z decyzjami U2 („w ostatnim tygodniu” = ostatnie 7 dni) i C7 („w ostatnim miesiącu”
 = ostatnie 30 dni). Jednoznaczny = jeden okres w pytaniu i żadnego wyrażenia, którego słownik nie umie przełożyć na rodzaj z D2
-(dzień tygodnia, pora dnia, godzina, przyszłość, rok, kwartał, „od wczoraj”…). Para „ten / poprzedni” (porównanie) → okres bieżący.
+(dzień tygodnia, pora dnia, godzina, przyszłość, kwartał, „ostatni rok”, „cały rok”, „rok temu”, „od wczoraj”…). Para „ten / poprzedni” (porównanie) → okres bieżący.
 Normalizacja jak w aliasach (małe litery, bez polskich znaków), ale daty zostają w całości („1.12.2026”, „2026-12-01”).
 """
 from __future__ import annotations
@@ -61,6 +61,9 @@ _MONTH_WORD = r"(?:miesiac|miesiaca|miesiacu|miesiacem)"
 _THIS = r"(?:ten|tym|tego|biezac\w*|obecn\w*)"
 _PREV = r"(?:zeszl\w*|poprzedni\w*|ubiegl\w*)"
 _LAST = r"ostatni\w*"
+_YEAR_WORD = r"(?:rok|roku|rokiem)"
+_YEAR = r"(?P<y>20\d{2})"
+_UNIT = r"kw|kwh|wh|mwh|va|var|v|a|hz|zl|zlotych|godzin\w*|minut\w*|sekund\w*|dni|razy|obrot\w*"   # „za 2000 zł” to nie rok
 
 # (wzorzec, rodzaj albo None = wyrażenie niejednoznaczne). Kolejność bez znaczenia: krótsze trafienie zawarte w dłuższym odpada.
 _RULES: tuple[tuple[str, str | None], ...] = (
@@ -85,6 +88,12 @@ _RULES: tuple[tuple[str, str | None], ...] = (
     (rf"(?:{_LAST}|{_PREV}) weekend\w*|weekend\w*", "last_weekend"),
     (rf"{_THIS} {_MONTH_WORD}|od poczatku miesiaca", "this_month"),
     (rf"{_PREV} {_MONTH_WORD}", "last_month"),
+    # rok (E6 po powrocie): „w tym roku”, „od początku roku”, „w zeszłym roku”, „w 2026”, „w 2026 roku”, „w roku 2026”, „za rok 2026”
+    (rf"{_THIS} {_YEAR_WORD}|od poczatku roku", "this_year"),
+    (rf"{_PREV} {_YEAR_WORD}", "last_year"),
+    (rf"(?:w|we|za|z|dla) (?:cal\w+ )?(?:{_YEAR_WORD} )?{_YEAR}(?: (?:{_YEAR_WORD}|r)|(?! (?:{_UNIT})(?!\S)))", "year"),
+    (rf"{_YEAR_WORD} {_YEAR}", "year"),
+    (rf"{_YEAR} (?:{_YEAR_WORD}|r)", "year"),
     # niejednoznaczne: rodzaju z D2 nie da się ustalić bez zgadywania – kod nie rozstrzyga
     (r"(?:ten|tym|najblizsz\w*|przyszl\w*|nastepn\w*|kazd\w*|ktor\w*) weekend\w*", None),
     (r"poniedzialek|wtorek|wtorku|sroda|srode|srody|czwartek|czwartku|piatek|piatku|sobota|sobote|soboty|sobotach"
@@ -92,13 +101,13 @@ _RULES: tuple[tuple[str, str | None], ...] = (
     (r"rano|rankiem|wieczor\w*|w nocy|noca|nocna|po poludniu|przed poludniem|poludni\w*|o godzinie|miedzy", None),
     (r"\d{1,2}:\d{2}", None),
     (r"jutr\w*|pojutrz\w*|przyszl\w*|nastepn\w*|najblizsz\w*|do konca", None),
-    (rf"(?:tydzien|miesiac|rok|kwartal) temu|kwartal\w*|pol roku|(?:{_THIS}|{_PREV}|{_LAST}|caly|calym) (?:rok|roku)"
-     r"|od poczatku roku", None),
+    (rf"(?:tydzien|miesiac|rok|kwartal) temu|kwartal\w*|pol roku|(?:{_LAST}|caly|calym|calego) (?:rok|roku)"
+     r"|w skali roku|w ciagu roku|rocznie|roczn\w+", None),
     (rf"(?:od|do) {_MON}|od (?:wczoraj|przedwczoraj)\w*", None),
 )
 _COMPILED = tuple((re.compile(rf"(?<!\S)(?:{p})(?!\S)"), kind) for p, kind in _RULES)
 _PAIRS = {frozenset({"this_week", "last_week"}): "this_week", frozenset({"this_month", "last_month"}): "this_month",
-          frozenset({"today", "yesterday"}): "today"}
+          frozenset({"today", "yesterday"}): "today", frozenset({"this_year", "last_year"}): "this_year"}
 
 
 def normalize(text: str) -> str:
@@ -179,6 +188,8 @@ def _period(kind: str, m: re.Match, today: date) -> dict | None:
             mo = MONTH_BY_FORM[g["m"]]
             y = int(g["y"]) if g.get("y") else _latest(mo, None, today)
         return {"kind": "month", "date": f"{y:04d}-{mo:02d}"} if 1 <= mo <= 12 else None
+    if kind == "year":
+        return {"kind": "year", "date": g["y"]}
     if kind in ("days_ago", "last_n_days", "last_n_hours"):
         n = _int(g["n"])
         return {"kind": kind, "n": n} if n else None
@@ -204,6 +215,10 @@ def find(question: str, now: datetime) -> PeriodFound:
     # trafienie zawarte w dłuższym odpada („w ostatni weekend” ≠ dodatkowo „weekend”; „od 1 do 5 grudnia” ≠ „5 grudnia”)
     hits = [h for h in raw if not any(o is not h and o.start <= h.start and h.end <= o.end
                                       and (o.end - o.start) > (h.end - h.start) for o in raw)]
+    # rok, który jest częścią daty albo miesiąca („w listopadzie 2026 roku”, „1 grudnia 2026 r.”), nie jest osobnym okresem
+    hits = [h for h in hits if not ((h.period or {}).get("kind") == "year" and any(
+        o is not h and o.period is not None and o.period.get("kind") != "year" and o.start < h.end and h.start < o.end
+        for o in hits))]
     hits = sorted({(h.start, h.end, repr(h.period)): h for h in hits}.values(), key=lambda h: (h.start, h.end))
     periods: list[dict] = []
     for h in hits:

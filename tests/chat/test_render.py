@@ -146,3 +146,10 @@ def test_window_messages():
     # review k4b pkt 3 (rozgrzewanie) i review pomiaru pkt 4 (ścieżka SQL)
     assert render.WARMING_UP == "Model się uruchamia (ok. 3–4 min)."
     assert render.SQL_WAIT == "Piszę zapytanie do bazy – to potrwa ok. 2 min."
+
+
+def test_t1_current_year_note_says_today_is_not_included(cfg):
+    r = samples.energy_summary()
+    assert not any("pełnej doby" in n for n in card(cfg, r).notes)
+    r.meta["full_days_only"] = True                                         # E6 po powrocie: „w tym roku” z danych dobowych
+    assert "Okres dłuższy niż 92 dni liczony z danych dobowych – do ostatniej pełnej doby, bez dzisiejszej." in card(cfg, r).notes

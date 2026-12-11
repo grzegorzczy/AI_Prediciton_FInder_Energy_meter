@@ -3,7 +3,8 @@
 Zakres liczy KOD, nigdy model (D1: arytmetyka dat to najczęstszy błąd małych modeli). Zasady:
   * doba = od północy do północy czasu lokalnego (23 h w dniu zmiany na czas letni, 25 h na zimowy);
   * tydzień od poniedziałku; miesiąc od 1. dnia;
-  * okresy bieżące (today, this_week, this_month, bieżący `month`) kończą się na „teraz”;
+  * okresy bieżące (today, this_week, this_month, this_year, bieżący `month` / `year`) kończą się na „teraz”;
+  * rok (E6 po powrocie): this_year = od 1 stycznia do teraz, last_year = poprzedni rok kalendarzowy, `year` z datą „RRRR”;
   * „ostatnie N dni / godzin” – kroczące jak w Grafanie: teraz − N × 24 h (czas bezwzględny, także przez zmianę czasu);
   * last_weekend – ostatni ZAKOŃCZONY weekend (w sobotę i niedzielę: poprzedni); sobota 00:00 → poniedziałek 00:00;
   * range: data bez godziny w `to` obejmuje cały ten dzień („od 1 do 5 grudnia” = do 6.12 00:00); koniec przycinany do teraz;
@@ -81,6 +82,13 @@ def _parse_month(text: str) -> tuple[int, int]:
     return year, month
 
 
+def _parse_year(text: str) -> int:
+    if not (isinstance(text, str) and len(text) == 4 and text.isdigit()):
+        raise PeriodError(f"rok: niepoprawna wartość {text!r} (oczekiwane RRRR)")
+    _too_old(date(int(text), 1, 1))
+    return int(text)
+
+
 def _parse_point(text: str, tz: ZoneInfo, is_end: bool) -> datetime:
     """Data albo data z godziną (czas lokalny). Sama data w `to` = koniec tego dnia (następna północ)."""
     t = text.strip().replace(" ", "T")
@@ -135,6 +143,15 @@ def resolve(period: dict, now: datetime, tz: ZoneInfo) -> Range:
     if kind == "last_month":
         first = _month_start(today.year, today.month)
         return Range(_midnight(_add_months(first, -1), tz), _midnight(first, tz), kind)
+    if kind == "this_year":
+        return Range(_midnight(date(today.year, 1, 1), tz), now, kind)
+    if kind == "last_year":
+        return Range(_midnight(date(today.year - 1, 1, 1), tz), _midnight(date(today.year, 1, 1), tz), kind)
+    if kind == "year":
+        year = _parse_year(period["date"])
+        if year > today.year:
+            raise PeriodError(f"rok {year} jest w przyszłości")
+        return Range(_midnight(date(year, 1, 1), tz), _earlier(_midnight(date(year + 1, 1, 1), tz), now), kind)
     if kind == "last_weekend":
         wd = today.weekday()                                    # pn = 0 … nd = 6
         saturday = today - timedelta(days=wd + 2) if wd <= 4 else today - timedelta(days=wd - 5 + 7)
@@ -197,6 +214,14 @@ def previous(period: dict, rng: Range, tz: ZoneInfo) -> Range:
         start = _midnight(_add_months(rng.start.date(), -1), tz)
         if kind == "this_month" or is_current_month:
             end = _earlier(_wall_shift(rng.end, tz, months=-1), rng.start)
+        else:
+            end = rng.start
+        return Range(start, end, kind)
+    if kind in ("this_year", "last_year", "year"):
+        start = _midnight(_add_months(rng.start.date(), -12), tz)
+        year_end = _midnight(_add_months(rng.start.date(), 12), tz)
+        if rng.end.astimezone(UTC) < year_end.astimezone(UTC):            # rok bieżący: do tego samego dnia i godziny rok wcześniej
+            end = _earlier(_wall_shift(rng.end, tz, months=-12), rng.start)
         else:
             end = rng.start
         return Range(start, end, kind)

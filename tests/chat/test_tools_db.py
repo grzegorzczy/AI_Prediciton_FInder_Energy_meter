@@ -213,6 +213,35 @@ def test_t1_period_limits(env):
         call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2025-11-01", "to": "2026-11-30"})
 
 
+@pytest.mark.parametrize("period", [{"kind": "this_year"}, {"kind": "year", "date": "2026"}])
+def test_t1_current_year_uses_daily_data_up_to_the_last_full_day(env, period):
+    """E6 po powrocie: rok bieżący kończy się „teraz” i ma > 92 dni – T1 liczy z energy_daily do ostatniej północy."""
+    r = call(env, "energy_summary", device="sim_chlodnia", period=period)
+    start, end = span(r)
+    assert start == datetime(2026, 1, 1, tzinfo=TZ) and end == datetime(2026, 12, 2, tzinfo=TZ)
+    assert r.meta["source_table"] == "energy_daily" and r.meta["full_days_only"] is True
+    same = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2026-01-01", "to": "2026-12-01"})
+    assert span(same) == (start, end) and "full_days_only" not in same.meta
+    assert r.summary["energy_kwh"] == same.summary["energy_kwh"] and r.summary["cost_zl"] == same.summary["cost_zl"]
+    by_day = call(env, "energy_summary", device="sim_chlodnia", period=period, group_by="day")
+    assert by_day.meta["full_days_only"] is True and by_day.rows[-1]["key"] == "2026-12-01"
+    cmp_ = call(env, "energy_summary", device="sim_chlodnia", period=period, compare="previous")
+    assert cmp_.meta["previous"]["period"]["to"].startswith("2025-12-02T00:00") and \
+        cmp_.meta["previous"]["source_table"] == "energy_daily"
+
+
+def test_t1_last_year_and_minute_tools_with_year(env):
+    r = call(env, "energy_summary", device="all", period={"kind": "last_year"})
+    assert r.meta["source_table"] == "energy_daily" and "full_days_only" not in r.meta
+    assert r.status == "no_data"                               # dane testowe zaczynają się w 2026
+    with pytest.raises(PeriodTooLong):                         # T2 czyta dane minutowe (92 dni) – kod dopyta o krótszy okres
+        call(env, "ranking", measure="cost", period={"kind": "this_year"})
+    q = call(env, "data_quality", device="all", period={"kind": "this_year"})          # T9: limit dobowy 366 dni
+    assert span(q)[0] == datetime(2026, 1, 1, tzinfo=TZ)
+    ev = call(env, "events", period={"kind": "this_year"}, open_only=False)             # T6: limit 366 dni
+    assert span(ev)[0] == datetime(2026, 1, 1, tzinfo=TZ)
+
+
 def test_t1_empty_range_at_midnight(env):
     r = call(env, "energy_summary", now=datetime(2026, 12, 2, 0, 0, tzinfo=TZ), device="sim_chlodnia",
              period={"kind": "today"})
