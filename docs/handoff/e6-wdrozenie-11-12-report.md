@@ -26,7 +26,7 @@ Prompt zamrożony: stały prefiks `docs/handoff/e6-prompt-prefix-e18b1e4.txt`, S
 | Testy bez sieci (Konwencje) | **1038 passed, 2 skipped** |
 | `mem-anon.sh` | wszystko „ok”; `aip-chat` 57 / 256 MiB, `aip-ollama` 4094 / 7168 MiB; `oom_kill` 0; `MemAvailable` 7,8 GB na koniec |
 
-Ze starego pliku obrazów: w katalogu leżały zrzuty 05 i 06 zapisane przez architekta (09:36, ta sama treść, większe pliki) –
+Uwaga: w katalogu `docs/images/etap6` leżały zrzuty 05 i 06 zapisane przez architekta (09:36, ta sama treść, większe pliki) –
 zastąpiły moje kopie (`81ad6e2`), przed scaleniem.
 
 ## Krok 4 – pomiar na prawdziwym modelu (gemma3:4b, produkcja, tylko odczyt; zapis tylko `chat_log` 37–62)
