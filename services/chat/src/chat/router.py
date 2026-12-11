@@ -434,8 +434,11 @@ class Router:
     def _complete(self, q, call, thread, history, now, entry, reply, t0, chosen: bool = False,
                   override: dict | None = None) -> Outcome:
         # chosen: wywołanie z przycisku – urządzenie wybrał człowiek, więc bez kontroli „czy pytanie je wymienia”
-        ask = ((None if chosen else self._device_question(q, call, history) or self._year_question(q, call, now))
-               or self._missing_question(call))
+        year = self._year_question(q, call, now)
+        device = None if chosen else self._device_question(q, call, history)
+        if device and year:                           # najpierw urządzenie; po wyborze – przyciski roku (okres usunięty)
+            device = (device[0], tuple(replace(c, call=_without_period(c.call)) if c.call else c for c in device[1]))
+        ask = device or (None if chosen else year) or self._missing_question(call, year)
         if ask is not None:
             text, choices = ask
             return self._finish(Outcome("clarify", q, render.message(text), call=call, choices=choices),
@@ -522,9 +525,14 @@ class Router:
         return tuple(out)
 
     def _year_question(self, q: str, call: dict, now: datetime) -> tuple[str, tuple[Choice, ...]] | None:
-        """„Cały rok” / „w skali roku” bez innego okresu w pytaniu: nie zgadujemy (i nie bierzemy okresu od modelu) – przyciski."""
-        tool = catalog.TOOL_BY_NAME[call["tool"]]
-        if tool.param("period") is None or (call["tool"] == "events" and call["args"].get("open_only")):
+        """„Cały rok” / „w skali roku” bez innego okresu w pytaniu: nie zgadujemy (i nie bierzemy okresu od modelu) – przyciski.
+        Tylko narzędzia, które liczą rok (dane dobowe: T1 bez podziału na godziny, T6, T9, CSV dobowy); pozostałe mają limit
+        92 dni i dopytają o krótszy okres jak dotąd (review 11.12)."""
+        a = call["args"]
+        yearly = (call["tool"] == "energy_summary" and a.get("group_by", "none") in ("none", "day", "state", "component")
+                  or call["tool"] == "data_quality" or (call["tool"] == "events" and not a.get("open_only"))
+                  or (call["tool"] == "csv_report" and a.get("report") == "energy_daily"))
+        if not yearly:
             return None
         kind = period_words.year_question(q, now.astimezone(self.cfg.timezone))
         if kind is None:
@@ -532,13 +540,15 @@ class Router:
         text, options = YEAR_QUESTIONS[kind]
         return text, tuple(Choice(label, call=_with(call, period=p)) for label, p in options)
 
-    def _missing_question(self, call: dict) -> tuple[str, tuple[Choice, ...]] | None:
+    def _missing_question(self, call: dict, year=None) -> tuple[str, tuple[Choice, ...]] | None:
         gaps = catalog.missing(call)
         if "metric" in gaps:
             dev = self.cfg.devices.get(call["args"].get("device") or "")
             names = sorted(dev.metrics) if dev else list(catalog.METRICS)
             return ("O którą wielkość chodzi?", tuple(Choice(catalog.METRICS[m].label, call=_with(call, metric=m))
                                                      for m in names))
+        if "period" in gaps and year:
+            return year
         if "period" in gaps:
             return ("Za jaki okres?", tuple(Choice(label, call=_with(call, period=p)) for label, p in PERIOD_CHOICES))
         if gaps:
@@ -607,6 +617,12 @@ def _with(call: dict, **args) -> dict:
     """Wywołanie z podmienionymi argumentami – w postaci skróconej (przycisk dopytania, D4)."""
     c = compact_call(call)
     c["args"].update(args)
+    return c
+
+
+def _without_period(call: dict) -> dict:
+    c = compact_call(call)
+    c["args"].pop("period", None)
     return c
 
 

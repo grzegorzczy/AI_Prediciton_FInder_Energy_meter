@@ -16,7 +16,10 @@ Stany po powrocie (E6 krok 1a, review 11.12):
     wiersz może jeszcze mówić „ok, 0,4 dnia” – wtedy liczby dni nie podajemy (szablon);
   * uczenie modelu po wymianie łożyska: otwarte zdarzenie `model_unavailable` (kategoria `data`) z `reason: window_open` →
     `model_learning` (okno nauki). Oceny IF i wiersze trendu sprzed pierwszej doby okna dotyczą starego łożyska: ocen nie
-    zwracamy, a trend dostaje `before_replacement`.
+    zwracamy (w oknie nauki model nie ocenia, a analityka nie zamyka zdarzenia `anomaly` starego modelu – review 11.12), trend
+    dostaje `before_replacement`;
+  * przy przekroczonym progu otwarte zdarzenie `trend` (zamyka je dopiero obliczenie dobowe) nie trafia do odpowiedzi – jego
+    komunikat podaje liczbę dni, która straciła sens.
 """
 from __future__ import annotations
 
@@ -122,6 +125,13 @@ def pump_condition(ctx: ToolContext, args: dict) -> ToolResult:
     result = ToolResult("pump_condition", args, period={"kind": "now", "from": ctx.now.astimezone(ctx.tz).isoformat(),
                                                         "to": ctx.now.astimezone(ctx.tz).isoformat()})
     events = ctx.query(LEVEL_SQL, p)
+    learning_row = ctx.one(LEARNING_SQL, p)
+    learning = _learning(learning_row)
+    if learning:
+        events = [e for e in events if not (e["kind"] == "anomaly" and e["opened_at"] < learning_row["opened_at"])]
+    critical = next((e for e in events if e["kind"] == "vibration" and e["severity"] == "critical"), None)
+    if critical:
+        events = [e for e in events if e["kind"] != "trend"]
     top = events[0] if events else None
     running = ctx.one(RUNNING_SQL, p) or {}
     now_row = ctx.one(NOW_SQL, p)
@@ -129,14 +139,11 @@ def pump_condition(ctx: ToolContext, args: dict) -> ToolResult:
     trend_rows = ctx.query(TREND_SQL, {**p, "today": today, "since": today - timedelta(days=max(days_back, 14))})
     anomaly = ctx.one(ANOMALY_SQL, p) or {}
     latest = _trend(trend_rows[0]) if trend_rows else None
-    learning = _learning(ctx.one(LEARNING_SQL, p))
     if learning:
         first = date.fromisoformat(learning["train_from"])
         if latest:
             latest["before_replacement"] = date.fromisoformat(latest["local_day"]) < first
-        if anomaly.get("last_bucket") and anomaly["last_bucket"].astimezone(ctx.tz).date() < first:
-            anomaly = {}                                       # oceny modelu starego łożyska
-    critical = next((e for e in events if e["kind"] == "vibration" and e["severity"] == "critical"), None)
+        anomaly = {}                                           # w oknie nauki nie ma oceny – oceny są ze starego modelu
     result.summary = {
         "level": top["severity"] if top else "none",
         "level_kind": top["kind"] if top else None,

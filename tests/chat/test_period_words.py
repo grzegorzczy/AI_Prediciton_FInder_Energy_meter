@@ -225,7 +225,8 @@ def test_this_year_compared_with_last_year_gives_this_year():
 
 @pytest.mark.parametrize("text", ["Zużycie w ostatnim roku", "Ile zużyła chłodnia przez ostatni rok?",
                                   "Koszt energii w ciągu ostatniego roku", "Zużycie za ostatnie 12 miesięcy",
-                                  "Zużycie z ostatnich dwunastu miesięcy"])
+                                  "Zużycie z ostatnich dwunastu miesięcy", "Ile zużył pasteryzator w ostatnich 12 miesiącach?",
+                                  "Koszt za ostatnie 12 miesiące"])
 def test_last_year_rolling_is_365_days(text):
     assert decisive(text) == {"kind": "last_n_days", "n": 365}
 
@@ -235,6 +236,12 @@ def test_last_year_rolling_is_365_days(text):
     ("Ile zużywamy w skali roku?", "per_year"), ("Ile to będzie w skali roku za cały rok?", "per_year"),
     ("Zużycie w całym 2026 roku", None), ("Zużycie za cały zeszły rok", None), ("Zużycie cały rok 2026", None),
     ("Zużycie w ostatnim roku", None), ("Ile w skali roku, licząc z tego miesiąca?", None), ("Zużycie wczoraj", None),
-    ("Zużycie rocznie", None)])
+    ("Zużycie rocznie", None), ("Ile to w skali całego roku?", "per_year")])
 def test_year_question(text, kind):
     assert period_words.year_question(text, NOW) == kind
+
+
+@pytest.mark.parametrize("text", ["Zużycie w ostatnim roku kalendarzowym", "Koszt za ostatni rok obrotowy",
+                                  "Zużycie od ostatniego roku"])
+def test_last_year_with_qualifier_is_not_365_days(text):
+    assert decisive(text) is None

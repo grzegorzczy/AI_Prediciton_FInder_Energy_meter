@@ -265,7 +265,12 @@ def energy_summary(ctx: ToolContext, args: dict) -> ToolResult:
         result.meta["data_days"] = _data_days(ctx, ids, rng)
     result.rows = part["rows"]
     if compare == "previous":
-        prev = base.periods.previous(args["period"], rng, ctx.tz)
+        if full_days_only and rng.kind == "last_n_days":   # pełne doby: tyle samo dób kalendarzowych wcześniej (zmiana czasu)
+            d0, d1 = rng.start.astimezone(ctx.tz).date(), rng.end.astimezone(ctx.tz).date()
+            start = datetime.combine(d0 - (d1 - d0), datetime.min.time(), tzinfo=ctx.tz)
+            prev = base.periods.Range(start, rng.start, rng.kind)
+        else:
+            prev = base.periods.previous(args["period"], rng, ctx.tz)
         prev_part = _compute(ctx, ids, prev, "none")
         result.meta["previous"] = {"period": base.period_info(prev, ctx.tz), "summary": prev_part["summary"],
                                    "source_table": prev_part["source_table"]}

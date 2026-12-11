@@ -451,8 +451,8 @@ def threshold_exceeded_sentence(x: dict) -> str:
     (ostatni wiersz trendu jest z końca poprzedniej doby i mógłby dać „0,4 dnia” przy przekroczonym progu)."""
     unit = x.get("unit") or "mm/s"
     worst = "" if x.get("value_worst") is None else f"; najwyższa mediana 15 min pracy {unit_value(x['value_worst'], unit)}"
-    return (f"Próg {num(x['threshold'], 1)}{NBSP}{unit} jest przekroczony od {dt_text(x['since'])} (alarm krytyczny{worst}) – "
-            "szacowanej liczby dni do przekroczenia progu nie podaję.")
+    return (f"Próg {num(x['threshold'], 1)}{NBSP}{unit} został przekroczony {dt_text(x['since'])} – alarm krytyczny drgań jest "
+            f"nadal otwarty{worst}; szacowanej liczby dni do przekroczenia progu nie podaję.")
 
 
 def learning_sentence(x: dict) -> str:
@@ -482,7 +482,7 @@ def _pump_condition(cfg, r, a: Answer, limit: int) -> None:
               f"{unit_value(s.get('vibration_mm_s'), 'mm/s')}, temperatura łożyska {unit_value(s.get('bearing_temperature_c'), '°C')}"
               f"{'' if s.get('running_now') else ' (pompa teraz nie pracuje)'}. ")
     if exceeded:
-        a.text += threshold_exceeded_sentence(exceeded)
+        a.text += threshold_exceeded_sentence(exceeded) + (" " + learning_sentence(learning) if learning else "")
     elif learning:
         a.text += learning_sentence(learning) + " " + forecast_after_replacement(s.get("trend"), learning)
     else:
@@ -500,6 +500,7 @@ def _pump_condition(cfg, r, a: Answer, limit: int) -> None:
         _table(a, ["Doba", "Mediana drgań", "Szacowana liczba dni", "Przedział"],
                [[date_text(date.fromisoformat(x["local_day"])), unit_value(x["day_median"], "mm/s"),
                  "poprzednie łożysko" if x.get("before_replacement") else
+                 "przy progu" if x["days_to_target"] is not None and float(x["days_to_target"]) < 0.05 else
                  num(x["days_to_target"], 1) if x["days_to_target"] is not None else TREND_REASON_PL.get(x["reason"], "—"),
                  "—" if x["days_lower"] is None or x.get("before_replacement") else (f"od {num(x['days_lower'], 1)}" + (
                      "" if x["upper_open"] or x["days_upper"] is None else f" do {num(x['days_upper'], 1)}"))]

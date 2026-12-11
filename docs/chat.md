@@ -200,7 +200,11 @@ Model lokalny (`aip-ollama`) startuje niezależnie od Tailscale (bez portów). Z
   „bez dzisiejszej doby” oraz – gdy danych jest mniej – „Dane w bazie obejmują X z 365 dób tego okresu (od …)”.
 * **„Cały rok”** bez innego okresu w pytaniu → dopytanie przyciskami: „w tym roku (od 1 stycznia)”, „w zeszłym roku”, „ostatnie
   365 dni”. **„W skali roku”** → „w tym roku (od 1 stycznia)”, „ostatnie 365 dni” – czat nie przelicza wyniku na rok. Dopytuje
-  kod (`period_words.year_question`), także gdy model sam wybrał okres. „W całym 2026 roku”, „cały zeszły rok” mają okres.
+  kod (`period_words.year_question`), także gdy model sam wybrał okres – tylko w narzędziach, które liczą rok (T1 bez podziału
+  na godziny, T6, T9, CSV dobowy); pozostałe (limit 92 dni) dopytują o krótszy okres jak dotąd. Gdy brakuje też urządzenia –
+  najpierw przyciski urządzeń, potem przyciski roku. „W całym 2026 roku”, „cały zeszły rok” mają okres. „W ostatnim roku
+  kalendarzowym / obrotowym”, „od ostatniego roku” – niejednoznaczne. Porównanie „ostatnich N dni” z poprzednim okresem: tyle
+  samo dób kalendarzowych wcześniej (zmiana czasu nie psuje wyrównania do dób).
 * **1 stycznia** (i do 92. dnia roku) „w tym roku” idzie danymi minutowymi od północy 1 stycznia do teraz; 1 stycznia pod
   odpowiedzią jest uwaga „Rok zaczął się dziś – wynik obejmuje tylko dzisiejszą dobę…”.
 * Zmiana dodaje trzy linie do stałego prefiksu promptu – wynik 17/20 i pomiary trafności wymagają nowego zbioru niewidzianego.
@@ -235,11 +239,16 @@ Testy: `tests/chat/test_app.py` (bez bazy), `tests/grafana/test_chat_dashboard.p
 
 ## T7 przy przekroczonym progu i po wymianie łożyska (E6 krok 1a)
 
-* **Próg przekroczony:** gdy otwarte jest zdarzenie `vibration` o poziomie Alarm krytyczny, T7 pisze „Próg 4,5 mm/s jest
-  przekroczony od … (alarm krytyczny; najwyższa mediana 15 min pracy …)” i nie podaje liczby dni – także wtedy, gdy ostatni
-  wiersz `trend_daily` (z końca poprzedniej doby) ma jeszcze status `ok`. Chwila = przejście w poziom krytyczny z
-  `details.transitions`. Trend z liczbą dni < 0,05 też nie jest podawany jako szacunek.
+* **Próg przekroczony:** gdy otwarte jest zdarzenie `vibration` o poziomie Alarm krytyczny, T7 pisze „Próg 4,5 mm/s został
+  przekroczony … – alarm krytyczny drgań jest nadal otwarty; najwyższa mediana 15 min pracy …” i nie podaje liczby dni – także
+  wtedy, gdy ostatni wiersz `trend_daily` (z końca poprzedniej doby) ma jeszcze status `ok`, a zdarzenie `trend` jest jeszcze
+  otwarte (zamyka je obliczenie dobowe) – to zdarzenie nie trafia wtedy do uwag. Chwila = przejście w poziom krytyczny z
+  `details.transitions`. Trend z liczbą dni < 0,05 (zdanie i tabela dób) – „przy progu”, nie szacunek.
 * **Uczenie modelu po wymianie łożyska:** gdy otwarte jest zdarzenie `model_unavailable` z `reason: window_open`, T7 pisze
   „Trwa uczenie modelu odchylenia od stanu zdrowego po wymianie łożyska – do …; ocena odchylenia od …”. Oceny modelu i wiersze
   trendu sprzed pierwszej doby okna nauki dotyczą poprzedniego łożyska: ocen nie pokazuje, a w tabeli dób wpisuje „poprzednie
   łożysko”. Nowy trend: „liczony od nowa od …”.
+  Otwarte zdarzenie `anomaly` starego modelu (analityka w oknie nauki go nie zamyka) też jest pomijane. Gdy po wymianie Alarm
+  krytyczny drgań jest jeszcze otwarty (zamyka go 60 min pracy w normie), odpowiedź podaje oba zdania.
+* Granica „poprzednie łożysko” = `train_from` z okna nauki; zakłada, że `train_from` = pierwsza pełna doba po montażu (jak
+  `trend_from`) – inaczej doby między nimi dostaną tę etykietę.

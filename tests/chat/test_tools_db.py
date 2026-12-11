@@ -222,6 +222,11 @@ def test_t1_last_365_days_are_full_days_from_daily_data_with_coverage(env):
     assert dd["expected"] == 365 and 0 < dd["days"] <= 365 and dd["first_day"] >= "2025-12-02"
     same = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2025-12-02", "to": "2026-12-01"})
     assert r.summary["energy_kwh"] == same.summary["energy_kwh"]
+    cmp_ = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 100}, compare="previous")
+    assert span(cmp_) == (datetime(2026, 8, 24, tzinfo=TZ), datetime(2026, 12, 2, tzinfo=TZ))    # przez zmianę czasu
+    prev = cmp_.meta["previous"]
+    assert (prev["period"]["from"], prev["period"]["to"]) == ("2026-05-16T00:00:00+02:00", "2026-08-24T00:00:00+02:00")
+    assert prev["source_table"] == "energy_daily"
     short = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 7})   # krótkie – bez zmian
     assert span(short)[1] == NOW and "full_days_only" not in short.meta
     with pytest.raises(PeriodTooLong):                     # ponad limit danych dobowych

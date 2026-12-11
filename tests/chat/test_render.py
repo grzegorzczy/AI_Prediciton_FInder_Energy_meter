@@ -162,7 +162,8 @@ def test_pump_threshold_exceeded_gives_no_days(cfg):
     r.summary["level"] = "critical"
     r.summary["threshold_exceeded"] = {"since": "2026-12-02T06:40:00+01:00", "value_worst": 4.62, "threshold": 4.5, "unit": "mm/s"}
     a = card(cfg, r)
-    assert f"Próg 4,5{NBSP}mm/s jest przekroczony od 2.12.2026 06:40" in a.text and f"4,62{NBSP}mm/s" in a.text
+    assert f"Próg 4,5{NBSP}mm/s został przekroczony 2.12.2026 06:40 – alarm krytyczny drgań jest nadal otwarty" in a.text
+    assert f"4,62{NBSP}mm/s" in a.text
     assert "Szacowana liczba dni" not in a.text and "awari" not in a.full_text().lower()
 
 
@@ -171,6 +172,9 @@ def test_pump_trend_at_zero_days_is_not_a_forecast(cfg):
     r.summary["trend"] = {**r.summary["trend"], "days_to_target": 0.0, "days_lower": 0.0, "days_upper": 1.0}
     a = card(cfg, r)
     assert "przy progu" in a.text and "Szacowana liczba dni" not in a.text and ": 0,0" not in a.text
+    r = samples.pump("ok", history=True)
+    r.rows = [{**r.rows[0], "days_to_target": 0.0}]
+    assert card(cfg, r).rows[0][2] == "przy progu"
 
 
 def test_pump_model_learning_after_bearing_replacement(cfg):

@@ -557,6 +557,26 @@ def test_last_year_rolling_overrides_the_model_period(cfg):
     assert out.status == "ok" and tools.calls[-1]["args"]["period"] == {"kind": "last_n_days", "n": 365}
 
 
+def test_whole_year_without_device_asks_device_then_year(cfg):
+    q = "Ile energii zużyto przez cały rok?"
+    r, fake, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"period": {"kind": "this_year"}}}})
+    out, thread = ask(r, q)
+    assert out.status == "clarify" and out.choices[-1].label == "Wszystkie urządzenia"
+    assert all("period" not in c.call["args"] for c in out.choices)
+    nxt = r.choose(out.choices[0], q, thread, NOW, session_id="s1")
+    assert nxt.status == "clarify" and [c.label for c in nxt.choices][0] == "w tym roku (od 1 stycznia)" and not tools.calls
+    done = r.choose(nxt.choices[1], q, thread, NOW, session_id="s1")
+    assert done.status == "ok" and tools.calls[-1]["args"]["period"] == {"kind": "last_year"} and len(fake.calls) == 1
+
+
+def test_year_buttons_only_for_tools_that_can_count_a_year(cfg):
+    q = "Ile pasteryzator pracował na biegu jałowym przez cały rok?"
+    r, _, tools = make(cfg, {q: {"tool": "idle_off_hours", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "this_month"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls                                      # limit 92 dni – bez przycisków roku
+
+
 def test_whole_named_year_is_not_asked(cfg):
     q = "Ile energii zużył pasteryzator w całym 2026 roku?"
     r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
