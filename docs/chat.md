@@ -189,10 +189,11 @@ Model lokalny (`aip-ollama`) startuje niezależnie od Tailscale (bez portów). Z
 * Rodzaje okresu: `this_year` („w tym roku”, „od początku roku” – od 1 stycznia do teraz), `last_year` („w zeszłym / poprzednim /
   ubiegłym roku”), `year` z datą `RRRR` („w 2026”, „w 2025 roku”, „za rok 2026”). Rok w dacie albo przy miesiącu („w listopadzie
   2026 roku”) nie jest osobnym okresem. „W ostatnim roku”, „cały rok”, „w skali roku”, „rok temu” – niejednoznaczne, kod nie
-  rozstrzyga. Liczba z jednostką („za 2000 zł”) to nie rok.
+  rozstrzyga; tak samo „od / do / po / przed … roku” i „w I połowie 2026”. Sama liczba po przyimku („w 2026”) jest rokiem tylko
+  na końcu pytania albo przed słowem łączącym i tylko dla ostatnich 10 lat – „z 2024 pomiarów”, „za 2000 zł” to nie rok.
 * Rok mieści się w limicie danych dobowych (366 dni): T1 (energia i koszt, także raport CSV dobowy), T6, T9. Narzędzia na danych
   minutowych (limit 92 dni: T2, T3, T5, T8) dopytują o krótszy okres.
-* T1 dla roku bieżącego liczy z `energy_daily` **do ostatniej pełnej doby** (bez dzisiejszej); zakres na karcie pokazuje faktyczny
+* T1 i dobowy raport CSV dla roku bieżącego liczą z `energy_daily` **do ostatniej pełnej doby** (bez dzisiejszej); zakres na karcie pokazuje faktyczny
   koniec, a pod odpowiedzią jest uwaga. Porównanie z poprzednim okresem: do tego samego dnia rok wcześniej.
 * Zmiana dodaje trzy linie do stałego prefiksu promptu – wynik 17/20 i pomiary trafności wymagają nowego zbioru niewidzianego.
 
@@ -204,7 +205,8 @@ Model lokalny (`aip-ollama`) startuje niezależnie od Tailscale (bez portów). Z
   nazywa **dokładnie jedno** urządzenie, a model wybrał narzędzie – pytanie idzie na ścieżkę SQL (pewność „średnia”, zapytanie
   pod odpowiedzią). W `chat_log`: `tool_args.routed_from = "time_ranking"` i urządzenie (obok dotychczasowego `"ranking"`).
 * Bez zmiany: model sam wybrał SQL, dopytanie albo odmowę; pytanie o wszystkie urządzenia, o kilka albo bez urządzenia; pytanie
-  o chwilę maksimum („o której godzinie… najwyższa”, „kiedy…” – T8 / T5); tabela „dzień po dniu” bez stopnia najwyższego.
+  o chwilę maksimum („o której godzinie… najwyższa”, „którego dnia…”, „w którym dniu…”, „kiedy…” – T8 / T5); tabela „dzień po
+  dniu” bez stopnia najwyższego; okres z liczbą („3 dni temu”, „ostatnie 7 dni”); wyłączona ścieżka SQL (zostaje wybór modelu).
 * Reguła nie zmienia promptu, ale zmienia wynik pytań testowych (Q18 i warianty) – ocena trafności wymaga nowego zbioru
   niewidzianego.
 

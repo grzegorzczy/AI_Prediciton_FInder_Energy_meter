@@ -248,9 +248,12 @@ class Router:
 
     def _time_ranking_one_device(self, q: str, value) -> str | None:
         """Ranking dni / godzin (intents.time_ranking) dla dokładnie jednego urządzenia nazwanego w pytaniu, gdy model wybrał
-        narzędzie (nie SQL, dopytanie ani odmowę) → id urządzenia, inaczej None. Kilka urządzeń albo „wszystkie” – bez zmiany."""
+        narzędzie (nie SQL, dopytanie ani odmowę) → id urządzenia, inaczej None. Kilka urządzeń albo „wszystkie” – bez zmiany.
+        Nie dotyczy sytuacji, gdy ścieżka SQL jest wyłączona."""
         if not isinstance(value, dict) or value.get("tool") not in catalog.TOOL_BY_NAME \
                 or value.get("tool") in catalog.CONTROL_TOOLS:
+            return None
+        if self.sql is None:                          # bez ścieżki SQL zostaje wybór modelu (tabela dobowa zamiast odmowy)
             return None
         if intents.time_ranking(q) is None or self.cfg.aliases.mentions_all(q):
             return None

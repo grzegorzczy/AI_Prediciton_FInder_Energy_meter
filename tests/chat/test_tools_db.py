@@ -230,6 +230,14 @@ def test_t1_current_year_uses_daily_data_up_to_the_last_full_day(env, period):
         cmp_.meta["previous"]["source_table"] == "energy_daily"
 
 
+def test_csv_daily_report_for_the_current_year_matches_t1(env):
+    """Review 11.12: raport CSV dobowy za „ten rok” ma ten sam zakres co T1 (do ostatniej pełnej doby), nie PeriodTooLong."""
+    r = call(env, "csv_report", report="energy_daily", device="sim_chlodnia", period={"kind": "this_year"})
+    assert span(r) == (datetime(2026, 1, 1, tzinfo=TZ), datetime(2026, 12, 2, tzinfo=TZ))
+    with pytest.raises(PeriodTooLong):
+        call(env, "csv_report", report="energy_hourly", device="sim_chlodnia", period={"kind": "this_year"})
+
+
 def test_t1_last_year_and_minute_tools_with_year(env):
     r = call(env, "energy_summary", device="all", period={"kind": "last_year"})
     assert r.meta["source_table"] == "energy_daily" and "full_days_only" not in r.meta

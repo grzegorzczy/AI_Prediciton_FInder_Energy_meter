@@ -63,7 +63,10 @@ _PREV = r"(?:zeszl\w*|poprzedni\w*|ubiegl\w*)"
 _LAST = r"ostatni\w*"
 _YEAR_WORD = r"(?:rok|roku|rokiem)"
 _YEAR = r"(?P<y>20\d{2})"
-_UNIT = r"kw|kwh|wh|mwh|va|var|v|a|hz|zl|zlotych|godzin\w*|minut\w*|sekund\w*|dni|razy|obrot\w*"   # „za 2000 zł” to nie rok
+# Sama liczba po przyimku („w 2026”) jest rokiem tylko na końcu pytania albo przed słowem łączącym – nie przed rzeczownikiem ani
+# jednostką („z 2024 pomiarów”, „za 2000 zł”, „dla 2000 obr/min”) – i tylko dla lat od (bieżący − 10) do bieżącego (review 11.12).
+_AFTER_BARE_YEAR = r"(?= (?:w|we|i|a|oraz|lub|albo|czy|niz|do|vs|ile|jak\w*|byl\w*) |$)"
+BARE_YEAR_BACK = 10
 
 # (wzorzec, rodzaj albo None = wyrażenie niejednoznaczne). Kolejność bez znaczenia: krótsze trafienie zawarte w dłuższym odpada.
 _RULES: tuple[tuple[str, str | None], ...] = (
@@ -91,9 +94,11 @@ _RULES: tuple[tuple[str, str | None], ...] = (
     # rok (E6 po powrocie): „w tym roku”, „od początku roku”, „w zeszłym roku”, „w 2026”, „w 2026 roku”, „w roku 2026”, „za rok 2026”
     (rf"{_THIS} {_YEAR_WORD}|od poczatku roku", "this_year"),
     (rf"{_PREV} {_YEAR_WORD}", "last_year"),
-    (rf"(?:w|we|za|z|dla) (?:cal\w+ )?(?:{_YEAR_WORD} )?{_YEAR}(?: (?:{_YEAR_WORD}|r)|(?! (?:{_UNIT})(?!\S)))", "year"),
+    (rf"(?:w|we|za|z|dla) (?:cal\w+ )?{_YEAR_WORD} {_YEAR}", "year"),
+    (rf"(?:w|we|za|z|dla) (?:cal\w+ )?{_YEAR} (?:{_YEAR_WORD}|r)", "year"),
     (rf"{_YEAR_WORD} {_YEAR}", "year"),
     (rf"{_YEAR} (?:{_YEAR_WORD}|r)", "year"),
+    (rf"(?:w|we|za|z|dla) (?:cal\w+ )?{_YEAR}{_AFTER_BARE_YEAR}", "year_bare"),
     # niejednoznaczne: rodzaju z D2 nie da się ustalić bez zgadywania – kod nie rozstrzyga
     (r"(?:ten|tym|najblizsz\w*|przyszl\w*|nastepn\w*|kazd\w*|ktor\w*) weekend\w*", None),
     (r"poniedzialek|wtorek|wtorku|sroda|srode|srody|czwartek|czwartku|piatek|piatku|sobota|sobote|soboty|sobotach"
@@ -103,6 +108,9 @@ _RULES: tuple[tuple[str, str | None], ...] = (
     (r"jutr\w*|pojutrz\w*|przyszl\w*|nastepn\w*|najblizsz\w*|do konca", None),
     (rf"(?:tydzien|miesiac|rok|kwartal) temu|kwartal\w*|pol roku|(?:{_LAST}|caly|calym|calego) (?:rok|roku)"
      r"|w skali roku|w ciagu roku|rocznie|roczn\w+", None),
+    # „od 2025 roku”, „do 2025”, „po / przed 2026 rokiem”, „od zeszłego roku”, „w I połowie 2026”, „w tygodniu 50” – nie cały rok
+    (rf"(?:od|do|po|przed) (?:{_YEAR_WORD} )?20\d{{2}}(?: (?:{_YEAR_WORD}|r))?|(?:od|do|po|przed) (?:{_THIS}|{_PREV}) {_YEAR_WORD}"
+     rf"|polow\w+|polrocz\w+|{_WEEK} \d{{1,2}} 20\d{{2}}", None),
     (rf"(?:od|do) {_MON}|od (?:wczoraj|przedwczoraj)\w*", None),
 )
 _COMPILED = tuple((re.compile(rf"(?<!\S)(?:{p})(?!\S)"), kind) for p, kind in _RULES)
@@ -190,6 +198,8 @@ def _period(kind: str, m: re.Match, today: date) -> dict | None:
         return {"kind": "month", "date": f"{y:04d}-{mo:02d}"} if 1 <= mo <= 12 else None
     if kind == "year":
         return {"kind": "year", "date": g["y"]}
+    if kind == "year_bare":
+        return {"kind": "year", "date": g["y"]} if today.year - BARE_YEAR_BACK <= int(g["y"]) <= today.year else None
     if kind in ("days_ago", "last_n_days", "last_n_hours"):
         n = _int(g["n"])
         return {"kind": kind, "n": n} if n else None

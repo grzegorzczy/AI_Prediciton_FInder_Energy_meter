@@ -92,6 +92,8 @@ def test_no_collective_word(text):
     ("Które godziny wczoraj były najdroższe dla pasteryzatora?", "hour"),
     ("Pokaż 5 godzin z największym poborem mieszalnika w tym tygodniu", "hour"),
     ("KTORE 3 DNI LISTOPADA MIALY NAJWYZSZY KOSZT PAKOWACZKI", "day"),
+    ("Top 3 dni pompy pod względem drgań", "day"),                                           # review 11.12: bez „naj…”
+    ("Top 5 godzin chłodni według zużycia", "hour"),
 ])
 def test_time_ranking_questions(text, unit):
     assert intents.time_ranking(text) == unit
@@ -111,6 +113,16 @@ def test_time_ranking_questions(text, unit):
     "Ile dni pompa pracowała w listopadzie?",
     "Jaki był średni dobowy koszt energii chłodni w dni robocze listopada?",                # Q18b: średnia, nie ranking
     "Za ile dni drgania pompy przekroczą próg alarmowy?",
+    # review 11.12: chwila maksimum w innej formie (T8 / T5), okres z liczbą dni, przysłówki porządkujące odpowiedź
+    "W którym dniu pompa miała najwyższą temperaturę łożyska?",
+    "Którego dnia moc pakowaczki była najwyższa w tym tygodniu?",
+    "Jaka była najwyższa temperatura łożyska pompy i którego dnia?",
+    "Którego dnia pasteryzator miał najdłuższy postój w tym tygodniu?",
+    "Jaki 3 dni temu był najwyższy pobór mocy chłodni?",
+    "Ile kosztował mieszalnik przez ostatnie 7 dni z najdroższą strefą?",
+    "Jaka była najwyższa moc chłodni w ostatnich 24 godzinach?",
+    "W jakich godzinach pracowała wczoraj pompa? Najlepiej w tabeli.",
+    "Które dni pompa miała alarmy? Najpierw najnowsze.",
 ])
 def test_not_time_ranking_questions(text):
     assert intents.time_ranking(text) is None

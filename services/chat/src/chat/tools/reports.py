@@ -15,7 +15,7 @@ from decimal import Decimal
 from .. import labels
 from . import base
 from .base import ToolContext, ToolError, ToolResult
-from .energy import _compute
+from .energy import _compute, _full_days_only
 from .events import events as events_tool
 from .measurements import measurement_stats
 from .status import state_periods
@@ -79,6 +79,8 @@ def _energy(ctx: ToolContext, args: dict, hourly: bool) -> tuple[list[str], list
     if not ids:
         raise ToolError("urządzenie nie ma pomiaru energii")
     rng = base.periods.resolve(args["period"], ctx.now, ctx.tz)
+    if not hourly:
+        rng, _ = _full_days_only(ctx, rng, "day")        # rok bieżący: do ostatniej pełnej doby, jak T1 (zakres widać w odpowiedzi)
     out = []
     for d in ids:
         part = _compute(ctx, [d], rng, "hour" if hourly else "day")

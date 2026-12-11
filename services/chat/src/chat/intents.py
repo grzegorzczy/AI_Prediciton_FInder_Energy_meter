@@ -88,29 +88,40 @@ def is_collective(question: str) -> bool:
 
 # --- ranking dni / godzin (E6 po powrocie) -------------------------------------------------------------------------------------
 
-_DAYS = r"(?:dzien|dni|dnia|dniach|dniu|doba|doby|dob|dobe|dobach)"
+_DAYS = r"(?:dzien|dni|dniach|doba|doby|dob|dobe|dobach)"
 _HOURS = r"(?:godzina|godziny|godzin|godzine|godzinach)"
-_WHICH = r"(?:ktory|ktora|ktore|ktorego|ktorych|ktorym|jaki|jakie|jakich)"
+_WHICH = r"(?:ktory|ktora|ktore|ktorych|jaki|jakie|jakich)"
 _COUNT = r"(?:\d{1,3}|dwa|dwie|dwoch|trzy|trzech|cztery|czterech|piec|pieciu|dziesiec|dziesieciu)"
-_SUPERLATIVE = r"\bnaj[a-z]{3,}"
+# stopień najwyższy miary („najwyższy”, „najdroższe”, „najwięcej”); przysłówki porządkujące odpowiedź to nie ranking
+_NOT_SUPERLATIVE = r"najlepiej|najpierw|najnowsz\w*|najstarsz\w*|najpozniej|najwczesniej|najprawdopodobniej|najblizsz\w*"
+_SUPERLATIVE = rf"\b(?!(?:{_NOT_SUPERLATIVE})\b)naj[a-z]{{3,}}"
 _TIME_RANKING = (
     # „które (3) dni … naj…”, „w których godzinach … naj…”, „jaki dzień … naj…”
     (re.compile(rf"\b{_WHICH} (?:{_COUNT} )?{_DAYS}\b"), "day"),
     (re.compile(rf"\b{_WHICH} (?:{_COUNT} )?{_HOURS}\b"), "hour"),
-    # „3 dni z najwyższym kosztem”, „5 godzin o największym poborze”, „top 3 dni”
-    (re.compile(rf"\b{_COUNT} {_DAYS} (?:z|o) naj[a-z]{{3,}}|\btop {_COUNT} {_DAYS}\b"), "day"),
-    (re.compile(rf"\b{_COUNT} {_HOURS} (?:z|o) naj[a-z]{{3,}}|\btop {_COUNT} {_HOURS}\b"), "hour"),
+    # „3 dni z najwyższym kosztem”, „5 godzin o największym poborze”
+    (re.compile(rf"\b{_COUNT} {_DAYS} (?:z|o) {_SUPERLATIVE}"), "day"),
+    (re.compile(rf"\b{_COUNT} {_HOURS} (?:z|o) {_SUPERLATIVE}"), "hour"),
     # „najdroższy dzień”, „najdroższe 3 dni”, „najgorsza godzina”
     (re.compile(rf"{_SUPERLATIVE} (?:{_COUNT} )?{_DAYS}\b"), "day"),
     (re.compile(rf"{_SUPERLATIVE} (?:{_COUNT} )?{_HOURS}\b"), "hour"),
 )
-_MOMENT = re.compile(r"\bo ktorej(?: godzinie)?\b|\bkiedy\b")           # chwila maksimum – T8 / T5, nie ranking
+_TOP = ((re.compile(rf"\btop {_COUNT} {_DAYS}\b"), "day"), (re.compile(rf"\btop {_COUNT} {_HOURS}\b"), "hour"))
+# chwila maksimum – T8 / T5, nie ranking: „o której (godzinie)”, „kiedy”, „którego dnia”, „w którym dniu”
+_MOMENT = re.compile(r"\bo ktorej(?: godzinie)?\b|\bkiedy\b|\bktorego dnia\b|\bktorym dniu\b|\bktorej dobie\b")
+# okres, nie przedmiot rankingu: „3 dni temu”, „ostatnie 7 dni”, „w ostatnich 24 godzinach”
+_PERIOD_WORDS = re.compile(rf"\b{_COUNT} (?:{_DAYS}|dnia) temu\b|\bostatni\w* (?:{_COUNT} )?(?:{_DAYS}|{_HOURS}|dob\w*)\b")
 
 
 def time_ranking(question: str) -> str | None:
     """"day" / "hour", gdy pytanie prosi o ranking dni albo godzin; inaczej None."""
-    text = normalize(question)
-    if _MOMENT.search(text) or not re.search(_SUPERLATIVE, text):
+    text = _PERIOD_WORDS.sub(" ", normalize(question))
+    if _MOMENT.search(text):
+        return None
+    for rx, unit in _TOP:                              # „top 3 dni” – ranking także bez stopnia najwyższego
+        if rx.search(text):
+            return unit
+    if not re.search(_SUPERLATIVE, text):
         return None
     for rx, unit in _TIME_RANKING:
         if rx.search(text):

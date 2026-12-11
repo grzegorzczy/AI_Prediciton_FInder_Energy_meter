@@ -229,6 +229,16 @@ def test_questions_outside_the_time_ranking_rule_stay_out_of_sql(cfg, run, q, pi
     assert "write_sql" not in [c["kind"] for c in fake.calls]
 
 
+def test_time_ranking_without_sql_path_keeps_the_model_choice(cfg):
+    """Review 11.12: gdy ścieżka SQL jest wyłączona, reguła nie odbiera odpowiedzi narzędzia (tabela dobowa)."""
+    picked = {"tool": "energy_summary", "args": {"device": "sim_pakowaczka", "group_by": "day", "period": NOV}}
+    fake, tools = FakeProvider({Q18: picked}, {}), Tools()
+    r = router.Router(cfg, fake, tools)
+    out, _ = ask(r, Q18)
+    assert out.status == "ok" and tools.calls and tools.calls[0]["tool"] == "energy_summary"
+    assert [c["kind"] for c in fake.calls] == ["choose_tool"]
+
+
 @pytest.mark.parametrize("picked", [
     {"tool": "clarify", "args": {"question": "O który okres chodzi?", "options": ["listopad", "grudzień"]}},
     {"tool": "out_of_scope", "args": {"reason": "off_topic"}},
