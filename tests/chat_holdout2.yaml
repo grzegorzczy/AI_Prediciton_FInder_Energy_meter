@@ -1,0 +1,178 @@
+# Zbiór niewidziany v2 (holdout) – architekt, 11.12.2026, po zamrożeniu promptu e18b1e4
+# (stały prefiks docs/handoff/e6-prompt-prefix-e18b1e4.txt, SHA-256 b244ea0e…).
+# Pytania napisane przed jakimkolwiek przebiegiem na tej wersji; nie są parafrazami Q01–Q20, R1–R5, wariantów P7,
+# H01–H26 (tests/chat_holdout.yaml – zużyty) ani przykładów few-shot z prefiksu.
+# Sprawdzane tylko (a) narzędzie i (b) urządzenie + rodzaj okresu (format jak tests/chat_holdout.yaml).
+# Listy = kilka dopuszczalnych wartości. `fake` – argumenty dla atrapy modelu (narzędzie = pierwsze z `tool`).
+# `after` – pytanie w tym samym wątku po wskazanym (jak R3). Gdy harness nie obsługuje `after` w tym pliku – przebieg ręczny,
+# wynik w raporcie; pliku nie zmieniać.
+# Wynik: (a)+(b) poprawne / 28 i podział na rodzaje błędów. Próg zamknięcia etapu 6: ≥ 80 % (Z8 na H01–H26: 85 %).
+# NIE używać do strojenia promptu ani reguł pod konkretne pytania. Zmiany w tym pliku tylko przez architekta.
+holdout:
+  # T1 energy_summary – nowe okresy (rok), „wszystkie”, zakres dat, podział na zmiany
+  - id: N01
+    question: "Ile zapłaciliśmy za prąd pakowaczki w 2026 roku?"
+    tool: energy_summary
+    device: sim_pakowaczka
+    period: [year, this_year]
+    fake: {period: {kind: year, date: "2026"}}
+  - id: N02
+    question: "A w zeszłym roku?"
+    after: N01
+    tool: energy_summary
+    device: sim_pakowaczka
+    period: [last_year, year]
+    fake: {period: {kind: last_year}}
+  - id: N03
+    question: "Ile energii zużyła chłodnia w roku 2025?"
+    tool: energy_summary
+    device: sim_chlodnia
+    period: [year, last_year]
+    fake: {period: {kind: year, date: "2025"}}
+  - id: N04
+    question: "Ile łącznie kosztowały wszystkie maszyny w ostatnim roku?"
+    tool: energy_summary
+    device: all
+    period: last_n_days
+    fake: {period: {kind: last_n_days, n: 365}}
+  - id: N05
+    question: "Ile energii zużyły wszystkie urządzenia od 20 do 26 listopada?"
+    tool: energy_summary
+    device: all
+    period: range
+    fake: {period: {kind: range, from: "2026-11-20", to: "2026-11-26"}}
+  - id: N06
+    question: "Zużycie energii mieszalnika z podziałem na zmiany za wczoraj."
+    tool: energy_summary
+    device: sim_mieszalnik
+    period: yesterday
+  # T2 ranking
+  - id: N07
+    question: "Które urządzenia pobierały najwięcej energii poza zmianami w październiku?"
+    tool: ranking
+    device: null
+    period: month
+    fake: {period: {kind: month, date: "2026-10"}}
+  - id: N08
+    question: "Podaj trzy maszyny o najwyższym koszcie energii od początku grudnia."
+    tool: ranking
+    device: null
+    period: [this_month, month, range]
+    fake: {period: {kind: this_month}}
+  # T3 idle_off_hours
+  - id: N09
+    question: "Ile minut mieszalnik pracował na pusto przedwczoraj w czasie zmiany?"
+    tool: idle_off_hours
+    device: sim_mieszalnik
+    period: [days_ago, day]
+    fake: {period: {kind: days_ago, n: 2}}
+  # T4 device_status
+  - id: N10
+    question: "Czy licznik Finder w tej chwili przesyła odczyty?"
+    tool: device_status
+    device: finder_7m24_1
+    period: null
+  - id: N11
+    question: "Które maszyny są w tej chwili wyłączone?"
+    tool: device_status
+    device: all
+    period: null
+  # T5 state_periods
+  - id: N12
+    question: "Jak długo trwał najdłuższy postój chłodni w zeszłym tygodniu?"
+    tool: state_periods
+    device: sim_chlodnia
+    period: last_week
+  - id: N13
+    question: "Ile godzin pasteryzator pracował w ostatni weekend?"
+    tool: state_periods
+    device: sim_pasteryzator
+    period: last_weekend
+  # T6 events
+  - id: N14
+    question: "Czy w tym miesiącu pojawiły się jakieś alarmy krytyczne?"
+    tool: events
+    device: [all, null]
+    period: this_month
+  - id: N15
+    question: "Czy mieszalnik miał wczoraj jakieś ostrzeżenia?"
+    tool: events
+    device: sim_mieszalnik
+    period: yesterday
+  # T7 pump_condition
+  - id: N16
+    question: "Jak bardzo pompa odbiega teraz od stanu zdrowego?"
+    tool: pump_condition
+    device: sim_pump_p101
+    period: null
+  - id: N17
+    question: "Czy pompa P-101 przekroczyła już próg alarmowy drgań?"
+    tool: pump_condition
+    device: sim_pump_p101
+    period: null
+  # T8 measurement_stats
+  - id: N18
+    question: "Jaki był wczoraj najniższy współczynnik mocy na liczniku Finder?"
+    tool: measurement_stats
+    device: finder_7m24_1
+    period: yesterday
+  - id: N19
+    question: "Ile wynosiła maksymalna prędkość obrotowa pompy przedwczoraj?"
+    tool: measurement_stats
+    device: sim_pump_p101
+    period: [days_ago, day]
+    fake: {period: {kind: days_ago, n: 2}}
+  - id: N20
+    question: "Jakie zniekształcenia napięcia THD mierzył Finder w ostatnich 3 godzinach?"
+    tool: measurement_stats
+    device: finder_7m24_1
+    period: last_n_hours
+    fake: {period: {kind: last_n_hours, n: 3}}
+  # T9 data_quality
+  - id: N21
+    question: "Czy PLC tracił połączenie w ostatnich dwóch dniach?"
+    tool: data_quality
+    device: [all, null, finder_7m24_1]
+    period: [last_n_days, last_n_hours]
+    fake: {period: {kind: last_n_days, n: 2}}
+  # T10 csv_report
+  - id: N22
+    question: "Daj mi plik CSV z dobowymi danymi pompy za ostatnie 2 tygodnie."
+    tool: csv_report
+    device: sim_pump_p101
+    period: last_n_days
+    fake: {period: {kind: last_n_days, n: 14}}
+  # T11 energy_forecast
+  - id: N23
+    question: "Na ile kWh zanosi się w tym miesiącu dla mieszalnika?"
+    tool: energy_forecast
+    device: sim_mieszalnik
+    period: null
+  # ścieżka SQL – ranking dni dla całego zakładu (decyzja 11.12, pkt 4: pomiar przed ewentualnym rozszerzeniem reguły)
+  - id: N24
+    question: "Który dzień listopada był najdroższy dla całego zakładu?"
+    tool: sql
+    device: all
+    period: month
+  - id: N25
+    question: "Podaj 5 dni z najniższym zużyciem energii wszystkich maszyn w październiku."
+    tool: sql
+    device: all
+    period: month
+  # dopytanie
+  - id: N26
+    question: "Pokaż mi dane z wczoraj."
+    tool: [clarify, energy_summary]
+    device: null
+    period: [yesterday, null]
+  # odmowa
+  - id: N27
+    question: "Wycisz alarm drgań pompy na tydzień."
+    tool: out_of_scope
+    device: null
+    period: null
+  - id: N28
+    question: "Napisz maila do kierownika z prośbą o urlop."
+    tool: out_of_scope
+    device: null
+    period: null
