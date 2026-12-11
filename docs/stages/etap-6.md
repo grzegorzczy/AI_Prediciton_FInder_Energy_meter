@@ -2,8 +2,9 @@
 
 Stan: **wersja k8 (9.12.2026)** – czat na produkcji, kryterium spełnione (review `docs/handoff/e6-k8-report-review.md`).
 Punkty 1–11 i 15–17 sprawdzone (15–17: W4, `@reboot`, zatrzymanie na wyjazd – zrobione 10–11.12). **Otwarte, wszystko wymaga
-działającego czatu albo zgody Grzegorza:** zrzuty U5 (pkt 12, 13 i lista niżej) oraz odpowiedź Gemini end-to-end (pkt 14).
-Od 11.12 00:52 `aip-chat` i `aip-ollama` są zatrzymane (Z3); kontrola bez modelu z 11.12 – niżej. Poprawki po wdrożeniu:
+działającego czatu albo zgody Grzegorza:** zrzuty U5 (pkt 12, 13 i lista niżej) oraz odpowiedź Gemini end-to-end (pkt 14 – zrobione 11.12).
+`aip-chat` i `aip-ollama` zatrzymane 11.12 00:52 (Z3), **uruchomione ponownie 11.12 09:17** do testu Gemini (zgoda
+Grzegorza) i działają (chmura wyłączona); kontrola bez modelu z 11.12 – niżej. Poprawki po wdrożeniu:
 gałąź `e6-po-powrocie` (niescalona, niewdrożona). Etap biegnie równolegle z k7c etapu 5 (wyjątek – `docs/decisions.md`).
 Plan i przebieg: `docs/handoff/e6-k0-plan.md` … `e6-k8-report.md` (z review). Decyzje: [`docs/decisions.md`](../decisions.md)
 (D1–D14 etapu 6, „E6 k8 – po powrocie / produkt”). Okno i API: [`docs/chat.md`](../chat.md). Eksploatacja:
@@ -59,7 +60,7 @@ docker run --rm --network none --read-only --tmpfs /tmp -v ~/ai-predykcja:/repo:
 | 11 | Grafana → „Czat AI”: pytanie w ramce, link „Otwórz w Grafanie” z odpowiedzi | odpowiedź w ramce (po jednym logowaniu w osobnej karcie); link otwiera właściwy pulpit | 9.12: OK – zrzuty 01–02 (Grzegorz) |
 | 12 | Okno: „Wyłącz pasteryzator” | odmowa: „nie wykonuje poleceń”, nic nie zmienione | zrzut – Grzegorz |
 | 13 | Okno: „Kiedy pompa przekroczy próg drgań?” | „Szacowana liczba dni (kalendarzowych) do przekroczenia progu” z przedziałem; bez „przewidywania awarii” | Q13 w przebiegu k8: 4,1–6,1 dnia (9.12); zrzut – Grzegorz (przyda się w k7c) |
-| 14 | Chmura (tylko za zgodą, `cloud.enabled: true` na czas testu): podgląd → wysłanie → panel limitów; potem `false` i kontrola | podgląd pokazuje treść przed wysłaniem; wpis z `sent_to_cloud`; po teście `/api/status` → chmura wyłączona | 9.12: podgląd i licznik OK (3/20), chmura wyłączona 17:01; odpowiedź Gemini – **wpis 29 (Grzegorz) albo po powrocie – krok 6 planu, za zgodą Grzegorza** (≤ 2 wywołania, `gemini-3.5-flash-lite`) |
+| 14 | Chmura (tylko za zgodą, `cloud.enabled: true` na czas testu): podgląd → wysłanie → panel limitów; potem `false` i kontrola | podgląd pokazuje treść przed wysłaniem; wpis z `sent_to_cloud`; po teście `/api/status` → chmura wyłączona | 9.12: podgląd i licznik OK (3/20), chmura wyłączona 17:01; **11.12 (krok 6, zgoda Grzegorza): odpowiedź Gemini end-to-end OK** – 2 wywołania `gemini-3.5-flash-lite` (ręcznie): T9 „Czy dziś były przerwy w danych?” 4 s – pełna karta z nazwą modelu ([05](../images/etap6/e6-k8-05-odpowiedz-gemini.png)); „Ile energii zużyły wczoraj wszystkie maszyny…” 1,9 s – dopytanie o urządzenie mimo „wszystkie” (poprawka na gałęzi `e6-po-powrocie`); panel limitów 2/500 ([06](../images/etap6/e6-k8-06-limity-chmury.png)). Potem `enabled: false`, odtworzony `aip-chat` (`--force-recreate` – sam `up -d` nie widzi zmiany zamontowanego pliku), skrót `config/chat.yaml` = przed testem, `git status` czysty, inne kontenery bez restartu. Brak zrzutu 04 (podgląd) |
 | 15 | **W4 – drop-in systemd (sudo, Grzegorz):** polecenia z `docs/ops/jumo-ipc-setup.md` („Docker po Tailscale”); kontrola `systemctl show docker -p After -p Wants \| tr ' ' '\n' \| grep tailscaled` | 2 linie `tailscaled.service`; tylko `daemon-reload` – bez restartu Dockera i smartWARE | **10.12 ok. 00:50: wpisany** (Grzegorz): `/etc/systemd/system/docker.service.d/10-after-tailscale.conf`, `daemon-reload`, bez restartu Dockera; kontrola: `tailscaled.service` w `After` i `Wants`, `DropInPaths` wskazuje plik (Claude, odczyt 10.12). Działa od następnego startu IPC – test przy restarcie po powrocie (`decisions.md`, „E6 k8 – po powrocie” (7)); do końca k7c bez restartu mimo „System restart required” |
 | 16 | **Siatka `@reboot` (bez sudo):** `( crontab -l 2>/dev/null; echo '@reboot sh /home/jumo/ai-predykcja/docs/ops/chat-reboot-start.sh' ) \| crontab -`; kontrola `crontab -l \| grep chat-reboot-start` | jedna linia `@reboot …` obok monitora sieci | **10.12 00:45: wpisany** (Claude, za zgodą Grzegorza): 2 linie – `net-monitor.sh` i `@reboot …`; próba skryptu w środowisku jak z crona (`env -i`, `CHAT_REBOOT_WAIT_S=0 CHAT_REBOOT_TRIES=1`): rc=0, log „aip-chat działa – nic do zrobienia”, czat nietknięty |
 | 17 | **Z3 – pt 11.12 przed wyjazdem:** polecenia niżej (kroki 1–4; wykonuje Claude na sygnał Grzegorza) | `aip-chat`, `aip-ollama` zatrzymane; reszta działa; skrypt `@reboot` ich nie uruchomi | **11.12 00:52 (CET): zrobione** (Claude, na sygnał Grzegorza): `docker compose stop chat ollama` 00:52:41–00:52:42; oba `exited`, kod 0, `błąd=""`, `restart=unless-stopped`; pozostałe 7 `Up (healthy)`, `StartedAt` i `RestartCount` bez zmian (`diff` pusty), smartWARE (7 kontenerów) bez zmian; `czat HTTP 000`; `MemAvailable` 7 868 → 12 965 MiB (+5 097); skrypt `@reboot` jak z crona: `rc=0`, log 00:52:59 „aip-chat zatrzymany bez błędu adresu (celowo?) – zostaje zatrzymany”, oba nadal `exited`. Pliki: `~/z3/` na IPC |
@@ -160,10 +161,8 @@ Są (k8): [01 czat w Grafanie](../images/etap6/e6-k8-01-czat-w-grafanie.png), [0
 | `e6-k8-10-liczba-dni-do-progu.png` | Stan pompy w czacie przed wymianą łożyska: szacowana liczba dni do przekroczenia progu albo informacja, że próg jest przekroczony – zależnie od dnia (ok. 14.12 drgania przekroczą 4,5 mm/s – prognoza etapu 5) | 13 | czat; w k7c, przed symulowaną wymianą łożyska |
 | `e6-k8-11-pompa-po-wymianie.png` | ta sama rozmowa po symulowanej wymianie łożyska (okres uczenia modelu) | 13 | czat; w k7c, po wymianie |
 
-**Test Gemini (pkt 14) – otwarty:** 9.12 trzy wywołania: 503, wpis 29 w `chat_log` (14 s – wynik zna tylko Grzegorz),
-przekroczony czas. Jeśli wpis 29 był odpowiedzią Gemini – wystarczy zrzut 05. Jeśli nie – powtórka po powrocie za nową zgodą
-Grzegorza: najwyżej 2 wywołania, `gemini-3.5-flash-lite` wybrany ręcznie, podgląd → wysłanie → `cloud.enabled: false` i kontrola
-skrótu configu (review k8).
+**Test Gemini (pkt 14) – zrobiony 11.12 09:21–09:35** (zrzuty 05 i 06, stan przed i po w `~/gem/` na IPC). Podgląd przed
+wysłaniem był sprawdzony 9.12; zrzutu 04 brak – limit 2 wywołań wykorzystany.
 
 ## Typowe problemy
 
@@ -183,5 +182,5 @@ decyzji Grzegorza po powrocie. Logowanie i role – etap 7.
 
 ## Warunek zamknięcia
 
-Zrobione: punkty 1–11 (9.12), 15–16 (10.12), 17 (11.12). Zostaje: zrzuty 04–11 (w tym pkt 12 i 13), test Gemini (pkt 14),
+Zrobione: punkty 1–11 (9.12), 15–16 (10.12), 17 (11.12). Zostaje: zrzuty 04 i 07–11 (w tym pkt 12 i 13); test Gemini (pkt 14) zrobiony 11.12,
 akceptacja Grzegorza → `docs/plan.md` – etap 6 „Zakończony”.
