@@ -152,7 +152,7 @@ def test_t1_current_year_note_says_today_is_not_included(cfg):
     r = samples.energy_summary()
     assert not any("pełnej doby" in n for n in card(cfg, r).notes)
     r.meta["full_days_only"] = True                                         # E6 po powrocie: „w tym roku” z danych dobowych
-    assert "Okres dłuższy niż 92 dni liczony z danych dobowych – do ostatniej pełnej doby, bez dzisiejszej." in card(cfg, r).notes
+    assert "Okres dłuższy niż 92 dni liczony z danych dobowych – do ostatniej pełnej doby, bez dzisiejszej doby." in card(cfg, r).notes
 
 
 # --- E6 krok 1a: T7 przy przekroczonym progu i w czasie uczenia modelu po wymianie łożyska ---------------------------------------
@@ -187,3 +187,26 @@ def test_pump_model_learning_after_bearing_replacement(cfg):
     assert "za mało dób pracy nowego łożyska" in card(cfg, r).text
     r.summary["trend"] = {**samples.TRENDS["ok"], "before_replacement": False}
     assert "Szacowana liczba dni (kalendarzowych) do przekroczenia progu" in card(cfg, r).text
+
+
+# --- decyzja 11.12 (odp. 2 i 3): uwagi przy długich okresach i 1 stycznia --------------------------------------------------------
+
+def test_long_period_note_says_how_many_days_have_data(cfg):
+    r = samples.energy_summary()
+    r.meta.update(full_days_only=True, data_days={"first_day": "2026-09-04", "days": 89, "expected": 365})
+    notes = card(cfg, r).notes
+    assert "Dane w bazie obejmują 89 z 365 dób tego okresu (od 4.09.2026) – wynik dotyczy tylko tych dób." in notes
+    r.meta["data_days"] = {"first_day": "2025-12-02", "days": 365, "expected": 365}
+    assert not any("Dane w bazie obejmują" in n for n in card(cfg, r).notes)
+
+
+def test_first_of_january_this_year_is_today_with_a_clear_note(cfg):
+    """1 stycznia nie ma jeszcze pełnej doby roku: „w tym roku” = od północy do teraz (jak „dziś”), z uwagą – nie 0 i nie
+    pusta tabela z danych dobowych."""
+    r = samples.energy_summary()
+    r.period = {"kind": "this_year", "from": "2027-01-01T00:00:00+01:00", "to": "2027-01-01T10:17:30+01:00"}
+    a = card(cfg, r)
+    assert "Rok zaczął się dziś – wynik obejmuje tylko dzisiejszą dobę, od północy do teraz (jak „dziś”)." in a.notes
+    assert not any("pełnej doby" in n for n in a.notes) and "kWh" in a.text
+    r.period = {"kind": "this_year", "from": "2027-01-01T00:00:00+01:00", "to": "2027-01-02T10:17:30+01:00"}
+    assert not any("Rok zaczął się dziś" in n for n in card(cfg, r).notes)

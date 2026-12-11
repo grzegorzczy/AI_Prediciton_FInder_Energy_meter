@@ -235,7 +235,23 @@ def _empty_range() -> str:
     return "Brak danych od północy – okres dopiero się zaczął, nie ma jeszcze pełnej minuty pomiaru."
 
 
-FULL_DAYS_NOTE = "Okres dłuższy niż {days} dni liczony z danych dobowych – do ostatniej pełnej doby, bez dzisiejszej."
+FULL_DAYS_NOTE = "Okres dłuższy niż {days} dni liczony z danych dobowych – do ostatniej pełnej doby, bez dzisiejszej doby."
+DATA_DAYS_NOTE = "Dane w bazie obejmują {days} z {expected} dób tego okresu (od {first}) – wynik dotyczy tylko tych dób."
+YEAR_STARTS_TODAY_NOTE = "Rok zaczął się dziś – wynik obejmuje tylko dzisiejszą dobę, od północy do teraz (jak „dziś”)."
+
+
+def _long_period_notes(cfg, r) -> list[str]:
+    m, out = r.meta, []
+    if m.get("full_days_only"):
+        out.append(FULL_DAYS_NOTE.format(days=cfg.limits["minute_data_days"]))
+        dd = m.get("data_days")
+        if dd and dd.get("first_day") and dd["days"] < dd["expected"]:
+            out.append(DATA_DAYS_NOTE.format(days=dd["days"], expected=dd["expected"],
+                                             first=date_text(date.fromisoformat(dd["first_day"]))))
+    p = r.period or {}
+    if p.get("kind") == "this_year" and p.get("from") and p.get("to") and p["from"][:10] == p["to"][:10]:
+        out.append(YEAR_STARTS_TODAY_NOTE)
+    return out
 
 
 def _energy_summary(cfg, r, a: Answer, limit: int) -> None:
@@ -255,8 +271,7 @@ def _energy_summary(cfg, r, a: Answer, limit: int) -> None:
     a.notes += [n for n in (_coverage_note(s.get("coverage"), s.get("energy_estimate_kwh"), s.get("cost_estimate_zl")),
                             PROVISIONAL_NOTE if s.get("price_provisional") else None, _skipped_note(cfg, m.get("skipped")),
                             _day_type_note(m)) if n]
-    if m.get("full_days_only"):
-        a.notes.append(FULL_DAYS_NOTE.format(days=cfg.limits["minute_data_days"]))
+    a.notes += _long_period_notes(cfg, r)
     gb = r.args.get("group_by", "none")
     if gb in ("day", "hour"):
         head = "Doba" if gb == "day" else "Godzina"

@@ -213,6 +213,35 @@ def test_t1_period_limits(env):
         call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2025-11-01", "to": "2026-11-30"})
 
 
+def test_t1_last_365_days_are_full_days_from_daily_data_with_coverage(env):
+    """Decyzja 11.12 (odp. 3): „w ostatnim roku” = 365 pełnych dób do ostatniej północy, z informacją, ile dób ma dane."""
+    r = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 365})
+    assert span(r) == (datetime(2025, 12, 2, tzinfo=TZ), datetime(2026, 12, 2, tzinfo=TZ))
+    assert r.meta["source_table"] == "energy_daily" and r.meta["full_days_only"] is True
+    dd = r.meta["data_days"]
+    assert dd["expected"] == 365 and 0 < dd["days"] <= 365 and dd["first_day"] >= "2025-12-02"
+    same = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2025-12-02", "to": "2026-12-01"})
+    assert r.summary["energy_kwh"] == same.summary["energy_kwh"]
+    short = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 7})   # krótkie – bez zmian
+    assert span(short)[1] == NOW and "full_days_only" not in short.meta
+    with pytest.raises(PeriodTooLong):                     # ponad limit danych dobowych
+        call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 400})
+    with pytest.raises(PeriodTooLong):                     # podział na godziny – limit 31 dni, bez zmian
+        call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 365}, group_by="hour")
+
+
+def test_t1_this_year_on_the_first_of_january_is_today_so_far(env):
+    """Odp. 2: 1 stycznia rok bieżący nie ma pełnej doby – zakres od północy do „teraz”, dane minutowe (jak „dziś”), nie pusty
+    wynik z danych dobowych. W danych testowych nie ma stycznia 2027 – stąd „brak danych”, nie zero."""
+    at = datetime(2027, 1, 1, 10, 17, 30, tzinfo=TZ)
+    r = call(env, "energy_summary", now=at, device="sim_chlodnia", period={"kind": "this_year"})
+    today = call(env, "energy_summary", now=at, device="sim_chlodnia", period={"kind": "today"})
+    assert span(r) == span(today) == (datetime(2027, 1, 1, tzinfo=TZ), at)
+    assert "full_days_only" not in r.meta and r.meta["source_table"] == today.meta["source_table"] != "energy_daily"
+    assert r.status == today.status and r.summary["energy_kwh"] == today.summary["energy_kwh"]
+    assert r.summary["energy_kwh"] != 0
+
+
 @pytest.mark.parametrize("period", [{"kind": "this_year"}, {"kind": "year", "date": "2026"}])
 def test_t1_current_year_uses_daily_data_up_to_the_last_full_day(env, period):
     """E6 po powrocie: rok bieżący kończy się „teraz” i ma > 92 dni – T1 liczy z energy_daily do ostatniej północy."""

@@ -529,3 +529,37 @@ def test_open_events_have_one_canonical_call(cfg):
         assert out.log[-1].tool_args == {"open_only": True}
     assert calls[0] == calls[1] == calls[2] and answers[0] == answers[1] == answers[2]
     assert calls[0]["args"]["device"] is None and calls[0]["args"]["period"] is None
+
+
+# --- decyzja 11.12 (odp. 3): okresy roku -----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("q, labels", [
+    ("Ile energii zużył pasteryzator przez cały rok?", ["w tym roku (od 1 stycznia)", "w zeszłym roku", "ostatnie 365 dni"]),
+    ("Ile kosztuje pasteryzator w skali roku?", ["w tym roku (od 1 stycznia)", "ostatnie 365 dni"])])
+def test_whole_year_and_per_year_are_asked_with_buttons(cfg, q, labels):
+    # model zgadł „ten rok” – kod i tak dopytuje; przycisk wykonuje wywołanie bez modelu
+    r, fake, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                       "period": {"kind": "this_year"}}}})
+    out, thread = ask(r, q)
+    assert out.status == "clarify" and [c.label for c in out.choices] == labels and not tools.calls
+    assert out.choices[-1].call["args"]["period"] == {"kind": "last_n_days", "n": 365}
+    assert_log_ok(out)
+    done = r.choose(out.choices[-1], q, thread, NOW, session_id="s1")
+    assert done.status == "ok" and tools.calls[-1]["args"]["period"] == {"kind": "last_n_days", "n": 365}
+    assert len(fake.calls) == 1
+
+
+def test_last_year_rolling_overrides_the_model_period(cfg):
+    q = "Ile energii zużył pasteryzator w ostatnim roku?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "last_year"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[-1]["args"]["period"] == {"kind": "last_n_days", "n": 365}
+
+
+def test_whole_named_year_is_not_asked(cfg):
+    q = "Ile energii zużył pasteryzator w całym 2026 roku?"
+    r, _, tools = make(cfg, {q: {"tool": "energy_summary", "args": {"device": "sim_pasteryzator",
+                                                                    "period": {"kind": "this_year"}}}})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and tools.calls[-1]["args"]["period"] in ({"kind": "this_year"}, {"kind": "year", "date": "2026"})

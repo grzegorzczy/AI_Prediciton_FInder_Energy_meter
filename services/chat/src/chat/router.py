@@ -41,6 +41,14 @@ ENERGY_TOOLS = ("energy_summary", "idle_off_hours")
 PERIOD_CHOICES = (("dziś", {"kind": "today"}), ("wczoraj", {"kind": "yesterday"}), ("ten tydzień", {"kind": "this_week"}),
                   ("zeszły tydzień", {"kind": "last_week"}), ("ten miesiąc", {"kind": "this_month"}),
                   ("zeszły miesiąc", {"kind": "last_month"}))
+THIS_YEAR_CHOICE = ("w tym roku (od 1 stycznia)", {"kind": "this_year"})
+LAST_365_CHOICE = ("ostatnie 365 dni", {"kind": "last_n_days", "n": 365})
+YEAR_QUESTIONS = {     # period_words.year_question → (pytanie, przyciski) – decyzja 11.12, odp. 3
+    "whole_year": ("„Cały rok” – o który okres chodzi?",
+                   (THIS_YEAR_CHOICE, ("w zeszłym roku", {"kind": "last_year"}), LAST_365_CHOICE)),
+    "per_year": ("Czat nie przelicza wyniku na cały rok – podaje to, co jest w danych. Za jaki okres policzyć?",
+                 (THIS_YEAR_CHOICE, LAST_365_CHOICE)),
+}
 SHORT_PERIOD_CHOICES = (("ostatnie 7 dni", {"kind": "last_n_days", "n": 7}), ("ten miesiąc", {"kind": "this_month"}),
                         ("zeszły miesiąc", {"kind": "last_month"}))
 NOT_UNDERSTOOD = "Nie udało się dopasować pytania do żadnego narzędzia. Spróbuj zapytać inaczej."
@@ -426,7 +434,8 @@ class Router:
     def _complete(self, q, call, thread, history, now, entry, reply, t0, chosen: bool = False,
                   override: dict | None = None) -> Outcome:
         # chosen: wywołanie z przycisku – urządzenie wybrał człowiek, więc bez kontroli „czy pytanie je wymienia”
-        ask = (None if chosen else self._device_question(q, call, history)) or self._missing_question(call)
+        ask = ((None if chosen else self._device_question(q, call, history) or self._year_question(q, call, now))
+               or self._missing_question(call))
         if ask is not None:
             text, choices = ask
             return self._finish(Outcome("clarify", q, render.message(text), call=call, choices=choices),
@@ -511,6 +520,17 @@ class Router:
             label = "Wszystkie urządzenia" if d == "all" else self.cfg.devices[d].name
             out.append(Choice(label, call=_with(call, device=d)))
         return tuple(out)
+
+    def _year_question(self, q: str, call: dict, now: datetime) -> tuple[str, tuple[Choice, ...]] | None:
+        """„Cały rok” / „w skali roku” bez innego okresu w pytaniu: nie zgadujemy (i nie bierzemy okresu od modelu) – przyciski."""
+        tool = catalog.TOOL_BY_NAME[call["tool"]]
+        if tool.param("period") is None or (call["tool"] == "events" and call["args"].get("open_only")):
+            return None
+        kind = period_words.year_question(q, now.astimezone(self.cfg.timezone))
+        if kind is None:
+            return None
+        text, options = YEAR_QUESTIONS[kind]
+        return text, tuple(Choice(label, call=_with(call, period=p)) for label, p in options)
 
     def _missing_question(self, call: dict) -> tuple[str, tuple[Choice, ...]] | None:
         gaps = catalog.missing(call)

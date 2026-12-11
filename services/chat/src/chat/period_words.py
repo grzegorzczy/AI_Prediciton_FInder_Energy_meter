@@ -106,7 +106,10 @@ _RULES: tuple[tuple[str, str | None], ...] = (
     (r"rano|rankiem|wieczor\w*|w nocy|noca|nocna|po poludniu|przed poludniem|poludni\w*|o godzinie|miedzy", None),
     (r"\d{1,2}:\d{2}", None),
     (r"jutr\w*|pojutrz\w*|przyszl\w*|nastepn\w*|najblizsz\w*|do konca", None),
-    (rf"(?:tydzien|miesiac|rok|kwartal) temu|kwartal\w*|pol roku|(?:{_LAST}|caly|calym|calego) (?:rok|roku)"
+    # „w ostatnim roku”, „przez ostatni rok”, „ostatnie 12 miesięcy” = ostatnie 365 pełnych dób (decyzja 11.12, odp. 3)
+    (rf"{_LAST} {_YEAR_WORD}|{_LAST} (?:12|dwanascie|dwunastu) miesiec\w*", "last_n_days_365"),
+    # „cały rok”, „w skali roku” – dopytanie przyciskami (`year_question`); reszta niejednoznaczna bez podpowiedzi
+    (rf"(?:tydzien|miesiac|rok|kwartal) temu|kwartal\w*|pol roku|(?:caly|calym|calego) (?:rok|roku)"
      r"|w skali roku|w ciagu roku|rocznie|roczn\w+", None),
     # „od 2025 roku”, „do 2025”, „po / przed 2026 rokiem”, „od zeszłego roku”, „w I połowie 2026”, „w tygodniu 50” – nie cały rok
     (rf"(?:od|do|po|przed) (?:{_YEAR_WORD} )?20\d{{2}}(?: (?:{_YEAR_WORD}|r))?|(?:od|do|po|przed) (?:{_THIS}|{_PREV}) {_YEAR_WORD}"
@@ -244,6 +247,21 @@ def find(question: str, now: datetime) -> PeriodFound:
                 decisive = {"kind": current}
                 periods = [decisive]
     return PeriodFound(tuple(hits), tuple(periods), decisive)
+
+
+_PER_YEAR = re.compile(r"(?<!\S)w skali roku(?!\S)")
+_WHOLE_YEAR = re.compile(r"(?<!\S)(?:caly|calym|calego) (?:rok|roku)(?!\S)")
+
+
+def year_question(question: str, now: datetime) -> str | None:
+    """„Cały rok” (`whole_year`) albo „w skali roku” (`per_year`) bez żadnego jednoznacznego okresu w pytaniu – router dopytuje
+    przyciskami (decyzja 11.12, odp. 3). „W całym 2026 roku”, „cały zeszły rok” mają okres i tu nie trafiają."""
+    if find(question, now).periods:
+        return None
+    text = normalize(question)
+    if _PER_YEAR.search(text):
+        return "per_year"
+    return "whole_year" if _WHOLE_YEAR.search(text) else None
 
 
 def month_named(question: str, now: datetime) -> dict | None:

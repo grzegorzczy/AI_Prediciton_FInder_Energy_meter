@@ -188,13 +188,21 @@ Model lokalny (`aip-ollama`) startuje niezależnie od Tailscale (bez portów). Z
 
 * Rodzaje okresu: `this_year` („w tym roku”, „od początku roku” – od 1 stycznia do teraz), `last_year` („w zeszłym / poprzednim /
   ubiegłym roku”), `year` z datą `RRRR` („w 2026”, „w 2025 roku”, „za rok 2026”). Rok w dacie albo przy miesiącu („w listopadzie
-  2026 roku”) nie jest osobnym okresem. „W ostatnim roku”, „cały rok”, „w skali roku”, „rok temu” – niejednoznaczne, kod nie
+  2026 roku”) nie jest osobnym okresem. „Rok temu”, „w ciągu roku”, „rocznie” – niejednoznaczne, kod nie
   rozstrzyga; tak samo „od / do / po / przed … roku” i „w I połowie 2026”. Sama liczba po przyimku („w 2026”) jest rokiem tylko
   na końcu pytania albo przed słowem łączącym i tylko dla ostatnich 10 lat – „z 2024 pomiarów”, „za 2000 zł” to nie rok.
 * Rok mieści się w limicie danych dobowych (366 dni): T1 (energia i koszt, także raport CSV dobowy), T6, T9. Narzędzia na danych
   minutowych (limit 92 dni: T2, T3, T5, T8) dopytują o krótszy okres.
 * T1 i dobowy raport CSV dla roku bieżącego liczą z `energy_daily` **do ostatniej pełnej doby** (bez dzisiejszej); zakres na karcie pokazuje faktyczny
   koniec, a pod odpowiedzią jest uwaga. Porównanie z poprzednim okresem: do tego samego dnia rok wcześniej.
+* **„W ostatnim roku”, „przez ostatni rok”, „ostatnie 12 miesięcy”** (decyzja 11.12) = `last_n_days` 365: T1 liczy 365 pełnych dób
+  z `energy_daily` do ostatniej północy (tak samo każde „ostatnie N dni” dłuższe niż 92 dni, do 366). Pod odpowiedzią uwaga
+  „bez dzisiejszej doby” oraz – gdy danych jest mniej – „Dane w bazie obejmują X z 365 dób tego okresu (od …)”.
+* **„Cały rok”** bez innego okresu w pytaniu → dopytanie przyciskami: „w tym roku (od 1 stycznia)”, „w zeszłym roku”, „ostatnie
+  365 dni”. **„W skali roku”** → „w tym roku (od 1 stycznia)”, „ostatnie 365 dni” – czat nie przelicza wyniku na rok. Dopytuje
+  kod (`period_words.year_question`), także gdy model sam wybrał okres. „W całym 2026 roku”, „cały zeszły rok” mają okres.
+* **1 stycznia** (i do 92. dnia roku) „w tym roku” idzie danymi minutowymi od północy 1 stycznia do teraz; 1 stycznia pod
+  odpowiedzią jest uwaga „Rok zaczął się dziś – wynik obejmuje tylko dzisiejszą dobę…”.
 * Zmiana dodaje trzy linie do stałego prefiksu promptu – wynik 17/20 i pomiary trafności wymagają nowego zbioru niewidzianego.
 
 ## Ranking dni / godzin jednego urządzenia → ścieżka SQL (E6 po powrocie)
@@ -224,3 +232,14 @@ adres: zmienna `AIP_TEST_BIND` przy uruchomieniu skryptu.
 
 Testy: `tests/chat/test_app.py` (bez bazy), `tests/grafana/test_chat_dashboard.py` (bez Grafany),
 `tests/chat/test_app_db.py` (**z bazą** – `tests/run-tests.sh` na aip-test).
+
+## T7 przy przekroczonym progu i po wymianie łożyska (E6 krok 1a)
+
+* **Próg przekroczony:** gdy otwarte jest zdarzenie `vibration` o poziomie Alarm krytyczny, T7 pisze „Próg 4,5 mm/s jest
+  przekroczony od … (alarm krytyczny; najwyższa mediana 15 min pracy …)” i nie podaje liczby dni – także wtedy, gdy ostatni
+  wiersz `trend_daily` (z końca poprzedniej doby) ma jeszcze status `ok`. Chwila = przejście w poziom krytyczny z
+  `details.transitions`. Trend z liczbą dni < 0,05 też nie jest podawany jako szacunek.
+* **Uczenie modelu po wymianie łożyska:** gdy otwarte jest zdarzenie `model_unavailable` z `reason: window_open`, T7 pisze
+  „Trwa uczenie modelu odchylenia od stanu zdrowego po wymianie łożyska – do …; ocena odchylenia od …”. Oceny modelu i wiersze
+  trendu sprzed pierwszej doby okna nauki dotyczą poprzedniego łożyska: ocen nie pokazuje, a w tabeli dób wpisuje „poprzednie
+  łożysko”. Nowy trend: „liczony od nowa od …”.

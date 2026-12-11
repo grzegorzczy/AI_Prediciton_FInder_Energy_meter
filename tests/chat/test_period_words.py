@@ -94,9 +94,9 @@ def test_compare_pair_gives_current_period():
     "Zużycie wczoraj od 8:00",                              # godzina
     "Ile zużyjemy w przyszłym miesiącu?",                   # przyszłość
     "Ile zużyto tydzień temu?",
-    "Zużycie w ostatnim roku",                              # kroczące 365 dni czy rok kalendarzowy? – nie rozstrzygamy
-    "Zużycie przez cały rok",
+    "Zużycie przez cały rok",                               # dopytanie przyciskami (year_question)
     "Ile zużywamy w skali roku?",
+    "Zużycie w ciągu roku",
     "Zużycie rok temu",
     "Zużycie w 2026 w porównaniu z 2025",                   # dwa różne lata
     "Zużycie w ostatnim kwartale",
@@ -219,3 +219,22 @@ def test_year_with_the_word_rok_may_be_in_the_future_and_gets_a_clear_error_late
 
 def test_this_year_compared_with_last_year_gives_this_year():
     assert decisive("Zużycie w tym roku w porównaniu z zeszłym rokiem") == {"kind": "this_year"}
+
+
+# --- decyzja 11.12 (odp. 3): „w ostatnim roku” = 365 pełnych dób; „cały rok” i „w skali roku” – dopytanie ----------------------------
+
+@pytest.mark.parametrize("text", ["Zużycie w ostatnim roku", "Ile zużyła chłodnia przez ostatni rok?",
+                                  "Koszt energii w ciągu ostatniego roku", "Zużycie za ostatnie 12 miesięcy",
+                                  "Zużycie z ostatnich dwunastu miesięcy"])
+def test_last_year_rolling_is_365_days(text):
+    assert decisive(text) == {"kind": "last_n_days", "n": 365}
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("Zużycie przez cały rok", "whole_year"), ("Ile kosztowała chłodnia w całym roku?", "whole_year"),
+    ("Ile zużywamy w skali roku?", "per_year"), ("Ile to będzie w skali roku za cały rok?", "per_year"),
+    ("Zużycie w całym 2026 roku", None), ("Zużycie za cały zeszły rok", None), ("Zużycie cały rok 2026", None),
+    ("Zużycie w ostatnim roku", None), ("Ile w skali roku, licząc z tego miesiąca?", None), ("Zużycie wczoraj", None),
+    ("Zużycie rocznie", None)])
+def test_year_question(text, kind):
+    assert period_words.year_question(text, NOW) == kind
