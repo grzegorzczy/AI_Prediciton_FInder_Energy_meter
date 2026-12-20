@@ -14,7 +14,7 @@ gdzie coś zmieniają, jest to zaznaczone.
 - Logowanie: jedno konto (nazwa i hasło). Dane logowania dostajesz od Grzegorza – nie ma ich w tym pliku ani w repozytorium.
 - **Czat w ramce Grafany pokazuje `{"detail":"Wymagane logowanie."}`:** kliknij w nagłówku pulpitu „Czat AI (osobne okno)”,
   zaloguj się tam i odśwież pulpit. Przeglądarka pamięta logowanie do końca sesji.
-- Grafanę trzeba otworzyć adresem `http://jumo-ipc:3000`. Otwarta innym adresem (np. `192.168.0.215:3000`) nie pokaże
+- Grafanę trzeba otworzyć adresem `http://jumo-ipc:3000`. Otwarta innym adresem (np. `192.168.0.213:3000`) nie pokaże
   czatu w ramce; link „Czat AI (osobne okno)” działa zawsze.
 
 ## 2. O co można pytać

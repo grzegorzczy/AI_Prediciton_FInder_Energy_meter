@@ -13,15 +13,15 @@ demona Dockera, strefy czasowej (Europe/Berlin) ani konfiguracji NTP.**
 | Element | Wartość |
 | --- | --- |
 | IPC `jumo-ipc` – dostęp podstawowy | **Tailscale: `ssh jumo@jumo-ipc`** (100.102.169.119, od 30.11.2026); odcisk klucza hosta ED25519 `SHA256:m0b891WXTDOqIl2Y8EYeZF2xzyVIuYKFELdqj9fK+ec` |
-| IPC w sieci stanowiska | **192.168.0.215**, port `enp2s0` (profil NM „Wired connection 2”), MAC `04:2b:58:12:f7:a2`, adres z DHCP – tylko z laptopa podłączonego do tej sieci |
+| IPC w sieci stanowiska | **192.168.0.213**, port `enp1s0` (profil NM „Wired connection 1”), MAC `04:2b:58:12:f7:a1`, adres z DHCP – tylko z laptopa podłączonego do tej sieci. **Od 20.12.2026** (po wyłączeniu IPC); 27.11–16.12: .215 na `enp2s0` |
 | PLC | **192.168.0.246** (Modbus TCP 502) |
 | Brama | 192.168.0.1 |
-| Łącze | **100 Mb/s (znana cecha, zaakceptowana)**: karta jest gigabitowa, kabla i portu switcha nie testujemy; dla 20 wierszy/s i Grafany wystarcza z dużym zapasem |
-| Drugi port `enp1s0` | nieużywany (do 27.11 20:49 tam był kabel i adres .213) |
+| Łącze | **100 Mb/s (znana cecha, zaakceptowana; także na `enp1s0` – sprawdzone 20.12)**: karta jest gigabitowa, kabla i portu switcha nie testujemy; dla 20 wierszy/s i Grafany wystarcza z dużym zapasem |
+| Drugi port `enp2s0` | bez linku od 20.12.2026 (27.11–16.12 tam był kabel i adres .215; MAC `04:2b:58:12:f7:a2`) |
 
 **Dostęp z laptopa (od 30.11.2026): Tailscale na IPC**, host `jumo-ipc`. Tailscale 1.104.7 uruchomiony z
-`--accept-routes=false --accept-dns=false`: IPC nie przyjmuje tras ani DNS z tailnetu, trasa domyślna dalej przez `enp2s0`
-(`ip route show default` → `via 192.168.0.1 dev enp2s0`). `tailscaled` ok. 20 MiB (`systemctl show tailscaled -p MemoryCurrent`).
+`--accept-routes=false --accept-dns=false`: IPC nie przyjmuje tras ani DNS z tailnetu, trasa domyślna dalej przez kartę sieci stanowiska
+(`ip route show default` → `via 192.168.0.1 dev enp1s0` od 20.12; wcześniej `enp2s0`). `tailscaled` ok. 20 MiB (`systemctl show tailscaled -p MemoryCurrent`).
 
 Skutki: (1) porty wystawione na wszystkich interfejsach – Grafana `3000` – są osiągalne także z tailnetu (o dostępie decydują
 ACL tailnetu); (2) IPC łączy się z internetem tylko na potrzeby koordynacji Tailscale (dostęp serwisowy) – aplikacja nadal
@@ -41,7 +41,7 @@ grep -hv "gw=0/3 .*plc=0/3 .*link_events=0" ~/aip-net/net-*.log | tail
 ```
 
 **Konflikt adresu** (inne urządzenie na adresie IPC) – bez `sudo` niewykrywalny (brak `arping`, gniazda surowe wymagają roota).
-Sprawdzenie ręczne: `sudo python3 docs/ops/arp-probe.py enp2s0 192.168.0.215` (sonda ARP, nic nie zmienia).
+Sprawdzenie ręczne: `sudo python3 docs/ops/arp-probe.py enp1s0 192.168.0.213` (sonda ARP, nic nie zmienia).
 
 ## Zasady (obowiązują cały czas)
 
@@ -165,7 +165,7 @@ apt-mark showhold
 
 - cmd: `ssh jumo@jumo-ipc "<polecenie>"`; wewnątrz bez podwójnych cudzysłowów
   (`--format 'table {{.Names}}\t…'`); z sudo `ssh -t jumo@jumo-ipc "sudo …"`. W sieci stanowiska zamiast `jumo-ipc`
-  można podać 192.168.0.215.
+  można podać 192.168.0.213 (od 20.12.2026).
 - PowerShell 5.1 zniekształca cudzysłowy przy przekazaniu do `ssh`; wolisz Git Bash z heredoc:
   `ssh jumo@jumo-ipc bash -s <<'EOF' … EOF`.
 - W skrypcie `bash -s` **nie wywołuj `ssh` bez `-n`**: zagnieżdżony `ssh` czyta resztę skryptu ze

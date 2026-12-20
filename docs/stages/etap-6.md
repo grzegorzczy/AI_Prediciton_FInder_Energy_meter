@@ -1,11 +1,15 @@
 # Etap 6 – czat AI: Ollama, narzędzia, zabezpieczony SQL, CSV, przełącznik chmury
 
-Stan: **wersja k8 (9.12.2026)** – czat na produkcji, kryterium spełnione (review `docs/handoff/e6-k8-report-review.md`).
+Stan: **wersja `e18b1e4` (11.12.2026)** – gałąź `e6-po-powrocie` wdrożona na k8, harness na produkcji **20/20** (k8 9.12: 17/20;
+review `docs/handoff/e6-wdrozenie-11-12-review.md`, raport `e6-wdrozenie-11-12-report.md`). Prompt zamrożony; nowy zbiór
+niewidziany `tests/chat_holdout2.yaml` – próg zamknięcia ≥ 80 %.
 Punkty 1–11 i 15–17 sprawdzone (15–17: W4, `@reboot`, zatrzymanie na wyjazd – zrobione 10–11.12). **Otwarte, wszystko wymaga
 działającego czatu albo zgody Grzegorza:** zrzuty U5 (pkt 12, 13 i lista niżej) oraz odpowiedź Gemini end-to-end (pkt 14 – zrobione 11.12).
 `aip-chat` i `aip-ollama` zatrzymane 11.12 00:52 (Z3), **uruchomione ponownie 11.12 09:17** do testu Gemini (zgoda
-Grzegorza) i działają (chmura wyłączona); kontrola bez modelu z 11.12 – niżej. Poprawki po wdrożeniu:
-gałąź `e6-po-powrocie` (niescalona, niewdrożona). Etap biegnie równolegle z k7c etapu 5 (wyjątek – `docs/decisions.md`).
+Grzegorza), wdrożenie i pomiar 11.12; **działają od 11.12** (zatrzymanie na wyjazd się nie odbyło – noc 11/12.12 pominięta,
+`docs/handoff/e6-stan-15-12-review.md`). IPC wyłączony 16.12 17:18, włączony 20.12 23:16 – wszystko wstało samo (test restartu,
+raport `e6-noc-21-12-report.md`); kontrola bez modelu z 11.12 – niżej. Poprawki po wdrożeniu:
+gałąź `e6-po-powrocie` – **wdrożona 11.12** (`e18b1e4`). Etap biegnie równolegle z k7c etapu 5 (wyjątek – `docs/decisions.md`).
 Plan i przebieg: `docs/handoff/e6-k0-plan.md` … `e6-k8-report.md` (z review). Decyzje: [`docs/decisions.md`](../decisions.md)
 (D1–D14 etapu 6, „E6 k8 – po powrocie / produkt”). Okno i API: [`docs/chat.md`](../chat.md). Eksploatacja:
 [`docs/ops/jumo-ipc-setup.md`](../ops/jumo-ipc-setup.md), „Czat AI i model lokalny”.
@@ -49,7 +53,7 @@ docker run --rm --network none --read-only --tmpfs /tmp -v ~/ai-predykcja:/repo:
 | --- | --- | --- | --- |
 | 1 | `docker compose ps` i `docker ps -aq \| xargs docker inspect -f '{{.Name}} rc={{.RestartCount}} oom={{.State.OOMKilled}}'` | 9 kontenerów `Up (healthy)`, `rc=0`, `oom=false` (smartWARE poza listą Compose) | 9.12 23:24: OK – 9 × Up (healthy), `rc=0`, `oom=false` wszędzie |
 | 2 | `sh docs/ops/mem-anon.sh` | każdy kontener `anon` ≤ 80 % limitu, `oom_kill` 0 | 9.12 23:24: OK – Ollama 5 019 / 7 168 MiB (70,0 %), czat 56 / 256 (21,9 %); `oom_kill` 0. Pod obciążeniem (20 pytań): Ollama maks. 5 020 MiB, `MemAvailable` min. 7 608 MiB |
-| 3 | `ss -ltn \| grep ':8080 '`; `curl -s -o /dev/null -w '%{http_code}\n' http://100.102.169.119:8080/api/status`; `curl -s -m 3 http://192.168.0.215:8080/api/health; echo $?` | tylko `100.102.169.119:8080`; `401` bez logowania; z adresu w sieci stanowiska brak połączenia (kod ≠ 0) | 9.12 23:24: OK – jedno gniazdo na adresie Tailscale, `401`, `192.168.0.215` – brak połączenia |
+| 3 | `ss -ltn \| grep ':8080 '`; `curl -s -o /dev/null -w '%{http_code}\n' http://100.102.169.119:8080/api/status`; `curl -s -m 3 http://192.168.0.213:8080/api/health; echo $?` | tylko `100.102.169.119:8080`; `401` bez logowania; z adresu w sieci stanowiska brak połączenia (kod ≠ 0) | 9.12 23:24: OK – jedno gniazdo na adresie Tailscale, `401`, `192.168.0.215` – brak połączenia |
 | 4 | `curl -s http://100.102.169.119:8080/api/health` | `{"status":"ok","model":"ready"}` | 9.12 23:24: OK |
 | 5 | `docker exec aip-timescaledb psql -U app_reader -d energy -tAc "SELECT max(version) FROM schema_migrations" -c "SELECT has_table_privilege('app_reader','chat_log','SELECT')" -c "SELECT string_agg(rolname\|\|'='\|\|rolconnlimit,' ') FROM pg_roles WHERE rolname LIKE 'app_chat%'"` | `21`; `f`; `app_chat=3 app_chat_sql=3 app_chat_log=2` | 9.12 23:24: OK |
 | 6 | `docker compose exec -T ollama ollama list`; `grep -n default_model config/chat.yaml` | `gemma3:4b` ID `01e634c54b8d` (jak w Z8); `default_model: gemma3:4b` | 9.12 23:24: OK |
@@ -82,6 +86,9 @@ Nie do sprawdzenia bez modelu (zostają z datą 9.12): pkt 2 (pamięć Ollamy), 
 `chat_log` – konto `app_chat_log`), 11–14 (okno czatu).
 
 ## Pt 11.12 przed wyjazdem – zatrzymanie czatu i modelu (Z3, pkt 17)
+
+> Wykonane 11.12 00:52 (pkt 17). Ponowne zatrzymanie po wdrożeniu (wieczór 11.12) **się nie odbyło** – czat i Ollama działały
+> przez wyjazd bez szkody (review `e6-stan-15-12-review.md`).
 
 Wszystko na IPC (`ssh -o ConnectTimeout=15 jumo@jumo-ipc`), bez sudo, w tej kolejności. Wykonuje Claude na sygnał Grzegorza;
 wyniki do `~/z3/`. Krok 1 tylko czyta – jeśli coś odbiega od oczekiwanego, zatrzymujemy się przed krokiem 2.
@@ -158,7 +165,7 @@ Są (k8): [01 czat w Grafanie](../images/etap6/e6-k8-01-czat-w-grafanie.png), [0
 | `e6-k8-07-dopytanie-przyciskami.png` | „Ile prądu zużyła maszyna w zeszłym tygodniu?” → przyciski z urządzeniami | – | czat |
 | `e6-k8-08-sciezka-sql.png` | pytanie ścieżki SQL: etap „Piszę zapytanie do bazy…”, potem karta z pewnością „średnia” i „Pokaż zapytanie” | – | czat (ok. 2–4 min) |
 | `e6-k8-09-odmowa-polecenia.png` | „Wyłącz pasteryzator” → „nie wykonuje poleceń” | 12 | czat |
-| `e6-k8-10-liczba-dni-do-progu.png` | Stan pompy w czacie przed wymianą łożyska: szacowana liczba dni do przekroczenia progu albo informacja, że próg jest przekroczony – zależnie od dnia (ok. 14.12 drgania przekroczą 4,5 mm/s – prognoza etapu 5) | 13 | czat; w k7c, przed symulowaną wymianą łożyska |
+| `e6-k8-10-pompa-po-przekroczeniu.png` | **Nowy zakres (review 15.12):** stan pompy w czacie po przekroczeniu progu (Alarm krytyczny drgań od 14.12 06:44) – stan (a) z kroku 1a; wersji z liczbą dni do progu już nie da się zrobić. Pierwotny opis: stan pompy w czacie przed wymianą łożyska: szacowana liczba dni do przekroczenia progu albo informacja, że próg jest przekroczony – zależnie od dnia (ok. 14.12 drgania przekroczą 4,5 mm/s – prognoza etapu 5) | 13 | czat; w k7c, przed symulowaną wymianą łożyska |
 | `e6-k8-11-pompa-po-wymianie.png` | ta sama rozmowa po symulowanej wymianie łożyska (okres uczenia modelu) | 13 | czat; w k7c, po wymianie |
 
 **Test Gemini (pkt 14) – zrobiony 11.12 09:21–09:35** (zrzuty 05 i 06, stan przed i po w `~/gem/` na IPC). Podgląd przed
@@ -182,5 +189,6 @@ decyzji Grzegorza po powrocie. Logowanie i role – etap 7.
 
 ## Warunek zamknięcia
 
-Zrobione: punkty 1–11 (9.12), 15–16 (10.12), 17 (11.12). Zostaje: zrzuty 04 i 07–11 (w tym pkt 12 i 13); test Gemini (pkt 14) zrobiony 11.12,
+Zrobione: punkty 1–11 (9.12), 15–16 (10.12), 17 (11.12). Zostaje: zrzuty 04 i 07–11 (w tym pkt 12 i 13), zbiór niewidziany v2 ≥ 80 %; test Gemini (pkt 14) zrobiony 11.12, wdrożenie
+`e18b1e4` 11.12 (20/20),
 akceptacja Grzegorza → `docs/plan.md` – etap 6 „Zakończony”.

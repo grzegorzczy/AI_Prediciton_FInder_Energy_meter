@@ -142,7 +142,7 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
   Notatka na pulpicie mówi to samo.
 * Jeśli osadzenie nie działa w Grafanie 13.0.2, zostaje sam link w nagłówku (plan k0).
 * **Jeden adres Grafany (review k6 U9):** `frame-ancestors` dopuszcza tylko adres z `web.grafana_url`
-  (`http://jumo-ipc:3000`). Grafana otwarta innym adresem – np. `http://192.168.0.215:3000` w sieci stanowiska albo
+  (`http://jumo-ipc:3000`). Grafana otwarta innym adresem – np. `http://192.168.0.213:3000` w sieci stanowiska albo
   `http://100.102.169.119:3000` – nie pokaże czatu w ramce (przeglądarka zablokuje ramkę); link „Czat AI (osobne okno)”
   działa zawsze. Drugi adres można dopisać dopiero, gdy będzie potrzebny (decyzja przy k8).
 
@@ -153,7 +153,7 @@ i nazwy zmiennych istnieją w `grafana/dashboards/*.json`.
   (`192.168.0.x`) i zakładu czatu nie widać. To świadoma decyzja:
   czat ma dostęp do danych zakładu i do chmury (gdy włączona), a jedyne logowanie to HTTP Basic po zwykłym HTTP – Tailscale
   daje szyfrowanie i listę urządzeń.
-* **Świadome ograniczenie:** Grafana otwarta przez `http://192.168.0.215:3000` (sieć stanowiska) nie pokaże czatu w ramce –
+* **Świadome ograniczenie:** Grafana otwarta przez `http://192.168.0.213:3000` (sieć stanowiska) nie pokaże czatu w ramce –
   ramka wskazuje `jumo-ipc`, a `frame-ancestors` dopuszcza tylko `web.grafana_url`. Czat w ramce i „w osobnym oknie” działa
   z komputera w sieci Tailscale, przez adres `jumo-ipc`.
 * Port przypięty do adresu, którego nie ma (Tailscale nie wstał przed Dockerem), nie da się otworzyć – kontener nie
@@ -259,3 +259,12 @@ Testy: `tests/chat/test_app.py` (bez bazy), `tests/grafana/test_chat_dashboard.p
   Teraz kod (`router._collective_device`): pytanie nie wymienia żadnego urządzenia, a ma alias „wszystkie” albo słowo zbiorcze
   (te same reguły co przy `all` od modelu) → `device: all`, także gdy model zgadł jedno niewymienione urządzenie. Pytanie
   z nazwanym urządzeniem albo bez słowa zbiorczego – dopytanie jak dotąd.
+
+## Zmiana `config/chat.yaml` na produkcji – `--force-recreate` (test Gemini 11.12)
+
+* `config/chat.yaml` jest **zamontowany** do kontenera, a usługa czyta go tylko przy starcie. `docker compose up -d --no-deps chat`
+  po zmianie samego pliku **nie odtwarza** kontenera (compose nie widzi różnicy – wypisuje „Running”), więc czat działa dalej ze
+  starym configiem (np. chmura nadal włączona). Po każdej zmianie pliku:
+  `docker compose up -d --no-deps --force-recreate chat`, potem `/api/health` → `ready` i kontrola skrótu pliku.
+* Zmienne z `.env` (np. `GEMINI_API_KEY`) wchodzą do kontenera przy jego **tworzeniu** – po zmianie `.env` też odtworzenie
+  (zwykły `up -d` je wykryje, bo zmienia się środowisko w configu compose).
