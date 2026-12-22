@@ -191,9 +191,11 @@ wysłaniem był sprawdzony 9.12; zrzutu 04 brak – limit 2 wywołań wykorzysta
 | Czas ścieżki SQL | ok. 3 min po przejściu z routera (okno przesuwne gemma3, ok. 70–75 s liczenia promptu od nowa przy każdym przejściu) | Odstępstwo zostaje do dłuższej próby `swa_full` na `aip-bench` (decyzja 3: min. 40 przejść router ↔ SQL i 20 pytań) |
 
 Poprawki ogólne 2a–2d (ranking dni całego zakładu → SQL; dopytanie zamiast błędu po odrzuconym wywołaniu; prognoza z okresem w
-przeszłości → podsumowanie; uwagi „dane od …” i „okres obcięty do …”) – gałąź `e6-poprawki-1`, **niewdrożona**. Po niej holdout v2
-i 20 pytań tylko informacyjnie, bez nowego progu (skrypt `tests/e6p1-night.sh` na gałęzi). Wdrożenie – osobny krok z planem
-i „ok” Grzegorza, po zrzutach i po k7c cz. 2 (decyzja 5); nie jest warunkiem zamknięcia etapu.
+przeszłości → podsumowanie; uwagi „dane od …” i „okres obcięty do …”) – gałąź `e6-poprawki-1`, scalona na `main` (`926a9a1`).
+**Wdrożenie 22.12 cofnięte:** harness 19/20 – Q13 (poprawne 11.12) błędne, model wybrał `idle_off_hours`; c / d Q13 nie mogą
+przejść na żadnej wersji od 14.12 (próg pompy przekroczony). Produkcja wróciła do obrazu `e18b1e4` o 12:59:58. Raport
+`docs/handoff/e6-wdrozenie-22-12-report.md`. **Do decyzji: `main` ≠ produkcja** (revert merge albo nowe kryterium Q13 i ponowny
+pomiar). Przebieg na `aip-bench` i próba `swa_full` – odłożone po zamknięciu (decyzja Grzegorza 22.12, `docs/plan.md`).
 
 ## Otwarte kwestie
 
@@ -206,8 +208,9 @@ Zrobione: punkty 1–11 (9.12), 15–16 (10.12), 17 (11.12); test Gemini (pkt 14
 test restartu IPC 20.12; zbiór niewidziany v2 – 78,6 %, odstępstwo przyjęte (decyzja 1 review nocy 21.12, wyżej).
 
 Zamknięcie wg decyzji 1, w tej kolejności:
-1. zrzuty 04 i 07–11 (w tym pkt 12 i 13) – w dzień, na działającym czacie (`e18b1e4`);
+1. zrzuty 04 i 07–11 (w tym pkt 12 i 13) – w dzień, na działającym czacie (`e18b1e4`) – **zrobione 22.12** (07–10 w repo,
+   11 – czat etapu 5);
 2. k7c etapu 5, część 2 (prowadzi czat etapu 5; do jej końca obowiązują zakazy z `docs/decisions.md`);
 3. akceptacja Grzegorza → `docs/plan.md` – etap 6 „Zakończony”.
 
-Poza warunkiem zamknięcia: wdrożenie gałęzi `e6-poprawki-1` (decyzja 5) i próba `swa_full` (decyzja 3).
+Poza warunkiem zamknięcia: wdrożenie gałęzi `e6-poprawki-1` (cofnięte 22.12 – wyżej) i próba `swa_full` (odłożona).

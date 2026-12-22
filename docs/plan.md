@@ -35,3 +35,14 @@ przeszedł checklistę `docs/stages/etap-N.md` na sprzęcie.
 | 5 | W toku – zamknięcie (k7): k0–k6c zakończone (wdrożenie 2.12.2026, przebieg wsteczny: Alarm z trendu 29.11 przed progiem 4,5 mm/s); k7a – poprawki S1–S4, `sim-fill-gaps.sh`, pamięć `anon`, szkic `docs/stages/etap-5.md`; k7b (3.12) – zamknięcie bez wyniku na żywo: kod 166 i „wartość nieznana” w panelach stanu, checklista poza punktami na żywo; k7c (ok. 14–16.12) – Alarm krytyczny na żywo, liczby kryterium, wymiana łożyska (D12 [b]), uzupełnienie Worda |
 | 6 | W toku – zamknięcie: k8 (9.12.2026) czat na produkcji, kryterium **17/20** (gemma3:4b, review k8 OK); 11.12 wdrożona wersja `e18b1e4` (okresy roku, stany pompy) – **20/20**, test Gemini OK, nowy zbiór niewidziany (próg ≥ 80 %); restart IPC 20.12 – czat wstał sam; checklista `docs/stages/etap-6.md` (W4, `@reboot`, test Gemini, zrzuty, Z3 w pt 11.12). Równolegle z k7c etapu 5 (wyjątek, decyzja Grzegorza 3.12.2026) |
 | 7 | Nie rozpoczęty |
+
+## Ulepszenia po zamknięciu etapu 6 (decyzja Grzegorza 22.12.2026)
+
+Odłożone – projekt kończymy 22.12; do zrobienia przy etapie 7 albo w fazie produktu:
+
+| Ulepszenie | Skąd | Co zrobić |
+| --- | --- | --- |
+| Próba `LLAMA_ARG_SWA_FULL=1` | review nocy 21.12, decyzja 3 | na `aip-bench`: min. 40 przejść router ↔ SQL i 20 pytań, liczba i przyczyny pełnych przeliczeń; produkcja tylko przy ≤ 1 pełnym przeliczeniu na 40 przejść (dziś SQL ok. 3 min po routerze) |
+| Przebieg informacyjny gałęzi na `aip-bench` | review 22.12 | 20 pytań i holdout v2 przy zatrzymanych produkcyjnych `chat` i `ollama` (nie równolegle – 4 rdzenie); `tests/e6p1-night.sh` do poprawki o zatrzymanie produkcji |
+| Wdrożenie poprawek 2a–2d | `e6-wdrozenie-22-12-report.md` | cofnięte 22.12 (Q13); najpierw kryterium Q13 dla stanu pompy po przekroczeniu progu, potem ponowny pomiar |
+| Uwaga „Dane od …” w pozostałych narzędziach | review `e6-poprawki-1` | dziś tylko T1 (`energy_summary`); dołożyć do T2–T11 |
