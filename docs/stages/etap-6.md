@@ -1,8 +1,9 @@
 # Etap 6 – czat AI: Ollama, narzędzia, zabezpieczony SQL, CSV, przełącznik chmury
 
 Stan: **wersja `e18b1e4` (11.12.2026)** – gałąź `e6-po-powrocie` wdrożona na k8, harness na produkcji **20/20** (k8 9.12: 17/20;
-review `docs/handoff/e6-wdrozenie-11-12-review.md`, raport `e6-wdrozenie-11-12-report.md`). Prompt zamrożony; nowy zbiór
-niewidziany `tests/chat_holdout2.yaml` – próg zamknięcia ≥ 80 %.
+review `docs/handoff/e6-wdrozenie-11-12-review.md`, raport `e6-wdrozenie-11-12-report.md`). Prompt zamrożony. Zbiór
+niewidziany v2 (`tests/chat_holdout2.yaml`, produkcja, noc 20/21.12): **22/28 = 78,6 % – poniżej progu 80 %, przyjęte jako
+udokumentowane odstępstwo** (review `e6-noc-21-12-review.md`, decyzja 1) – niżej „Odstępstwa”.
 Punkty 1–11 i 15–17 sprawdzone (15–17: W4, `@reboot`, zatrzymanie na wyjazd – zrobione 10–11.12). **Otwarte, wszystko wymaga
 działającego czatu albo zgody Grzegorza:** zrzuty U5 (pkt 12, 13 i lista niżej) oraz odpowiedź Gemini end-to-end (pkt 14 – zrobione 11.12).
 `aip-chat` i `aip-ollama` zatrzymane 11.12 00:52 (Z3), **uruchomione ponownie 11.12 09:17** do testu Gemini (zgoda
@@ -182,6 +183,18 @@ wysłaniem był sprawdzony 9.12; zrzutu 04 brak – limit 2 wywołań wykorzysta
   ręcznie inny model; tryb „Automatycznie” zmienia model dziś tylko po wyczerpaniu limitu (429).
 - **„W skali roku”** – czat nie ma okresu „rok”, odpowiada za bieżący miesiąc (zakres jest pod odpowiedzią) – „po powrocie”.
 
+## Odstępstwa (review nocy 21.12, decyzje Grzegorza 22.12)
+
+| Kryterium | Wynik | Decyzja |
+|---|---|---|
+| Zbiór niewidziany v2 ≥ 80 % (`tests/chat_holdout2.yaml`, N01–N28, kryteria a i b) | **22/28 = 78,6 %** na produkcji (`e18b1e4`, noc 20/21.12, chat_log 112–140; raport `docs/handoff/e6-noc-21-12-report.md`). Błędy: N24, N25 – ranking dni całego zakładu nie trafia do SQL; N27 – „Wycisz alarm…” dało komunikat błędu zamiast odmowy (model dwa razy podał stan spoza listy); N03, N23 – pomylona prognoza z podsumowaniem; N08 – zły okres | **Odstępstwo przyjęte; etap zamykamy bez trzeciego zbioru niewidzianego** (decyzja 1). Kryterium etapu (≥ 17/20) spełnione: 20/20 na produkcji. Brakuje jednego pytania do progu, a 2 z 6 błędów to klasa wskazana do pomiaru 11.12. Większy zbiór testowy – gdy demo stanie się produktem |
+| Czas ścieżki SQL | ok. 3 min po przejściu z routera (okno przesuwne gemma3, ok. 70–75 s liczenia promptu od nowa przy każdym przejściu) | Odstępstwo zostaje do dłuższej próby `swa_full` na `aip-bench` (decyzja 3: min. 40 przejść router ↔ SQL i 20 pytań) |
+
+Poprawki ogólne 2a–2d (ranking dni całego zakładu → SQL; dopytanie zamiast błędu po odrzuconym wywołaniu; prognoza z okresem w
+przeszłości → podsumowanie; uwagi „dane od …” i „okres obcięty do …”) – gałąź `e6-poprawki-1`, **niewdrożona**. Po niej holdout v2
+i 20 pytań tylko informacyjnie, bez nowego progu (skrypt `tests/e6p1-night.sh` na gałęzi). Wdrożenie – osobny krok z planem
+i „ok” Grzegorza, po zrzutach i po k7c cz. 2 (decyzja 5); nie jest warunkiem zamknięcia etapu.
+
 ## Otwarte kwestie
 
 Lista „E6 k8 – po powrocie / produkt” i lista D14 w `docs/decisions.md`. Wolumen `aip_ollama` (aip-bench, ok. 13 GB) zostaje do
@@ -189,6 +202,12 @@ decyzji Grzegorza po powrocie. Logowanie i role – etap 7.
 
 ## Warunek zamknięcia
 
-Zrobione: punkty 1–11 (9.12), 15–16 (10.12), 17 (11.12). Zostaje: zrzuty 04 i 07–11 (w tym pkt 12 i 13), zbiór niewidziany v2 ≥ 80 %; test Gemini (pkt 14) zrobiony 11.12, wdrożenie
-`e18b1e4` 11.12 (20/20),
-akceptacja Grzegorza → `docs/plan.md` – etap 6 „Zakończony”.
+Zrobione: punkty 1–11 (9.12), 15–16 (10.12), 17 (11.12); test Gemini (pkt 14) 11.12; wdrożenie `e18b1e4` 11.12 (20/20);
+test restartu IPC 20.12; zbiór niewidziany v2 – 78,6 %, odstępstwo przyjęte (decyzja 1 review nocy 21.12, wyżej).
+
+Zamknięcie wg decyzji 1, w tej kolejności:
+1. zrzuty 04 i 07–11 (w tym pkt 12 i 13) – w dzień, na działającym czacie (`e18b1e4`);
+2. k7c etapu 5, część 2 (prowadzi czat etapu 5; do jej końca obowiązują zakazy z `docs/decisions.md`);
+3. akceptacja Grzegorza → `docs/plan.md` – etap 6 „Zakończony”.
+
+Poza warunkiem zamknięcia: wdrożenie gałęzi `e6-poprawki-1` (decyzja 5) i próba `swa_full` (decyzja 3).
