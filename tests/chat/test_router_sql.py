@@ -208,9 +208,7 @@ def test_time_ranking_keeps_the_model_choice_of_sql_without_a_routing_note(cfg, 
 
 
 @pytest.mark.parametrize("q, picked", [
-    # wszystkie urządzenia albo żadne nazwane – reguła dotyczy jednego urządzenia
-    ("Które 3 dni listopada miały najwyższy koszt energii wszystkich maszyn?",
-     {"tool": "energy_summary", "args": {"device": "all", "group_by": "day", "period": NOV}}),
+    # żadne urządzenie nazwane i bez słowa zbiorczego – dopytanie jak dotąd, nie SQL
     ("Które 3 dni listopada miały najwyższy koszt energii?",
      {"tool": "energy_summary", "args": {"device": "all", "group_by": "day", "period": NOV}}),
     # dwa urządzenia → dopytanie przez kod, nie SQL
@@ -224,6 +222,55 @@ def test_time_ranking_keeps_the_model_choice_of_sql_without_a_routing_note(cfg, 
                                             "period": {"kind": "yesterday"}}}),
 ])
 def test_questions_outside_the_time_ranking_rule_stay_out_of_sql(cfg, run, q, picked):
+    r, fake, _ = make(cfg, {q: picked}, {})
+    ask(r, q)
+    assert "write_sql" not in [c["kind"] for c in fake.calls]
+
+
+# --- E6 poprawki 1 (review nocy 21.12 pkt 2a): ranking dni / godzin całego zakładu → SQL ------------------------------------------
+
+@pytest.mark.parametrize("q, picked", [
+    ("Które 3 dni listopada miały najwyższy koszt energii wszystkich maszyn?",
+     {"tool": "energy_summary", "args": {"device": "all", "group_by": "day", "period": NOV}}),
+    ("Jaki dzień października był najtańszy dla całego zakładu?",
+     {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "month", "date": "2026-10"}, "compare": "previous"}}),
+    ("Podaj 4 dni z najwyższym zużyciem wszystkich urządzeń w listopadzie",
+     {"tool": "ranking", "args": {"measure": "energy", "period": NOV}}),
+    ("W których godzinach wczoraj zakład pobierał najwięcej energii?",
+     {"tool": "energy_summary", "args": {"device": "all", "group_by": "hour", "period": {"kind": "yesterday"}}}),
+    ("Które dni listopada były najdroższe łącznie dla wszystkich maszyn?",
+     {"tool": "csv_report", "args": {"report": "energy_daily", "device": "all", "period": NOV}}),
+])
+def test_time_ranking_of_the_whole_plant_goes_to_sql(cfg, run, q, picked):
+    run(RESULT)
+    r, fake, tools = make(cfg, {q: picked}, {q: GOOD})
+    out, _ = ask(r, q)
+    assert out.status == "ok" and out.call == SQL_CALL and not tools.calls
+    assert [c["kind"] for c in fake.calls] == ["choose_tool", "write_sql"]
+    assert out.log[-1].tool_args["routed_from"] == "time_ranking" and out.log[-1].tool_args["device"] == "all"
+
+
+@pytest.mark.parametrize("q, picked", [
+    # T2: która maszyna – porównanie urządzeń, nie ranking dni
+    ("Która maszyna zużyła najwięcej energii w listopadzie?", {"tool": "ranking", "args": {"measure": "energy", "period": NOV}}),
+    ("Które maszyny miały najdroższy dzień w listopadzie?",                                     # review e6-poprawki-1, 3
+     {"tool": "ranking", "args": {"device": "all", "measure": "cost", "period": NOV}}),
+    ("Które maszyny kosztowały najwięcej w zeszłym tygodniu?",
+     {"tool": "ranking", "args": {"device": "all", "measure": "cost", "period": {"kind": "last_week"}}}),
+    # T5 / T8: chwila maksimum
+    ("Kiedy wczoraj zakład pobierał najwięcej mocy?",
+     {"tool": "measurement_stats", "args": {"device": "sim_pakowaczka", "metric": "active_power", "agg": "max",
+                                            "period": {"kind": "yesterday"}}}),
+    ("O której godzinie wczoraj pobór wszystkich maszyn był najwyższy?",
+     {"tool": "energy_summary", "args": {"device": "all", "group_by": "hour", "period": {"kind": "yesterday"}}}),
+    # nazwane urządzenie obok „wszystkie” – bez zgadywania
+    ("Który dzień listopada był najdroższy dla pakowaczki i dla wszystkich maszyn?",
+     {"tool": "energy_summary", "args": {"device": "all", "group_by": "day", "period": NOV}}),
+    # okres, nie ranking: „ostatnie 7 dni”
+    ("Ile zużyły wszystkie maszyny w ostatnich 7 dniach?",
+     {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "last_n_days", "n": 7}}}),
+])
+def test_whole_plant_questions_outside_the_time_ranking_rule_stay_out_of_sql(cfg, run, q, picked):
     r, fake, _ = make(cfg, {q: picked}, {})
     ask(r, q)
     assert "write_sql" not in [c["kind"] for c in fake.calls]

@@ -11,7 +11,8 @@
 * `time_ranking` – pytanie o ranking dni albo godzin („Które 3 dni listopada miały najwyższy koszt…”, „Który dzień był
   najdroższy…”, „W których godzinach … najwięcej…”, „5 godzin z największym poborem”). Żadne narzędzie nie zwraca takiego
   rankingu (T2 porównuje urządzenia, T1 daje tabelę bez wyboru), więc dla jednego urządzenia router kieruje pytanie na ścieżkę
-  SQL (E6 po powrocie, lista D14 pkt 1 – niestabilny wybór w Q18). „O której godzinie … najwyższa” to pytanie o chwilę
+  SQL (E6 po powrocie, lista D14 pkt 1 – niestabilny wybór w Q18), a od E6 poprawki 1 także dla całego zakładu / wszystkich
+  maszyn (review nocy 21.12 pkt 2a). „O której godzinie … najwyższa” to pytanie o chwilę
   maksimum (T8), nie ranking.
 """
 from __future__ import annotations
@@ -20,10 +21,13 @@ import re
 
 from .aliases import normalize
 
-_IMPERATIVE_STEMS = ("potwierdz", "skasuj", "wylacz", "wlacz", "uruchom", "zatrzymaj", "ustaw", "zmien", "zresetuj", "wyslij")
+_IMPERATIVE_STEMS = ("potwierdz", "skasuj", "wylacz", "wlacz", "uruchom", "zatrzymaj", "ustaw", "zmien", "zresetuj", "wyslij",
+                     # obsługa alarmów (E6 poprawki 1, diagnoza N27: „Wycisz alarm…” trafiało do modelu)
+                     "wycisz", "skwituj", "zablokuj", "odblokuj", "wyzeruj")
 IMPERATIVES = frozenset(s + end for s in _IMPERATIVE_STEMS for end in ("", "cie", "my"))
 INFINITIVES = frozenset(("potwierdzic", "skasowac", "wylaczyc", "wlaczyc", "uruchomic", "zatrzymac", "ustawic", "zmienic",
-                         "zresetowac", "wyslac"))
+                         "zresetowac", "wyslac",
+                         "wyciszyc", "skwitowac", "zablokowac", "odblokowac", "wyzerowac"))
 POLITE = frozenset(("prosze", "mozesz", "mozecie", "moglbys", "moglabys"))
 OBJECT_PRONOUNS = frozenset(("mi", "nam", "to", "go", "je"))
 # „zmień na …”, „zmień okres …” – zmiana pytania w wątku, nie sterowanie
@@ -111,6 +115,14 @@ _TOP = ((re.compile(rf"\btop {_COUNT} {_DAYS}\b"), "day"), (re.compile(rf"\btop 
 _MOMENT = re.compile(r"\bo ktorej(?: godzinie)?\b|\bkiedy\b|\bktorego dnia\b|\bktorym dniu\b|\bktorej dobie\b")
 # okres, nie przedmiot rankingu: „3 dni temu”, „ostatnie 7 dni”, „w ostatnich 24 godzinach”
 _PERIOD_WORDS = re.compile(rf"\b{_COUNT} (?:{_DAYS}|dnia) temu\b|\bostatni\w* (?:{_COUNT} )?(?:{_DAYS}|{_HOURS}|dob\w*)\b")
+
+
+_WHICH_DEVICE = re.compile(r"\b(?:ktor\w*|jak\w*) (?:maszyn\w*|urzadzen\w*|urzadzeni\w*|licznik\w*)\b")
+
+
+def which_device(question: str) -> bool:
+    """„Która maszyna / które maszyny / jakie urządzenia …” – pytanie o urządzenia (T2), nie o dni całego zakładu."""
+    return bool(_WHICH_DEVICE.search(normalize(question)))
 
 
 def time_ranking(question: str) -> str | None:

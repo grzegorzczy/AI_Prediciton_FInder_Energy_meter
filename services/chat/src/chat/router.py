@@ -20,6 +20,7 @@ Router nie zapisuje chat_log sam – zwraca wpisy (Outcome.log); zapis robi usł
 """
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -52,6 +53,18 @@ YEAR_QUESTIONS = {     # period_words.year_question → (pytanie, przyciski) –
 SHORT_PERIOD_CHOICES = (("ostatnie 7 dni", {"kind": "last_n_days", "n": 7}), ("ten miesiąc", {"kind": "this_month"}),
                         ("zeszły miesiąc", {"kind": "last_month"}))
 NOT_UNDERSTOOD = "Nie udało się dopasować pytania do żadnego narzędzia. Spróbuj zapytać inaczej."
+# E6 poprawki 1 (review nocy 21.12, pkt 2b): model dwa razy dał wywołanie, które nie przechodzi walidacji (albo nieczytelny
+# JSON) – dopytanie z przykładami zamiast komunikatu o błędzie; powód odrzucenia zostaje w chat_log.error
+REPHRASE = ("Nie umiem odpowiedzieć na to pytanie w tej postaci. Wybierz jedno z pytań poniżej albo zapytaj inaczej – "
+            "o zużycie, koszty, stany maszyn, zdarzenia, pompę albo jakość danych.")
+# słowa prognozy i czasu przyszłego (po normalize): pytanie o prognozę zostaje przy energy_forecast (pkt 2c)
+FORECAST_WORDS = re.compile(r"\b(?:prognoz\w*|szacow\w*|szacun\w*|przewid\w*|spodziew\w*|oczekiw\w*|planow\w*|"
+                            r"bedzie|beda|bedziemy|wyniesie|wyniosa|wyjdzie|wyjda|zuzyje|zuzyjemy|zuzyjecie|zuzyja|"
+                            r"zaplacimy|zaplaci|zaplaca|przekroczy\w*|moze|moga|mozna sie|kosztowac|do konca)\b")
+EXPLICIT_YEAR = re.compile(r"\b20\d{2}\b")
+# rok w wyrażeniu okresu: „od 2025 roku”, „w 2025”, „za rok 2025”, „2025 r.” – nie „limit 2024 kWh”, „2025 pomiarów”
+YEAR_IN_TEXT = re.compile(r"(?:\b(?:od|w|we|za|z|dla|do|po|przed|rok|roku)(?: roku)? (20\d{2})(?= (?:rok\w*|r)\b| (?:i|a|oraz|"
+                          r"lub|albo|czy|do|w|we|vs|niz|jak\w*|ile)\b|$))|(?:\b(20\d{2}) (?:rok\w*|r)\b)")
 SQL_NOT_READY = ("Na to pytanie nie ma gotowego narzędzia, a ścieżka zapytań SQL nie jest jeszcze włączona. "
                  "Spróbuj zapytać o zużycie, koszty, stany, zdarzenia albo pompę.")
 
@@ -163,15 +176,18 @@ class Router:
         entry = replace(entry, provider=provider.name, model=getattr(provider, "model", None))
         try:
             reply, call, error = self._choose(provider, q, history, now)
+        except InvalidModelOutput as exc:             # dwa razy nieczytelny JSON – dopytanie, nie błąd (pkt 2b)
+            out = self._rephrase(q)
+            out.log = attempt_entries(entry, exc.earlier_attempts)
+            return self._finish(out, entry.with_provider_error(exc, provider.name, exc.model or entry.model), t0)
         except ProviderError as exc:
             out = Outcome("error", q, render.message(str(exc)))
             out.log = attempt_entries(entry, exc.earlier_attempts)
             return self._finish(out, entry.with_provider_error(exc, provider.name, exc.model or entry.model), t0)
         entry = entry.with_reply(reply)
         earlier = attempt_entries(entry, reply.earlier_attempts)
-        if call is None:
-            out = Outcome("error", q, render.message(NOT_UNDERSTOOD, ["Możesz zapytać na przykład: " + "; ".join(
-                f"„{e}”" for e in self.cfg.suggestions[:3]) + "."]))
+        if call is None:                              # dwa razy wywołanie spoza katalogu – dopytanie, nie błąd (pkt 2b)
+            out = self._rephrase(q)
             out.log = earlier
             return self._finish(out, entry, t0, error=f"wywołanie odrzucone: {error}")
         out = self._dispatch(provider, q, call, thread, history, now, entry, reply, t0, progress)
@@ -191,6 +207,11 @@ class Router:
             return self._finish(Outcome("error", q, render.message(NOT_UNDERSTOOD)), entry, t0, error=str(exc))
         reply = LLMReply(choice.call, "template", None)
         return self._complete(q, call, thread, thread.history(now), now, entry, reply, t0, chosen=True)
+
+    def _rephrase(self, q: str) -> Outcome:
+        """Dopytanie po dwóch odrzuconych odpowiedziach modelu: przyciski z przykładowymi pytaniami (zwykłe `ask`)."""
+        examples = list(self.cfg.suggestions[:3])
+        return Outcome("clarify", q, render.message(REPHRASE), choices=tuple(Choice(e, question=e) for e in examples))
 
     # --- wybór narzędzia ------------------------------------------------------------------------------------------------------
 
@@ -241,11 +262,47 @@ class Router:
                 return self._finish(Outcome("error", q, render.message(SQL_NOT_READY), call=call),
                                     replace(entry, path="sql"), t0, error="ścieżka SQL wyłączona", reply=reply)
             return self._sql(provider, q, call, thread, now, entry, reply, t0, progress)
+        call, replaced = self._past_forecast(q, call, now, history)
         call, override = self._code_period(q, call, now)
         call = self._collective_device(q, self._named_device(q, call))
-        out = self._complete(q, call, thread, history, now, entry, reply, t0, override=override)
+        logged = {**(override or {}), **(replaced or {})} or None
+        out = self._complete(q, call, thread, history, now, entry, reply, t0, override=logged)
         out.period_from_code = override
         return out
+
+    @staticmethod
+    def _forecast_thread(history) -> bool:
+        """Poprzednie pytanie w wątku było prognozą („Ile zużyjemy do końca miesiąca?” → „A w styczniu?”) – bez zamiany."""
+        return bool(history) and history[-1].call.get("tool") == "energy_forecast"
+
+    def _past_forecast(self, q: str, call: dict, now: datetime, history=()) -> tuple[dict, dict | None]:
+        """Prognoza (T11) liczy tylko bieżący i następny miesiąc. Model wybrał `energy_forecast`, a pytanie nazywa jednoznaczny
+        okres (period_words) w przeszłości – rok przed bieżącym, miesiąc z rokiem albo inny niż bieżący i następny, dzień,
+        „wczoraj”, „ostatnie N dni” – i nie ma słów prognozy ani czasu przyszłego, a poprzednie pytanie w wątku nie było
+        prognozą → podsumowanie zużycia (T1) za ten okres (E6 poprawki 1, review nocy 21.12 pkt 2c: N03). Okres w przyszłości
+        (resolve odrzuca), bieżący rok i miesiąc, nazwa następnego miesiąca bez roku – bez zmiany. chat_log: replaced_from."""
+        text = period_words.normalize(q)
+        if call["tool"] != "energy_forecast" or FORECAST_WORDS.search(text) or self._forecast_thread(history):
+            return call, None
+        local = now.astimezone(self.cfg.timezone)
+        code = period_words.find(q, local).decisive
+        if code is None or code["kind"] in ("now", "this_month", "this_year"):
+            return call, None
+        if code["kind"] == "year" and code.get("date") == str(local.year):           # „w 2026 roku” = jak „w tym roku”
+            return call, None
+        if code["kind"] == "month" and not EXPLICIT_YEAR.search(text):
+            # nazwa miesiąca bez roku: bieżący albo następny miesiąc kalendarzowy („w styczniu” w grudniu) – to może być
+            # pytanie o prognozę; period_words wybrałby styczeń sprzed roku, więc kod nie zgaduje (review e6-poprawki-1, 1)
+            month = int(code["date"][5:7])
+            if month in (local.month, local.month % 12 + 1):
+                return call, None
+        try:
+            periods.resolve(code, now, self.cfg.timezone)
+            summary = catalog.validate({"tool": "energy_summary",
+                                        "args": {"device": call["args"].get("device", "all"), "period": code}}, self.refs)
+        except (PeriodError, CallError, ValueError):
+            return call, None
+        return summary, {"replaced_from": "energy_forecast"}
 
     def _ranking_one_device(self, value) -> str | None:
         """Ranking z jednym konkretnym urządzeniem (review k4 pkt 4) → id urządzenia, inaczej None."""
@@ -254,26 +311,33 @@ class Router:
         dev = value["args"].get("device")
         return dev if isinstance(dev, str) and dev != "all" and dev in self.refs else None
 
-    def _time_ranking_one_device(self, q: str, value) -> str | None:
-        """Ranking dni / godzin (intents.time_ranking) dla dokładnie jednego urządzenia nazwanego w pytaniu, gdy model wybrał
-        narzędzie (nie SQL, dopytanie ani odmowę) → id urządzenia, inaczej None. Kilka urządzeń albo „wszystkie” – bez zmiany.
-        Nie dotyczy sytuacji, gdy ścieżka SQL jest wyłączona."""
+    def _time_ranking_device(self, q: str, value) -> str | None:
+        """Ranking dni / godzin (intents.time_ranking), gdy model wybrał narzędzie (nie SQL, dopytanie ani odmowę):
+        dokładnie jedno urządzenie nazwane w pytaniu → jego id; żadne nazwane, a pytanie mówi o całym zakładzie / wszystkich
+        maszynach (alias „wszystkie” albo słowo zbiorcze – intents.is_collective) → "all" (E6 poprawki 1, review nocy 21.12
+        pkt 2a: N24, N25). Inaczej None: kilka nazwanych urządzeń, „wszystkie” obok nazwanego, pytanie bez urządzenia i bez
+        słowa zbiorczego (dopytanie jak dotąd). „Która maszyna…” (T2) i „kiedy / o której” (T5 / T8) nie są rankingiem dni
+        (intents.time_ranking). Nie dotyczy sytuacji, gdy ścieżka SQL jest wyłączona."""
         if not isinstance(value, dict) or value.get("tool") not in catalog.TOOL_BY_NAME \
                 or value.get("tool") in catalog.CONTROL_TOOLS:
             return None
         if self.sql is None:                          # bez ścieżki SQL zostaje wybór modelu (tabela dobowa zamiast odmowy)
             return None
-        if intents.time_ranking(q) is None or self.cfg.aliases.mentions_all(q):
+        if intents.time_ranking(q) is None:
             return None
         named = [d for d in self.cfg.aliases.devices(q) if d in self.refs]
-        return named[0] if len(named) == 1 else None
+        if named:
+            return None if self.cfg.aliases.mentions_all(q) or len(named) != 1 else named[0]
+        if intents.which_device(q):                   # „Które maszyny miały najdroższy dzień?” – pytanie o urządzenia (T2)
+            return None
+        return "all" if self.cfg.aliases.mentions_all(q) or intents.is_collective(q) else None
 
     def _routed_to_sql(self, q: str, value) -> tuple[str, str] | None:
         """(powód, urządzenie), gdy kod kieruje wybór modelu na ścieżkę SQL; powód trafia do chat_log (tool_args.routed_from)."""
         dev = self._ranking_one_device(value)
         if dev is not None:
             return "ranking", dev
-        dev = self._time_ranking_one_device(q, value)
+        dev = self._time_ranking_device(q, value)
         return ("time_ranking", dev) if dev is not None else None
 
     # --- ścieżka SQL (D5, k5) -------------------------------------------------------------------------------------------------
@@ -477,6 +541,9 @@ class Router:
                                 replace(entry, path="tool", tool_or_sql=call["tool"]), t0,
                                 error=f"{type(exc).__name__}: {exc}", reply=reply)
         answer = render.render(self.cfg, result, call, model=model_text(reply))
+        truncated = self._truncated_note(q, result, now)
+        if truncated:
+            answer.notes.append(truncated)
         thread.add(q, call, now)
         period = result.period or {}
         frm, to = period.get("from"), period.get("to")
@@ -485,6 +552,26 @@ class Router:
                         period_to=datetime.fromisoformat(to) if to else None, result_rows=len(result.rows),
                         confidence="high")
         return self._finish(Outcome("ok", q, answer, call=call, result=result), entry, t0, reply=reply)
+
+    def _truncated_note(self, q: str, result, now: datetime) -> str | None:
+        """Pytanie wymienia rok (20xx, od bieżący − 10 do bieżącego), a okres wyniku – i okres porównania, jeśli jest –
+        zaczyna się później (np. „od 2025 roku” → model podał „ten rok”) → uwaga „okres obcięty do …” (E6 poprawki 1,
+        review nocy 21.12 pkt 2d). Okres wyniku się nie zmienia – kod nie zgaduje, o jaki zakres chodziło."""
+        this_year = now.astimezone(self.cfg.timezone).year
+        years = [int(a or b) for a, b in YEAR_IN_TEXT.findall(period_words.normalize(q))
+                 if this_year - period_words.BARE_YEAR_BACK <= int(a or b) <= this_year]
+        period = result.period or {}
+        if not years or not period.get("from") or not period.get("to"):
+            return None
+        starts = [period["from"]] + [p["from"] for p in [((result.meta or {}).get("previous") or {}).get("period") or {}]
+                                     if p.get("from")]
+        year = min(years)
+        if min(datetime.fromisoformat(s).year for s in starts) <= year:
+            return None
+        start = datetime.fromisoformat(period["from"]).astimezone(self.cfg.timezone)
+        end = datetime.fromisoformat(period["to"]).astimezone(self.cfg.timezone)
+        last = (end - timedelta(microseconds=1)) if (end.hour, end.minute, end.second) == (0, 0, 0) else end
+        return render.TRUNCATED_NOTE.format(start=render.date_text(start.date()), end=render.date_text(last.date()), year=year)
 
     def _device_question(self, q: str, call: dict, history) -> tuple[str, tuple[Choice, ...]] | None:
         """Urządzenie wymagane (D4): brak, kilka pasujących albo inne niż wymienione w pytaniu → przyciski. Wątek: pytanie
@@ -644,8 +731,10 @@ def _without_period(call: dict) -> dict:
 def _log_args(call: dict, override: dict | None) -> dict:
     """tool_args do chat_log; przy okresie z kodu – źródło i okres, który podał model (D1)."""
     args = compact_call(call)["args"]
-    if override is not None:
+    if override is not None and "model_period" in override:
         args = {**args, "period_source": "code", "model_period": override["model_period"]}
+    if override is not None and "replaced_from" in override:
+        args = {**args, "replaced_from": override["replaced_from"]}
     return args
 
 

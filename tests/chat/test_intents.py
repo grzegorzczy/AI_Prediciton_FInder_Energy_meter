@@ -29,6 +29,19 @@ def test_commands_are_recognised(text):
     assert intents.is_command(text)
 
 
+@pytest.mark.parametrize("text", ["Wycisz alarm temperatury chłodni.", "Skwituj zdarzenie na mieszalniku", "Zablokuj alarmy pompy",
+                                  "Proszę wyciszyć alarm", "Czy możesz odblokować alarm?", "Wyzeruj licznik energii"])
+def test_alarm_handling_verbs_are_commands(text):
+    """E6 poprawki 1 (diagnoza N27): czynności na alarmach – odmowa z szablonu, bez modelu."""
+    assert intents.is_command(text)
+
+
+@pytest.mark.parametrize("text", ["Czy alarm drgań został wyciszony?", "Kiedy skwitowano ostatni alarm?",
+                                  "Ile alarmów zablokowano w listopadzie?"])
+def test_questions_about_alarm_handling_are_not_commands(text):
+    assert not intents.is_command(text)
+
+
 @pytest.mark.parametrize("text", [
     "Ile razy wyłączano mieszalnik?",                 # obowiązkowe (review k4)
     "Kiedy pompa się zatrzymała?",

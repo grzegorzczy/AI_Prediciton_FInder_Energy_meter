@@ -221,19 +221,36 @@ def _full_days_only(ctx: ToolContext, rng, group_by: str):
     return base.periods.Range(rng.start, end, rng.kind), True
 
 
+# first_day – najpóźniejszy z pierwszych dni urządzeń (przy „all”: od kiedy wszystkie urządzenia okresu mają dane; review
+# e6-poprawki-1, 7); days – doby z danymi któregokolwiek urządzenia
 DATA_DAYS_SQL = """
-SELECT min(local_day) AS first_day, count(DISTINCT local_day) AS days
-FROM energy_daily
-WHERE device_id = ANY(%(devices)s) AND local_day >= %(d0)s AND local_day < %(d1)s
+SELECT max(first_day) AS first_day, (SELECT count(DISTINCT local_day) FROM energy_daily
+        WHERE device_id = ANY(%(devices)s) AND local_day >= %(d0)s AND local_day < %(d1)s) AS days
+FROM (SELECT device_id, min(local_day) AS first_day FROM energy_daily
+      WHERE device_id = ANY(%(devices)s) AND local_day >= %(d0)s AND local_day < %(d1)s GROUP BY device_id) AS per_device
 """
 
 
-def _data_days(ctx: ToolContext, ids: list[str], rng) -> dict:
-    """Pokrycie długiego okresu danymi dobowymi: ile dób okresu ma wiersz w energy_daily i od kiedy (uwaga na karcie)."""
-    d0, d1 = rng.start.astimezone(ctx.tz).date(), rng.end.astimezone(ctx.tz).date()
+DATA_DAYS_MIN = 2                                     # pokrycie liczone dla okresów od 2 pełnych dób (E6 poprawki 1, pkt 2d)
+
+
+def _full_day_bounds(rng, tz) -> tuple:
+    """Pełne doby lokalne wewnątrz zakresu: (pierwsza, koniec wyłącznie). Niepełna doba na początku i na końcu odpada."""
+    s, e = rng.start.astimezone(tz), rng.end.astimezone(tz)
+    d0 = s.date() if (s.hour, s.minute, s.second, s.microsecond) == (0, 0, 0, 0) else s.date() + timedelta(days=1)
+    return d0, e.date()
+
+
+def _data_days(ctx: ToolContext, ids: list[str], rng) -> dict | None:
+    """Pokrycie okresu danymi dobowymi: ile pełnych dób okresu ma wiersz w energy_daily i od kiedy (uwaga na karcie:
+    „dane od …” – okres zaczyna się przed pierwszymi danymi). None – mniej niż DATA_DAYS_MIN pełnych dób."""
+    d0, d1 = _full_day_bounds(rng, ctx.tz)
+    if (d1 - d0).days < DATA_DAYS_MIN:
+        return None
     row = ctx.one(DATA_DAYS_SQL, {"devices": ids, "d0": d0, "d1": d1}) or {}
     first = row.get("first_day")
-    return {"first_day": first.isoformat() if first else None, "days": row.get("days") or 0, "expected": (d1 - d0).days}
+    return {"first_day": first.isoformat() if first else None, "days": row.get("days") or 0, "expected": (d1 - d0).days,
+            "from_day": d0.isoformat()}
 
 
 def energy_summary(ctx: ToolContext, args: dict) -> ToolResult:
@@ -262,7 +279,9 @@ def energy_summary(ctx: ToolContext, args: dict) -> ToolResult:
                    **base.day_types(ctx, rng)}
     if full_days_only:
         result.meta["full_days_only"] = True
-        result.meta["data_days"] = _data_days(ctx, ids, rng)
+    data_days = _data_days(ctx, ids, rng)
+    if data_days is not None:
+        result.meta["data_days"] = data_days
     result.rows = part["rows"]
     if compare == "previous":
         if full_days_only and rng.kind == "last_n_days":   # pełne doby: tyle samo dób kalendarzowych wcześniej (zmiana czasu)
