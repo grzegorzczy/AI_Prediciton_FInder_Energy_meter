@@ -253,6 +253,8 @@ def test_time_ranking_of_the_whole_plant_goes_to_sql(cfg, run, q, picked):
 @pytest.mark.parametrize("q, picked", [
     # T2: która maszyna – porównanie urządzeń, nie ranking dni
     ("Która maszyna zużyła najwięcej energii w listopadzie?", {"tool": "ranking", "args": {"measure": "energy", "period": NOV}}),
+    ("Które maszyny miały najdroższy dzień w listopadzie?",                                     # review e6-poprawki-1, 3
+     {"tool": "ranking", "args": {"device": "all", "measure": "cost", "period": NOV}}),
     ("Które maszyny kosztowały najwięcej w zeszłym tygodniu?",
      {"tool": "ranking", "args": {"device": "all", "measure": "cost", "period": {"kind": "last_week"}}}),
     # T5 / T8: chwila maksimum

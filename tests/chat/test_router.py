@@ -172,6 +172,23 @@ def test_two_unreadable_answers_give_a_rephrase_question(cfg):
     assert_log_ok(out)
 
 
+def test_unreadable_cloud_answer_gives_a_rephrase_question(cfg):
+    """Review e6-poprawki-1, 2: nieczytelny JSON z chmury – dopytanie jak u modelu lokalnego, treść wysłana w chat_log."""
+    class RawStub(GeminiStub):
+        def __call__(self, request, timeout):
+            self.bodies.append(json.loads(request.data))
+            body = {"candidates": [{"content": {"parts": [{"text": "to nie jest JSON {"}]}}]}
+            return io.BytesIO(json.dumps(body).encode())
+
+    c = cloud_cfg(cfg)
+    stub = RawStub(None)
+    r, _, tools = make(c, [], cloud_factory=gemini_factory(c, stub))
+    out, _ = ask(r, Q01, use_cloud=True)
+    assert out.status == "clarify" and out.answer.text == router.REPHRASE and not tools.calls
+    assert out.log[-1].cloud_payload == stub.bodies[0] and "nie da się odczytać" in out.log[-1].error
+    assert_log_ok(out)
+
+
 def test_provider_failure_is_still_an_error(cfg):
     r, fake, _ = make(cfg, [ProviderError("Model lokalny nie odpowiada.")])
     out, _ = ask(r, Q01)
@@ -208,11 +225,33 @@ def test_forecast_for_a_past_period_becomes_energy_summary(cfg, q, period):
     "Ile energii zużył zakład w tym miesiącu?",
     "Ile zakład zapłaci za energię w tym roku?",
     "Jaka jest prognoza zużycia na styczeń?",
+    # review e6-poprawki-1, 1: nazwa następnego miesiąca bez roku (NOW = grudzień) i słowa oczekiwania
+    "Spodziewane zużycie zakładu w styczniu?",
+    "Ile wyjdzie za prąd w styczniu?",
+    "Ile energii zużył zakład w styczniu?",
+    "Czy w styczniu przekroczymy budżet energii?",
+    "Ile energii zużył zakład w 2026 roku?",                   # bieżący rok – jak „w tym roku”
 ])
 def test_forecast_questions_keep_the_forecast(cfg, q):
     r, fake, tools = make(cfg, [FORECAST], result=samples.forecast())
     ask(r, q)
     assert tools.calls and tools.calls[0]["tool"] == "energy_forecast"
+
+
+def test_forecast_follow_up_in_a_thread_keeps_the_forecast(cfg):
+    first = {"tool": "energy_forecast", "args": {"device": "all", "month": "current"}}
+    r, fake, tools = make(cfg, [first, {"tool": "energy_forecast", "args": {"device": "all", "month": "next"}}],
+                          result=samples.forecast())
+    _, thread = ask(r, "Ile energii zużyjemy do końca miesiąca?")
+    ask(r, "A w październiku?", thread)                         # pytanie w wątku prognozy – bez zamiany
+    assert [c["tool"] for c in tools.calls] == ["energy_forecast", "energy_forecast"]
+
+
+def test_named_month_with_a_year_is_a_past_period(cfg):
+    r, fake, tools = make(cfg, [FORECAST])
+    ask(r, "Ile energii zużył zakład w styczniu 2026?")
+    assert tools.calls[0]["tool"] == "energy_summary" and tools.calls[0]["args"]["period"] == {"kind": "month",
+                                                                                                "date": "2026-01"}
 
 
 def test_forecast_for_a_future_year_is_left_to_the_tool(cfg):
@@ -234,13 +273,15 @@ def test_year_before_the_period_start_gives_a_truncated_period_note(cfg):
     r, fake, tools = make(cfg, [call], result=_this_year_result)
     out, _ = ask(r, "Ile energii zużyły wszystkie maszyny od 2025 roku?")
     note = ("Okres obcięty do 1.01.2026 – 1.12.2026: pytanie wymienia rok 2025, a wcześniejsza część nie jest policzona. "
-            "Zapytaj o ten rok osobno, np. „Ile energii zużyto w 2025 roku?”.")
+            "Zapytaj o rok 2025 osobno, np. dopisując do pytania „w 2025 roku”.")
     assert out.status == "ok" and note in out.answer.notes
 
 
 @pytest.mark.parametrize("q", ["Ile energii zużyły wszystkie maszyny w 2026 roku?",
                                "Ile energii zużyły wszystkie maszyny w tym roku?",
-                               "Ile energii zużyły wszystkie maszyny w tym roku, przy 2000 kWh limitu?"])
+                               "Ile energii zużyły wszystkie maszyny w tym roku, przy 2000 kWh limitu?",
+                               "Ile energii zużyły wszystkie maszyny w tym roku przy limicie 2024 kWh?",   # review, 5
+                               "Ile energii zużyły wszystkie maszyny w tym roku – 2025 pomiarów?"])
 def test_no_truncated_note_when_the_period_covers_the_named_year(cfg, q):
     call = {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "this_year"}}}
     r, fake, tools = make(cfg, [call], result=_this_year_result)

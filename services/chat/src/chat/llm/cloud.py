@@ -39,8 +39,8 @@ from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from .. import catalog
-from .base import (CloudBusy, CloudDisabled, Exchange, LLMProvider, LLMReply, ProviderError, ProviderNotAvailable,
-                   QuotaExceeded, history_calls, now_text)
+from .base import (CloudBusy, CloudDisabled, Exchange, InvalidModelOutput, LLMProvider, LLMReply, ProviderError,
+                   ProviderNotAvailable, QuotaExceeded, history_calls, now_text)
 
 PROVIDER = "gemini"
 GOOGLE_AI_STUDIO = "https://generativelanguage.googleapis.com/v1beta"
@@ -377,7 +377,8 @@ def _int_or_none(v: Any) -> int | None:
 
 def _parse(raw: bytes, payload: dict) -> tuple[Any, tuple[int | None, int | None]]:
     """Odpowiedź generateContent: candidates[0].content.parts[].text = JSON wg schematu; usageMetadata – tokeny."""
-    bad = ProviderError("Model w chmurze zwrócił odpowiedź, której nie da się odczytać.", cloud_payload=payload)
+    # InvalidModelOutput (podklasa ProviderError): router zamienia ją na dopytanie, jak u modelu lokalnego (E6 poprawki 1, 2b)
+    bad = InvalidModelOutput("Model w chmurze zwrócił odpowiedź, której nie da się odczytać.", cloud_payload=payload)
     try:
         body = json.loads(raw.decode("utf-8"))
     except ValueError:

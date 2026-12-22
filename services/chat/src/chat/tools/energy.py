@@ -221,10 +221,13 @@ def _full_days_only(ctx: ToolContext, rng, group_by: str):
     return base.periods.Range(rng.start, end, rng.kind), True
 
 
+# first_day – najpóźniejszy z pierwszych dni urządzeń (przy „all”: od kiedy wszystkie urządzenia okresu mają dane; review
+# e6-poprawki-1, 7); days – doby z danymi któregokolwiek urządzenia
 DATA_DAYS_SQL = """
-SELECT min(local_day) AS first_day, count(DISTINCT local_day) AS days
-FROM energy_daily
-WHERE device_id = ANY(%(devices)s) AND local_day >= %(d0)s AND local_day < %(d1)s
+SELECT max(first_day) AS first_day, (SELECT count(DISTINCT local_day) FROM energy_daily
+        WHERE device_id = ANY(%(devices)s) AND local_day >= %(d0)s AND local_day < %(d1)s) AS days
+FROM (SELECT device_id, min(local_day) AS first_day FROM energy_daily
+      WHERE device_id = ANY(%(devices)s) AND local_day >= %(d0)s AND local_day < %(d1)s GROUP BY device_id) AS per_device
 """
 
 

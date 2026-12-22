@@ -207,10 +207,11 @@ def test_long_period_note_says_how_many_days_have_data(cfg):
 def test_period_starting_before_the_first_data_says_data_from(cfg):
     """E6 poprawki 1 (pkt 2d): okres zaczyna się przed pierwszymi danymi – wprost „Dane od …”, także bez full_days_only."""
     r = samples.energy_summary()
+    r.period = {"kind": "last_n_days", "from": "2026-08-31T10:17:30+02:00", "to": "2026-12-01T10:17:30+01:00"}
     r.meta["data_days"] = {"first_day": "2026-09-04", "days": 88, "expected": 91, "from_day": "2026-09-01"}
     notes = card(cfg, r).notes
-    assert ("Dane od 4.09.2026: okres zaczyna się 1.09.2026, a wcześniejszych danych w bazie nie ma – wynik obejmuje "
-            "88 z 91 pełnych dób okresu.") in notes
+    assert ("Dane od 4.09.2026: okres zaczyna się 31.08.2026, a wcześniejszych danych w bazie nie ma – wynik obejmuje "
+            "88 z 91 pełnych dób okresu.") in notes                 # początek z karty (r.period), nie pierwsza pełna doba
     assert not any("Dane w bazie obejmują" in n for n in notes)
     r.meta["data_days"] = {"first_day": "2026-09-01", "days": 91, "expected": 91, "from_day": "2026-09-01"}
     assert not any(n.startswith("Dane od") for n in card(cfg, r).notes)

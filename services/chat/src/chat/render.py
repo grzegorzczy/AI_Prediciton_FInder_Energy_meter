@@ -240,7 +240,7 @@ DATA_DAYS_NOTE = "Dane w bazie obejmują {days} z {expected} dób tego okresu (o
 DATA_FROM_NOTE = ("Dane od {first}: okres zaczyna się {start}, a wcześniejszych danych w bazie nie ma – wynik obejmuje "
                   "{days} z {expected} pełnych dób okresu.")
 TRUNCATED_NOTE = ("Okres obcięty do {start} – {end}: pytanie wymienia rok {year}, a wcześniejsza część nie jest policzona. "
-                  "Zapytaj o ten rok osobno, np. „Ile energii zużyto w {year} roku?”.")
+                  "Zapytaj o rok {year} osobno, np. dopisując do pytania „w {year} roku”.")
 YEAR_STARTS_TODAY_NOTE = "Rok zaczął się dziś – wynik obejmuje tylko dzisiejszą dobę, od północy do teraz (jak „dziś”)."
 
 
@@ -251,8 +251,9 @@ def _long_period_notes(cfg, r) -> list[str]:
         out.append(FULL_DAYS_NOTE.format(days=cfg.limits["minute_data_days"]))
     if dd and dd.get("first_day") and dd.get("from_day") and dd["first_day"] > dd["from_day"]:
         # E6 poprawki 1 (pkt 2d): okres zaczyna się przed pierwszymi danymi – wprost „dane od …”, przy każdej długości okresu
-        out.append(DATA_FROM_NOTE.format(first=date_text(date.fromisoformat(dd["first_day"])),
-                                         start=date_text(date.fromisoformat(dd["from_day"])),
+        start = (r.period or {}).get("from")              # faktyczny początek okresu z karty (np. „ostatnie 7 dni” od 10:00)
+        start = date.fromisoformat(start[:10]) if start else date.fromisoformat(dd["from_day"])
+        out.append(DATA_FROM_NOTE.format(first=date_text(date.fromisoformat(dd["first_day"])), start=date_text(start),
                                          days=dd["days"], expected=dd["expected"]))
     elif m.get("full_days_only") and dd and dd.get("first_day") and dd["days"] < dd["expected"]:
         out.append(DATA_DAYS_NOTE.format(days=dd["days"], expected=dd["expected"],

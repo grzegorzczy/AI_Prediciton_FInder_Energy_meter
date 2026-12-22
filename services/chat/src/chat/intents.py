@@ -117,6 +117,14 @@ _MOMENT = re.compile(r"\bo ktorej(?: godzinie)?\b|\bkiedy\b|\bktorego dnia\b|\bk
 _PERIOD_WORDS = re.compile(rf"\b{_COUNT} (?:{_DAYS}|dnia) temu\b|\bostatni\w* (?:{_COUNT} )?(?:{_DAYS}|{_HOURS}|dob\w*)\b")
 
 
+_WHICH_DEVICE = re.compile(r"\b(?:ktor\w*|jak\w*) (?:maszyn\w*|urzadzen\w*|urzadzeni\w*|licznik\w*)\b")
+
+
+def which_device(question: str) -> bool:
+    """„Która maszyna / które maszyny / jakie urządzenia …” – pytanie o urządzenia (T2), nie o dni całego zakładu."""
+    return bool(_WHICH_DEVICE.search(normalize(question)))
+
+
 def time_ranking(question: str) -> str | None:
     """"day" / "hour", gdy pytanie prosi o ranking dni albo godzin; inaczej None."""
     text = _PERIOD_WORDS.sub(" ", normalize(question))
