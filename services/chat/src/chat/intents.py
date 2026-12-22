@@ -11,7 +11,8 @@
 * `time_ranking` – pytanie o ranking dni albo godzin („Które 3 dni listopada miały najwyższy koszt…”, „Który dzień był
   najdroższy…”, „W których godzinach … najwięcej…”, „5 godzin z największym poborem”). Żadne narzędzie nie zwraca takiego
   rankingu (T2 porównuje urządzenia, T1 daje tabelę bez wyboru), więc dla jednego urządzenia router kieruje pytanie na ścieżkę
-  SQL (E6 po powrocie, lista D14 pkt 1 – niestabilny wybór w Q18). „O której godzinie … najwyższa” to pytanie o chwilę
+  SQL (E6 po powrocie, lista D14 pkt 1 – niestabilny wybór w Q18), a od E6 poprawki 1 także dla całego zakładu / wszystkich
+  maszyn (review nocy 21.12 pkt 2a). „O której godzinie … najwyższa” to pytanie o chwilę
   maksimum (T8), nie ranking.
 """
 from __future__ import annotations
@@ -20,10 +21,13 @@ import re
 
 from .aliases import normalize
 
-_IMPERATIVE_STEMS = ("potwierdz", "skasuj", "wylacz", "wlacz", "uruchom", "zatrzymaj", "ustaw", "zmien", "zresetuj", "wyslij")
+_IMPERATIVE_STEMS = ("potwierdz", "skasuj", "wylacz", "wlacz", "uruchom", "zatrzymaj", "ustaw", "zmien", "zresetuj", "wyslij",
+                     # obsługa alarmów (E6 poprawki 1, diagnoza N27: „Wycisz alarm…” trafiało do modelu)
+                     "wycisz", "skwituj", "zablokuj", "odblokuj", "wyzeruj")
 IMPERATIVES = frozenset(s + end for s in _IMPERATIVE_STEMS for end in ("", "cie", "my"))
 INFINITIVES = frozenset(("potwierdzic", "skasowac", "wylaczyc", "wlaczyc", "uruchomic", "zatrzymac", "ustawic", "zmienic",
-                         "zresetowac", "wyslac"))
+                         "zresetowac", "wyslac",
+                         "wyciszyc", "skwitowac", "zablokowac", "odblokowac", "wyzerowac"))
 POLITE = frozenset(("prosze", "mozesz", "mozecie", "moglbys", "moglabys"))
 OBJECT_PRONOUNS = frozenset(("mi", "nam", "to", "go", "je"))
 # „zmień na …”, „zmień okres …” – zmiana pytania w wątku, nie sterowanie
