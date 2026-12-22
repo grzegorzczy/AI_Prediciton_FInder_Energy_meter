@@ -7,7 +7,7 @@
 #   && (crontab -l; echo '* * * * * /home/jumo/aip-net/net-monitor.sh >/dev/null 2>&1') | crontab -
 # Adresy: argumenty albo zmienne NET_IFACE / NET_GW / NET_PLC (domyślnie wg docs/ops/jumo-ipc-setup.md).
 set -u
-IFACE="${NET_IFACE:-enp2s0}"
+IFACE="${NET_IFACE:-enp1s0}"           # od 20.12.2026 port 1 (wcześniej enp2s0)
 GW="${NET_GW:-192.168.0.1}"
 PLC="${NET_PLC:-192.168.0.246}"
 DIR="${NET_DIR:-$HOME/aip-net}"

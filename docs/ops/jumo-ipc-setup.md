@@ -16,7 +16,7 @@ demona Dockera, strefy czasowej (Europe/Berlin) ani konfiguracji NTP.**
 | IPC w sieci stanowiska | **192.168.0.213**, port `enp1s0` (profil NM „Wired connection 1”), MAC `04:2b:58:12:f7:a1`, adres z DHCP – tylko z laptopa podłączonego do tej sieci. **Od 20.12.2026** (po wyłączeniu IPC); 27.11–16.12: .215 na `enp2s0` |
 | PLC | **192.168.0.246** (Modbus TCP 502) |
 | Brama | 192.168.0.1 |
-| Łącze | **100 Mb/s (znana cecha, zaakceptowana; także na `enp1s0` – sprawdzone 20.12)**: karta jest gigabitowa, kabla i portu switcha nie testujemy; dla 20 wierszy/s i Grafany wystarcza z dużym zapasem |
+| Łącze | **100 Mb/s (znana cecha, zaakceptowana)** – na obu portach: `enp2s0` (port 2, do 16.12) i `enp1s0` (port 1, od 20.12; sprawdzone 20.12 i 22.12 w monitorze sieci): karta jest gigabitowa, kabla i portu switcha nie testujemy; dla 20 wierszy/s i Grafany wystarcza z dużym zapasem |
 | Drugi port `enp2s0` | bez linku od 20.12.2026 (27.11–16.12 tam był kabel i adres .215; MAC `04:2b:58:12:f7:a2`) |
 
 **Dostęp z laptopa (od 30.11.2026): Tailscale na IPC**, host `jumo-ipc`. Tailscale 1.104.7 uruchomiony z
@@ -34,7 +34,8 @@ i monitor poniżej.
 
 **Monitor sieci** (`docs/ops/net-monitor.sh`, K7-D1): cron co minutę, bez `sudo`, ping do bramy i PLC (bez połączeń do Modbus,
 K7-D2), stan i prędkość łącza, adres, MAC bramy, zdarzenia „Link is Down/Up”. Log `~/aip-net/net-YYYYMMDD.log` (ok. 0,3 MB/dobę,
-14 dni). Instalacja w nagłówku skryptu. Przegląd przerw:
+14 dni). Instalacja w nagłówku skryptu. **Od 22.12.2026 w crontabie `jumo`: `NET_IFACE=enp1s0`** (kopia crontaba sprzed zmiany:
+`~/aip-net/crontab-before-20261222.txt`); od tego dnia także domyślna w skrypcie. Przegląd przerw:
 
 ```bash
 grep -hv "gw=0/3 .*plc=0/3 .*link_events=0" ~/aip-net/net-*.log | tail
