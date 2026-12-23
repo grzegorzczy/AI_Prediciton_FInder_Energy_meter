@@ -18,10 +18,22 @@ def test_seed_windows_are_present_and_consistent(admin):
                      "plc_lan1_unplugged", "plc_program_stop", "power_outage", "collector_stopped", "plc_program_download",
                      "deploy", "plc_program_download", "plc_program_download", "ipc_reboot", "network_outage",
                      "ipc_reboot", "deploy", "sim_backfill", "sim_backfill", "deploy", "sim_backfill", "sim_backfill",
-                     "deploy", "sim_backfill"]                                                               # 020 (E5-k5)
+                     "deploy", "sim_backfill",                                                               # 020 (E5-k5)
+                     "sim_reset", "sim_backfill"]                                                            # 022 (E5-k7c)
     assert all(r[2] >= r[1] for r in rows)
     # W analityce zostają: okno referencyjne i okna wgrywania historii (tylko adnotacja obciążenia komputera, K4-U3).
     assert {r[0] for r in rows if not r[3]} == {"calm_window", "sim_backfill"}
+
+
+def test_bearing_replacement_window_matches_the_restart_gap(admin):
+    """E5-k7c cz. 2 (022): sim_reset = tylko luka restartu symulatora (wyłączona z analityki); uzupełnienie luki – adnotacja."""
+    rows = admin.execute("SELECT kind, start_time, end_time, exclude_from_analytics FROM data_windows "
+                         "WHERE start_time >= '2026-12-23' AND start_time < '2026-12-24' ORDER BY start_time").fetchall()
+    got = [(k, s.isoformat(), e.isoformat(), x) for k, s, e, x in rows]
+    assert got == [
+        ("sim_reset", "2026-12-23T08:24:37+00:00", "2026-12-23T08:24:44+00:00", True),
+        ("sim_backfill", "2026-12-23T08:26:54.427000+00:00", "2026-12-23T08:27:00.800000+00:00", False),
+    ]
 
 
 def test_power_outage_matches_the_documented_gap(admin):
@@ -38,7 +50,7 @@ def test_annotation_query_returns_the_windows_of_a_range(admin):
 
 
 def test_reader_reads_and_writer_and_reader_cannot_change(reader, writer):
-    assert reader.execute("SELECT count(*) FROM data_windows").fetchone()[0] == 24
+    assert reader.execute("SELECT count(*) FROM data_windows").fetchone()[0] == 26           # 022 (E5-k7c): +2
     with pytest.raises(psycopg.Error):
         reader.execute("DELETE FROM data_windows")
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
