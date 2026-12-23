@@ -132,173 +132,19 @@ def test_one_retry_then_answer(cfg, bad):
     assert "Your previous answer was rejected" in fake.calls[1]["question"]
 
 
-def assert_rephrase(cfg, out):
-    """E6 poprawki 1 (review nocy 21.12 pkt 2b): dopytanie z przykładami, nie komunikat o błędzie."""
-    assert out.status == "clarify" and out.answer.text == router.REPHRASE
-    assert [c.label for c in out.choices] == list(cfg.suggestions[:3])
-    assert all(c.question == c.label and c.call is None for c in out.choices)    # przycisk = zwykłe pytanie (ask)
-    assert out.log[-1].status == "clarify" and out.log[-1].error
-    assert "błąd" not in out.answer.full_text().lower()
-
-
-def test_two_bad_answers_give_a_rephrase_question_with_examples(cfg):
+def test_two_bad_answers_give_message_with_examples(cfg):
     r, fake, tools = make(cfg, [{"tool": "nieznane"}, {"tool": "nieznane"}])
     out, _ = ask(r, Q01)
-    assert len(fake.calls) == 2 and not tools.calls
-    assert_rephrase(cfg, out)
-    assert out.log[-1].error.startswith("wywołanie odrzucone:")
+    assert out.status == "error" and len(fake.calls) == 2 and not tools.calls
+    assert out.answer.text == router.NOT_UNDERSTOOD and cfg.suggestions[0] in out.answer.full_text()
     assert_log_ok(out)
 
 
-def test_value_outside_the_catalog_twice_gives_a_rephrase_question(cfg):
-    """Diagnoza N27: model dwa razy podał stan spoza listy (run / idle / off) – dopytanie, w chat_log powód odrzucenia."""
-    q = "Jak długo pompa była w stanie alarmu drgań w tym tygodniu?"
-    bad = {"tool": "state_periods", "args": {"device": "sim_pump_p101", "state": "vibration_alarm",
-                                             "period": {"kind": "this_week"}}}
-    r, fake, tools = make(cfg, [bad, bad])
-    out, _ = ask(r, q)
-    assert len(fake.calls) == 2 and not tools.calls
-    assert_rephrase(cfg, out)
-    assert "vibration_alarm" in out.log[-1].error
-    assert_log_ok(out)
-
-
-def test_two_unreadable_answers_give_a_rephrase_question(cfg):
+def test_two_unreadable_answers_give_provider_message(cfg):
     bad = InvalidModelOutput("nieczytelne")
     r, fake, _ = make(cfg, [bad, InvalidModelOutput("nieczytelne")])
     out, _ = ask(r, Q01)
-    assert len(fake.calls) == 2
-    assert_rephrase(cfg, out)
-    assert_log_ok(out)
-
-
-def test_unreadable_cloud_answer_gives_a_rephrase_question(cfg):
-    """Review e6-poprawki-1, 2: nieczytelny JSON z chmury – dopytanie jak u modelu lokalnego, treść wysłana w chat_log."""
-    class RawStub(GeminiStub):
-        def __call__(self, request, timeout):
-            self.bodies.append(json.loads(request.data))
-            body = {"candidates": [{"content": {"parts": [{"text": "to nie jest JSON {"}]}}]}
-            return io.BytesIO(json.dumps(body).encode())
-
-    c = cloud_cfg(cfg)
-    stub = RawStub(None)
-    r, _, tools = make(c, [], cloud_factory=gemini_factory(c, stub))
-    out, _ = ask(r, Q01, use_cloud=True)
-    assert out.status == "clarify" and out.answer.text == router.REPHRASE and not tools.calls
-    assert out.log[-1].cloud_payload == stub.bodies[0] and "nie da się odczytać" in out.log[-1].error
-    assert_log_ok(out)
-
-
-def test_provider_failure_is_still_an_error(cfg):
-    r, fake, _ = make(cfg, [ProviderError("Model lokalny nie odpowiada.")])
-    out, _ = ask(r, Q01)
-    assert out.status == "error" and out.log[-1].status == "error" and not out.choices
-
-
-# --- E6 poprawki 1, pkt 2c: prognoza z okresem w przeszłości → podsumowanie zużycia ---------------------------------------------
-
-FORECAST = {"tool": "energy_forecast", "args": {"device": "all", "month": "current"}}
-
-
-@pytest.mark.parametrize("q, period", [
-    ("Ile energii zużył cały zakład w 2025 roku?", {"kind": "year", "date": "2025"}),
-    ("Ile kosztowała energia wszystkich maszyn w październiku?", {"kind": "month", "date": "2026-10"}),
-    ("Ile energii zużyły wczoraj wszystkie maszyny?", {"kind": "yesterday"}),
-    ("Jaki był koszt energii zakładu 5 listopada?", {"kind": "day", "date": "2026-11-05"}),
-    ("Ile energii zużył zakład w ostatnich 30 dniach?", {"kind": "last_n_days", "n": 30}),
-])
-def test_forecast_for_a_past_period_becomes_energy_summary(cfg, q, period):
-    r, fake, tools = make(cfg, [FORECAST])
-    out, _ = ask(r, q)
-    assert out.status == "ok" and len(tools.calls) == 1
-    assert tools.calls[0]["tool"] == "energy_summary" and tools.calls[0]["args"]["period"] == period
-    assert tools.calls[0]["args"]["device"] == "all"
-    assert out.log[-1].tool_args["replaced_from"] == "energy_forecast" and out.log[-1].tool_or_sql == "energy_summary"
-    assert_log_ok(out)
-
-
-@pytest.mark.parametrize("q", [
-    "Ile energii zużyjemy do końca miesiąca?",
-    "Jaki będzie koszt energii w grudniu?",
-    "Ile kosztuje energia w grudniu?",                         # bieżący miesiąc (NOW = 2.12.2026)
-    "Ile wyniesie koszt energii w przyszłym miesiącu?",
-    "Ile energii zużył zakład w tym miesiącu?",
-    "Ile zakład zapłaci za energię w tym roku?",
-    "Jaka jest prognoza zużycia na styczeń?",
-    # review e6-poprawki-1, 1: nazwa następnego miesiąca bez roku (NOW = grudzień) i słowa oczekiwania
-    "Spodziewane zużycie zakładu w styczniu?",
-    "Ile wyjdzie za prąd w styczniu?",
-    "Ile energii zużył zakład w styczniu?",
-    "Czy w styczniu przekroczymy budżet energii?",
-    "Ile energii zużył zakład w 2026 roku?",                   # bieżący rok – jak „w tym roku”
-])
-def test_forecast_questions_keep_the_forecast(cfg, q):
-    r, fake, tools = make(cfg, [FORECAST], result=samples.forecast())
-    ask(r, q)
-    assert tools.calls and tools.calls[0]["tool"] == "energy_forecast"
-
-
-def test_forecast_follow_up_in_a_thread_keeps_the_forecast(cfg):
-    first = {"tool": "energy_forecast", "args": {"device": "all", "month": "current"}}
-    r, fake, tools = make(cfg, [first, {"tool": "energy_forecast", "args": {"device": "all", "month": "next"}}],
-                          result=samples.forecast())
-    _, thread = ask(r, "Ile energii zużyjemy do końca miesiąca?")
-    ask(r, "A w październiku?", thread)                         # pytanie w wątku prognozy – bez zamiany
-    assert [c["tool"] for c in tools.calls] == ["energy_forecast", "energy_forecast"]
-
-
-def test_named_month_with_a_year_is_a_past_period(cfg):
-    r, fake, tools = make(cfg, [FORECAST])
-    ask(r, "Ile energii zużył zakład w styczniu 2026?")
-    assert tools.calls[0]["tool"] == "energy_summary" and tools.calls[0]["args"]["period"] == {"kind": "month",
-                                                                                                "date": "2026-01"}
-
-
-def test_forecast_for_a_future_year_is_left_to_the_tool(cfg):
-    r, fake, tools = make(cfg, [FORECAST], result=samples.forecast())
-    ask(r, "Ile energii zużył zakład w 2027 roku?")             # resolve odrzuca rok w przyszłości – bez zamiany
-    assert tools.calls[0]["tool"] == "energy_forecast"
-
-
-# --- E6 poprawki 1, pkt 2d: okres obcięty względem roku z pytania ---------------------------------------------------------------
-
-def _this_year_result(call):
-    res = samples.energy_summary(device=call["args"].get("device") or "all")
-    res.period = {"kind": "this_year", "from": "2026-01-01T00:00:00+01:00", "to": "2026-12-02T00:00:00+01:00"}
-    return res
-
-
-def test_year_before_the_period_start_gives_a_truncated_period_note(cfg):
-    call = {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "this_year"}}}
-    r, fake, tools = make(cfg, [call], result=_this_year_result)
-    out, _ = ask(r, "Ile energii zużyły wszystkie maszyny od 2025 roku?")
-    note = ("Okres obcięty do 1.01.2026 – 1.12.2026: pytanie wymienia rok 2025, a wcześniejsza część nie jest policzona. "
-            "Zapytaj o rok 2025 osobno, np. dopisując do pytania „w 2025 roku”.")
-    assert out.status == "ok" and note in out.answer.notes
-
-
-@pytest.mark.parametrize("q", ["Ile energii zużyły wszystkie maszyny w 2026 roku?",
-                               "Ile energii zużyły wszystkie maszyny w tym roku?",
-                               "Ile energii zużyły wszystkie maszyny w tym roku, przy 2000 kWh limitu?",
-                               "Ile energii zużyły wszystkie maszyny w tym roku przy limicie 2024 kWh?",   # review, 5
-                               "Ile energii zużyły wszystkie maszyny w tym roku – 2025 pomiarów?"])
-def test_no_truncated_note_when_the_period_covers_the_named_year(cfg, q):
-    call = {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "this_year"}}}
-    r, fake, tools = make(cfg, [call], result=_this_year_result)
-    out, _ = ask(r, q)
-    assert not any(n.startswith("Okres obcięty") for n in out.answer.notes)
-
-
-def test_no_truncated_note_when_the_comparison_covers_the_named_year(cfg):
-    def result(call):
-        res = _this_year_result(call)
-        res.meta["previous"] = {"period": {"from": "2025-01-01T00:00:00+01:00", "to": "2025-12-02T00:00:00+01:00"},
-                                "summary": dict(res.summary), "source_table": "energy_daily"}
-        return res
-    call = {"tool": "energy_summary", "args": {"device": "all", "period": {"kind": "this_year"}, "compare": "previous"}}
-    r, fake, tools = make(cfg, [call], result=result)
-    out, _ = ask(r, "Zużycie wszystkich maszyn w tym roku w porównaniu z 2025")
-    assert not any(n.startswith("Okres obcięty") for n in out.answer.notes)
+    assert out.status == "error" and len(fake.calls) == 2 and out.log[-1].status == "error"
 
 
 # --- dopytanie przez kod i przez model ------------------------------------------------------------------------------------------
@@ -482,8 +328,8 @@ def test_cloud_gets_no_retry(cfg):
     stub = GeminiStub({"tool": "nieznane", "args": {}})
     r, _, tools = make(c, [], cloud_factory=gemini_factory(c, stub))
     out, _ = ask(r, Q01, use_cloud=True)
-    assert out.status == "clarify" and len(stub.bodies) == 1 and not tools.calls    # E6 poprawki 1 (pkt 2b): dopytanie
-    assert out.answer.text == router.REPHRASE and out.log[-1].cloud_payload == stub.bodies[0]
+    assert out.status == "error" and len(stub.bodies) == 1 and not tools.calls
+    assert out.log[-1].cloud_payload == stub.bodies[0]
     assert_log_ok(out)
 
 

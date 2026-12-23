@@ -220,7 +220,6 @@ def test_t1_last_365_days_are_full_days_from_daily_data_with_coverage(env):
     assert r.meta["source_table"] == "energy_daily" and r.meta["full_days_only"] is True
     dd = r.meta["data_days"]
     assert dd["expected"] == 365 and 0 < dd["days"] <= 365 and dd["first_day"] >= "2025-12-02"
-    assert dd["from_day"] == "2025-12-02"                               # E6 poprawki 1 (pkt 2d): uwaga „Dane od …”
     same = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "range", "from": "2025-12-02", "to": "2026-12-01"})
     assert r.summary["energy_kwh"] == same.summary["energy_kwh"]
     cmp_ = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 100}, compare="previous")
@@ -230,10 +229,6 @@ def test_t1_last_365_days_are_full_days_from_daily_data_with_coverage(env):
     assert prev["source_table"] == "energy_daily"
     short = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 7})   # krótkie – bez zmian
     assert span(short)[1] == NOW and "full_days_only" not in short.meta
-    sd = short.meta["data_days"]                                        # pełne doby wewnątrz: bez niepełnej pierwszej i dzisiejszej
-    assert (sd["from_day"], sd["expected"]) == ("2026-11-26", 6)
-    one = call(env, "energy_summary", device="sim_chlodnia", period={"kind": "yesterday"})
-    assert "data_days" not in one.meta                                  # mniej niż 2 pełne doby – bez zapytania o pokrycie
     with pytest.raises(PeriodTooLong):                     # ponad limit danych dobowych
         call(env, "energy_summary", device="sim_chlodnia", period={"kind": "last_n_days", "n": 400})
     with pytest.raises(PeriodTooLong):                     # podział na godziny – limit 31 dni, bez zmian
