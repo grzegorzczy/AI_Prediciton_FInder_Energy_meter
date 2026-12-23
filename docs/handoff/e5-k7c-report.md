@@ -51,7 +51,7 @@ build; bez skutków.
 | `mem-anon.sh` | kod 0; najwyżej **Ollama 5 724 / 7 168 MiB (79,9 %)** – tuż pod progiem 80 % (22.12: 80,6 % w czasie pytań, 74,1 % po); analytics 63/256, czat 57/256; `oom_kill` 0 |
 | `docker compose ps` | 9 × Up (healthy), `RestartCount` 0; `MemAvailable` 7,9 GB |
 | `tests/analytics` (pkt 6 etapu 5) | 1. przebieg: 252 passed, **5 failed** – testy czytające `config/devices.yaml` z repo z oczekiwaniami starego łożyska (montaż 4.09, nauka 5.09–5.10). Kod analityki bez zmian; oczekiwania poprawione (nowe okno, a przypadki starego łożyska ustawiają swój montaż jawnie). 2. przebieg: **257 passed, 0 failed** |
-| Pozostałe zestawy czytające config (`chat`, `simulator`, `grafana`, `config`, `ingest`, `collector`) | **w toku** – wynik dopisany po przebiegu |
+| Pozostałe zestawy czytające config (`chat`, `simulator`, `grafana`, `config`, `ingest`, `collector`) | `chat` + `simulator` + `grafana`: 1572 passed, **1 failed**, 28 skipped; `config` + `ingest` + `collector`: 365 passed, **1 failed**. Oba błędy – data starego łożyska wpisana w teście (`test_sim_config.py`, `test_devices_yaml.py`); poprawione, ponownie `test_sim_config.py` + `tests/config`: **91 passed, 0 failed** (pełnych zestawów nie powtarzałem) |
 
 ## 4. Kryterium etapu 5 – liczby (K7-U5)
 

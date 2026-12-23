@@ -17,9 +17,10 @@ def test_real_file_loads_with_five_devices_and_the_k7_dates():
     config = load_config(REPO / "config" / "devices.yaml")
     assert [d.device_id for d in config.devices] == SIM_IDS
     assert [d.model_type for d in config.devices] == ["thermostat", "compressor", "batch", "continuous", "pump"]
-    # K2R-D1: daty ustawione we wdrożeniu k7 (28.11.2026): kotwica = −14 dni, montaż łożyska = −84 dni, obie o północy lokalnej
+    # K2R-D1: daty ustawione we wdrożeniu k7 (28.11.2026): kotwica = −14 dni, pierwszy montaż łożyska = −84 dni
+    # (4.09 22:00 UTC); od 23.12.2026 łożysko po symulowanej wymianie (E5-k7c)
     assert config.meter_anchor == datetime(2026, 11, 13, 23, tzinfo=timezone.utc)
-    assert config.device("sim_pump_p101").bearing_installed_at == datetime(2026, 9, 4, 22, tzinfo=timezone.utc)
+    assert config.device("sim_pump_p101").bearing_installed_at == datetime(2026, 12, 23, 8, 45, tzinfo=timezone.utc)
     assert config.seed == 20261126 and (config.site, config.line) == ("zaklad1", "linia2")
     assert str(config.calendar.timezone) == "Europe/Warsaw"
     assert (config.history.meter_days, config.history.pump_step_s) == (14, 60)
