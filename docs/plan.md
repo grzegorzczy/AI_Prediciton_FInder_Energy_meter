@@ -42,10 +42,10 @@ Odłożone – etapy 5 i 6 zamknięte 23.12.2026; do zrobienia przy etapie 7 alb
 
 | Ulepszenie | Skąd | Co zrobić |
 | --- | --- | --- |
+| Q13 – wybór narzędzia | `e5-k7c-report.md` | „Za ile dni drgania pompy przekroczą próg alarmowy?” trafia w `idle_off_hours` (0/5 na `e18b1e4` 22.12, 0/1 23.12), choć 11.12 trafiało w T7; „stan techniczny pompy” trafia poprawnie. Diagnoza promptu routera i przykładów |
 | Próba `LLAMA_ARG_SWA_FULL=1` | review nocy 21.12, decyzja 3 | na `aip-bench`: min. 40 przejść router ↔ SQL i 20 pytań, liczba i przyczyny pełnych przeliczeń; produkcja tylko przy ≤ 1 pełnym przeliczeniu na 40 przejść (dziś SQL ok. 3 min po routerze) |
 | Przebieg informacyjny gałęzi na `aip-bench` | review 22.12 | 20 pytań i holdout v2 przy zatrzymanych produkcyjnych `chat` i `ollama` (nie równolegle – 4 rdzenie); `tests/e6p1-night.sh` do poprawki o zatrzymanie produkcji |
 | Wdrożenie poprawek 2a–2d (gałąź `e6-poprawki-1`) | `e6-wdrozenie-22-12-report.md`, decyzja 23.12 | cofnięte z produkcji 22.12 (Q13), z `main` 23.12 (revert `926a9a1`); gałąź zostaje. Najpierw kryterium Q13 dla stanu pompy po przekroczeniu progu i po wymianie łożyska, potem 20 pytań, holdout v2 i ponowne scalenie |
-| Q13 – wybór narzędzia | `e5-k7c-report.md` | „Za ile dni drgania pompy przekroczą próg alarmowy?” trafia w `idle_off_hours` (0/5 na `e18b1e4` 22.12, 0/1 23.12), choć 11.12 trafiało w T7; „stan techniczny pompy” trafia poprawnie. Diagnoza promptu routera i przykładów |
 | Czat: liczba otwartych zdarzeń pompy | `e5-k7c-report.md` | T4 `device_status` podaje „Otwarte zdarzenia: 2” (Informacja IF z 23.11 i uczenie modelu), T7 – „bez otwartych zdarzeń” (liczy tylko poziom oceny); ujednolicić opis |
 | Uwaga „Dane od …” w pozostałych narzędziach | review `e6-poprawki-1` | dziś tylko T1 (`energy_summary`); dołożyć do T2–T11 |
 | Grafana „Pompa”: przerwa w danych | Grzegorz 23.12, zrzut etapu 5 13c | panele Obroty, Temperatura łożyska, Prąd silnika i Przepływ łączą linią przerwę w danych 16.12 17:18–20.12 23:16 (IPC wyłączony); mają pokazywać lukę (np. `insertNulls` / próg przerwy w ustawieniach serii). Luka zostaje luką – danych nie uzupełniamy |
