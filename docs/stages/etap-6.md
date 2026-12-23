@@ -1,6 +1,8 @@
 # Etap 6 – czat AI: Ollama, narzędzia, zabezpieczony SQL, CSV, przełącznik chmury
 
-Stan: **wersja `e18b1e4` (11.12.2026)** – gałąź `e6-po-powrocie` wdrożona na k8, harness na produkcji **20/20** (k8 9.12: 17/20;
+Stan: **Zakończony 23.12.2026** (decyzja Grzegorza 23.12; produkcja i `main` = `e18b1e4` – revert scalenia `926a9a1` 23.12,
+poprawki zostają na gałęzi `e6-poprawki-1`; raport zamknięcia `docs/handoff/e5-k7c-report.md`). Rzeczy niewykonane – „Warunek
+zamknięcia”. Wersja **`e18b1e4` (11.12.2026)** – gałąź `e6-po-powrocie` wdrożona na k8, harness na produkcji **20/20** (k8 9.12: 17/20;
 review `docs/handoff/e6-wdrozenie-11-12-review.md`, raport `e6-wdrozenie-11-12-report.md`). Prompt zamrożony. Zbiór
 niewidziany v2 (`tests/chat_holdout2.yaml`, produkcja, noc 20/21.12): **22/28 = 78,6 % – poniżej progu 80 %, przyjęte jako
 udokumentowane odstępstwo** (review `e6-noc-21-12-review.md`, decyzja 1) – niżej „Odstępstwa”.
@@ -167,7 +169,7 @@ Są (k8): [01 czat w Grafanie](../images/etap6/e6-k8-01-czat-w-grafanie.png), [0
 | `e6-k8-08-sciezka-sql.png` | pytanie ścieżki SQL: etap „Piszę zapytanie do bazy…”, potem karta z pewnością „średnia” i „Pokaż zapytanie” | – | czat (ok. 2–4 min) |
 | `e6-k8-09-odmowa-polecenia.png` | „Wyłącz pasteryzator” → „nie wykonuje poleceń” | 12 | czat |
 | `e6-k8-10-pompa-po-przekroczeniu.png` | **Nowy zakres (review 15.12):** stan pompy w czacie po przekroczeniu progu (Alarm krytyczny drgań od 14.12 06:44) – stan (a) z kroku 1a; wersji z liczbą dni do progu już nie da się zrobić. Pierwotny opis: stan pompy w czacie przed wymianą łożyska: szacowana liczba dni do przekroczenia progu albo informacja, że próg jest przekroczony – zależnie od dnia (ok. 14.12 drgania przekroczą 4,5 mm/s – prognoza etapu 5) | 13 | czat; w k7c, przed symulowaną wymianą łożyska |
-| `e6-k8-11-pompa-po-wymianie.png` | ta sama rozmowa po symulowanej wymianie łożyska (okres uczenia modelu) | 13 | czat; w k7c, po wymianie |
+| `e6-k8-11-pompa-po-wymianie.png` | ta sama rozmowa po symulowanej wymianie łożyska (okres uczenia modelu) | 13 | czat; po wymianie 23.12 – **niewykonane** |
 
 **Test Gemini (pkt 14) – zrobiony 11.12 09:21–09:35** (zrzuty 05 i 06, stan przed i po w `~/gem/` na IPC). Podgląd przed
 wysłaniem był sprawdzony 9.12; zrzutu 04 brak – limit 2 wywołań wykorzystany.
@@ -194,8 +196,10 @@ Poprawki ogólne 2a–2d (ranking dni całego zakładu → SQL; dopytanie zamias
 przeszłości → podsumowanie; uwagi „dane od …” i „okres obcięty do …”) – gałąź `e6-poprawki-1`, scalona na `main` (`926a9a1`).
 **Wdrożenie 22.12 cofnięte:** harness 19/20 – Q13 (poprawne 11.12) błędne, model wybrał `idle_off_hours`; c / d Q13 nie mogą
 przejść na żadnej wersji od 14.12 (próg pompy przekroczony). Produkcja wróciła do obrazu `e18b1e4` o 12:59:58. Raport
-`docs/handoff/e6-wdrozenie-22-12-report.md`. **Do decyzji: `main` ≠ produkcja** (revert merge albo nowe kryterium Q13 i ponowny
-pomiar). Przebieg na `aip-bench` i próba `swa_full` – odłożone po zamknięciu (decyzja Grzegorza 22.12, `docs/plan.md`).
+`docs/handoff/e6-wdrozenie-22-12-report.md`. **`main` = produkcja od 23.12:** revert scalenia (`a0f9477`, decyzja Grzegorza 23.12);
+gałąź `e6-poprawki-1` bez zmian. Q13 ×5 na `e18b1e4` (22.12, po powrocie): **0/5** – zawsze `idle_off_hours`, tak samo 23.12 po
+wymianie łożyska; błąd wyboru narzędzia przy Q13 nie pochodzi więc z `926a9a1` (ta sama wersja dawała Q13 poprawnie 11.12).
+Pytanie o „stan techniczny pompy” (Q12) trafia w T7 – odpowiedź po wymianie łożyska poprawna (`e5-k7c-report.md`). Przebieg na `aip-bench` i próba `swa_full` – odłożone po zamknięciu (decyzja Grzegorza 22.12, `docs/plan.md`).
 
 ## Otwarte kwestie
 
@@ -212,5 +216,13 @@ Zamknięcie wg decyzji 1, w tej kolejności:
    11 – czat etapu 5);
 2. k7c etapu 5, część 2 (prowadzi czat etapu 5; do jej końca obowiązują zakazy z `docs/decisions.md`);
 3. akceptacja Grzegorza → `docs/plan.md` – etap 6 „Zakończony”.
+
+**Zakończony 23.12.2026** (decyzja Grzegorza 23.12; k7c etapu 5 zakończone tego dnia – wymiana łożyska, zakazy z
+`docs/decisions.md` wygasły). Zrzuty w repo: 01–03, 05–10 (`e6-k8-08-sciezka-sql-wynik.png`, `e6-k8-10-pompa-prog-przekroczony.png`).
+Niewykonane:
+- zrzut 04 (podgląd przed chmurą – limit wywołań 11.12) i zrzut 11 (pompa w czacie po wymianie łożyska);
+- polecenie z 22.12 (po review wdrożenia): poprawka kryterium Q13 c / d w harnessie, ponowne wdrożenie `926a9a1`, 20 pytań i Q13 ×5
+  po nim – przerwane blokadą zapory laptopa 22.12 15:14, zastąpione decyzją 23.12 (revert); wykonane tylko Q13 ×5 na `e18b1e4` (0/5);
+- zbiór niewidziany v2 po poprawkach 2a–2d, przebieg na `aip-bench`, próba `swa_full` – `docs/plan.md`, „Ulepszenia po zamknięciu”.
 
 Poza warunkiem zamknięcia: wdrożenie gałęzi `e6-poprawki-1` (cofnięte 22.12 – wyżej) i próba `swa_full` (odłożona).

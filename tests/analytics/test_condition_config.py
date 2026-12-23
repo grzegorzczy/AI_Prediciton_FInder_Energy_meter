@@ -43,7 +43,9 @@ def test_repo_config_has_the_approved_condition_thresholds():
     assert (t.close_alarm_lower_days, t.close_warn_upper_days, t.close_after_runs) == (15.5, 33, 2)             # K0-U2
     a = c.anomaly
     assert a.features == ("vibration", "bearing_temperature", "motor_current", "flow", "speed")                # D5
-    assert (a.train_from, a.train_to, a.quantile, a.min_train_coverage) == (date(2026, 9, 5), date(2026, 10, 5), 0.995, 0.9)
+    # E5-k7c cz. 2: wymiana łożyska 23.12.2026 09:45 lokalnie – okno nauki od pierwszej pełnej doby (pierwotnie 5.09–5.10)
+    assert (a.train_from, a.train_to, a.quantile, a.min_train_coverage) == (date(2026, 12, 24), date(2027, 1, 23), 0.995, 0.9)
+    assert c.trend_from == date(2026, 12, 24)
     assert a.info_after_min == 60
     d = cfg.site.data_diagnostics                                                                                    # D10
     assert (d.plc_offline_after_min, d.meter_error_share_max, d.idle_waste_info_after_min) == (5, 0.01, 30)
@@ -101,8 +103,8 @@ def _c(d):
     (lambda d, s: _c(d)["anomaly"].update(features=["vibration", "vibration"]), "nieznane albo powtórzone cechy"),
     (lambda d, s: _c(d)["anomaly"].update(features=[]), "niepusta lista"),
     (lambda d, s: _c(d)["anomaly"].update(train_from="2026-09-01"), "przed pierwszą pełną dobą po montażu łożyska"),
-    # montaż 4.09 22:00 UTC = 5.09 00:00 lokalnie – doba 4.09 lokalnie jest PRZED montażem (W3)
-    (lambda d, s: _c(d)["anomaly"].update(train_from="2026-09-04"),
+    # montaż 4.09 22:00 UTC (pierwsze łożysko) = 5.09 00:00 lokalnie – doba 4.09 lokalnie jest PRZED montażem (W3)
+    (lambda d, s: (_pump(d).update(bearing_installed_at="2026-09-04T22:00:00Z"), _c(d)["anomaly"].update(train_from="2026-09-04")),
      r"2026-09-04 przed pierwszą pełną dobą po montażu łożyska \(2026-09-05\)"),
     (lambda d, s: _pump(d).update(bearing_installed_at="2026-09-04T22:00:00"), "bez strefy czasu"),
     (lambda d, s: _pump(d).pop("bearing_installed_at"), "brak pola 'bearing_installed_at'"),
@@ -135,6 +137,7 @@ def test_condition_and_diagnostics_errors_name_the_place(raws, mutate, message):
 def test_train_window_starts_on_the_local_day_of_the_bearing_installation(raws):
     """W3: 5.09 (pierwsza doba lokalna po montażu 4.09 22:00 UTC) przyjęta; min_train_coverage = 1 dozwolone."""
     devices, site = copy.deepcopy(raws[0]), copy.deepcopy(raws[1])
+    _pump(devices)["bearing_installed_at"] = "2026-09-04T22:00:00Z"                  # pierwsze łożysko (config do 23.12)
     _c(devices)["anomaly"].update(train_from="2026-09-05", min_train_coverage=1)
     a = load_config_dicts(devices, site).condition[PUMP].anomaly
     assert (a.train_from, a.min_train_coverage) == (date(2026, 9, 5), 1.0)
@@ -174,6 +177,7 @@ def test_bearing_replacement_needs_a_new_training_window(raws):
     """K7-U3: wymiana = nowa `bearing_installed_at` i ręcznie nowe `train_from` (nie wcześniej niż pierwsza pełna doba po montażu);
     stare okno nauki (stare łożysko) i doba montażu w ciągu doby – ConfigError z miejscem."""
     devices, site = copy.deepcopy(raws[0]), copy.deepcopy(raws[1])
+    _c(devices)["anomaly"]["train_from"] = "2026-09-05"         # okno nauki pierwszego łożyska (config do 23.12)
     _pump(devices)["bearing_installed_at"] = "2026-12-14T21:30:00Z"
     with pytest.raises(ConfigError, match=r"2026-09-05 przed pierwszą pełną dobą po montażu łożyska \(2026-12-15\)"):
         load_config_dicts(devices, site)

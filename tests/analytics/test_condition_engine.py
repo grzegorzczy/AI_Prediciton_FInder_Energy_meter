@@ -295,7 +295,8 @@ def test_incomplete_training_window_makes_the_model_unavailable(cfg):
     """K0-U4: < 90 % oczekiwanych minut (np. po retencji pump_1m) – IF wyłączony, zdarzenie danych zamiast wyjątku."""
     from zoneinfo import ZoneInfo
     start, end = anomaly.train_window(cfg.anomaly, ZoneInfo("Europe/Warsaw"))
-    assert (start, end) == (datetime(2026, 9, 4, 22, tzinfo=timezone.utc), datetime(2026, 10, 4, 22, tzinfo=timezone.utc))
+    # okno z configu repo: po wymianie łożyska 23.12 (E5-k7c) – 24.12 00:00 CET … 23.01 00:00 CET
+    assert (start, end) == (datetime(2026, 12, 23, 23, tzinfo=timezone.utc), datetime(2027, 1, 22, 23, tzinfo=timezone.utc))
     assert anomaly.expected_minutes([], 0, start, end) == 30 * 24 * 60
     ev = evaluation_minutes(healthy(datetime(2026, 9, 5, 4, tzinfo=timezone.utc), 2, np.random.default_rng(1)), cfg)
     out = anomaly.train(ev, cfg.anomaly, "v", expected=10 * len(ev))
